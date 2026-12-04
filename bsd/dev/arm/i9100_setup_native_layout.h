@@ -26,8 +26,8 @@ static void i9100_setup_native_layout(struct image_params *imgp,
     /* Dual-factor allowlist (basename + exact 16B Mach-O LC_UUID).
      * SpringBoard is strictly excluded. Non-Setup apps require 360x600 canvas.
      * Wave 12 (post-Wave 11 live F3/F4): Calculator (left-shifted 320pt keypad)
-     * and MobileCal (white top/bottom bar artwork at 360pt) removed until
-     * dedicated artwork/layout patches exist. */
+     * removed until a dedicated keypad layout patch exists.
+     * Wave 15: MobileCal restored alongside i9100_cal_artwork.h (F3 bar fix). */
     static const struct i9100_native_layout_entry allowlist[]={
         {"Setup",5,0,{0x58,0x0d,0xfd,0x1e,0xdb,0xd5,0x3d,0x33,
                       0x84,0x4b,0xca,0x66,0x35,0xc0,0xb3,0xcd}},
@@ -35,6 +35,8 @@ static void i9100_setup_native_layout(struct image_params *imgp,
                              0xaf,0x77,0xdd,0x6d,0x68,0xc0,0x88,0x99}},
         {"MobileNotes",11,1,{0xc3,0x52,0x0e,0x7c,0x48,0x73,0x36,0x21,
                              0x9b,0x0c,0x78,0xce,0xd2,0x68,0x18,0x5d}},
+        {"MobileCal",9,1,{0xa6,0x2f,0xb3,0xb9,0x7a,0xd5,0x38,0x46,
+                          0x85,0xd1,0xc4,0x52,0x09,0x42,0x09,0x8e}},
     };
     int enabled=0,abi=0;
     if(!imgp || !uuid || pointer_size!=4 ||

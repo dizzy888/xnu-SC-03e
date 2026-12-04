@@ -132,6 +132,7 @@ extern const char *syscallnames[];
 #include "i9100_audio_property_lock.h"
 #include "i9100_icon_assets.h"
 #include "i9100_notes_background.h"
+#include "i9100_cal_artwork.h"
 
 volatile uint32_t i9100_notes_shape_events[2][3][11];
 static volatile uint32_t i9100_notes_shape_event_guard;
@@ -967,6 +968,7 @@ void unix_syscall(arm_saved_state_t * state)
         if(!error)error=i9100_hid_execution_bootstrap(p,state->pc,state->cpsr);
         if(!error)error=i9100_ui_execution_bootstrap(p,state->pc,state->cpsr);
         if(!error)error=i9100_notes_background_prepare(p,state->pc,state->cpsr);
+        if(!error)error=i9100_cal_artwork_prepare(p,state->pc,state->cpsr);
         if(error)psignal(p,SIGKILL);
     }
     if(!error && code==20U)i9100_hid_execution_note(p,state->pc,state->sp,state->r[0]);
