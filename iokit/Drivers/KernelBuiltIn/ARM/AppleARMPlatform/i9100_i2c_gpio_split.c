@@ -345,7 +345,12 @@ int i9100_i2c_split_recover(struct i9100_i2c_gpio_split *d)
   d->busy=0;return e;
  }
  d->started=t;
+#ifdef KERNEL
+ e=pullnone(d,0);if(!e)e=pullnone(d,1);
+ if(!e)e=up(d,0);
+#else
  e=up(d,0);
+#endif
  for(unsigned n=0;!e&&n<9;n++){e=low(d,1);if(!e)e=pause(d);if(!e)e=high_clock(d);}
  int s=0;if(!e)s=stop(d);
  int c=0;{int u=up(d,0);if(u)c=u;u=up(d,1);if(u&&!c)c=u;}

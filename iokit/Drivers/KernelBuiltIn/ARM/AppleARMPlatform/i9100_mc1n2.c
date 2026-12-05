@@ -61,8 +61,10 @@ static int mute_locked(struct i9100_mc1n2 *c)
   if(r||(value&31U))e=I9100_MC_IO;
  }
  uint8_t verify=0;
- r=read_bank(c,I9100_MC_ANALOG,3,&verify);if(r||(verify&0x3fU)!=0x3fU)e=I9100_MC_IO;
- r=read_bank(c,I9100_MC_CODEC,78,&verify);if(r||!(verify&2U))e=I9100_MC_IO;
+ r=read_bank(c,I9100_MC_ANALOG,3,&verify);c->diag_ana3_raw=r?0xffffffffU:(uint32_t)verify;
+ if(r||(verify&0x3fU)!=0x3fU)e=I9100_MC_IO;
+ r=read_bank(c,I9100_MC_CODEC,78,&verify);c->diag_cd78_raw=r?0xffffffffU:(uint32_t)verify;
+ if(r||!(verify&2U))e=I9100_MC_IO;
  c->muted=e?0U:1U;c->fault=e?1U:0U;c->gain_armed=0;c->analog_gain=0;c->actual_gain_mdb=INT32_MIN;
  return e;
 }
@@ -80,6 +82,22 @@ int i9100_mc1n2_enable(struct i9100_mc1n2 *c,int enabled)
   if(c->enabled||c->fault){e=I9100_MC_BUSY;goto done;}
   e=direct_read(c,8,&c->id);if(e)goto done;
   if(c->id!=0x78U&&c->id!=0x79U){e=I9100_MC_ID;goto done;}
+#ifdef KERNEL
+  {
+   uint8_t rst=0,arst=0;uint32_t raw=0;
+   if(direct_read(c,0,&rst))raw|=0x10000U;
+   else{
+    raw|=rst;
+    if(rst&1U)(void)direct_write(c,0,0);
+   }
+   if(read_bank(c,I9100_MC_ANALOG,0,&arst))raw|=0x20000U;
+   else{
+    raw|=((uint32_t)arst<<8);
+    if(arst&1U)(void)write_bank(c,I9100_MC_ANALOG,0,0);
+   }
+   c->diag_rst_raw=raw;
+  }
+#endif
   /* This explicit exclusive diagnostic takeover may only mute verified MC. */
   c->enabled=1;e=mute_locked(c);
  }else if(!c->enabled)e=I9100_MC_DISABLED;

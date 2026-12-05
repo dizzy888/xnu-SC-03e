@@ -72,7 +72,11 @@ int i9100_sensor_enable(struct i9100_sensor *s,int enabled)
  if(s->id!=expected){e=I9100_SENSOR_ID;goto done;}
  if(s->config.kind==I9100_SENSOR_AK8975){
   uint8_t mode=0;e=read_reg(s,0x0a,&mode,1);if(e)goto done;
+#ifdef KERNEL
+  if(mode&15U){e=ak_stop(s);if(e)goto done;}
+#else
   if(mode&15U){e=I9100_SENSOR_BUSY;goto done;}
+#endif
   e=write_reg(s,0x0a,0x0f);
   if(!e&&s->io.delay_us(s->io.cookie,100))e=I9100_SENSOR_IO;
   if(!e)e=read_reg(s,0x10,s->asa,3);
@@ -81,7 +85,15 @@ int i9100_sensor_enable(struct i9100_sensor *s,int enabled)
   if(stop)s->fault=1;
  }else {
   e=read_reg(s,0xa0,s->saved,5);if(e)goto done;
+#ifdef KERNEL
+  if(s->config.kind==I9100_SENSOR_K3DH?(s->saved[0]&0xF0U):(s->saved[0]&0x08U)){
+   /* Warm reboot may leave sensor powered on; force power-down before takeover. */
+   e=write_reg(s,0x20,0);if(e)goto done;
+   s->saved[0]=0;
+  }
+#else
   if(s->config.kind==I9100_SENSOR_K3DH?(s->saved[0]&0xF0U):(s->saved[0]&0x08U)){e=I9100_SENSOR_BUSY;goto done;}
+#endif
   /* Only a previously powered-down chip can be taken over. */
   for(unsigned n=1;n<5&&!e;n++)
    e=write_reg(s,(uint8_t)(0x20U+n),n==3U?(s->config.kind==I9100_SENSOR_K3DH?0x88:0x80):0);

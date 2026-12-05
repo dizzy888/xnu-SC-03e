@@ -247,6 +247,9 @@ int i9100_audio_platform_owner_status(struct i9100_audio_platform_owner_handle *
    out->codec_id=bs.codec_id;out->codec_enabled=bs.codec_enabled;
    out->cold_owned=bs.cold_owned;out->clock_owned=bs.clock_owned;
    out->board_error=bs.error;
+   out->mc_rst_raw=bs.mc_rst_raw;out->mc_ana3_raw=bs.mc_ana3_raw;
+   out->mc_cd78_raw=bs.mc_cd78_raw;out->pmu_debug_raw=bs.pmu_debug_raw;
+   out->pmu_maudio_raw=bs.pmu_maudio_raw;
   }
  }
  admission_end();

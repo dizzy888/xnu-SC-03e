@@ -25,6 +25,7 @@ struct i9100_audio_board_native {
  i9100_audio_gated *gated;
  i9100_pcm_status last_pcm;uint32_t last_pcm_valid;
  uint32_t phase,stage,temp_owned,bus_owned,worker_holds;int32_t error;
+ uint32_t diag_pmu_debug_raw,diag_pmu_maudio_raw;
 };
 static int take(IOLock *lock){return ml_get_interrupts_enabled()&&IOLockTryLock(lock)?0:-1;}
 static uint32_t rd(i9100_audio_board_native *a,unsigned map,unsigned off)
@@ -167,6 +168,8 @@ int i9100_audio_board_open(int enabled,i9100_peripheral_native *parent,const i91
  if(!a->lifecycle||!a->pmu_lock||!a->audss_lock){dispose(a);return I9100_AP_IO;}
  const uint32_t addresses[MAPS]={0x10020000U,0x10000000U,0x03810000U,0x03830000U,0x12680000U};
  for(unsigned n=0;n<MAPS;n++)if(!map(a,n,addresses[n],n==PMU?16384U:4096U)){dispose(a);return I9100_AP_IO;}
+ a->diag_pmu_debug_raw=rd(a,PMU,0x0a00U);
+ a->diag_pmu_maudio_raw=(rd(a,PMU,0x3cc0U)&0xffffU)|((rd(a,PMU,0x3cc4U)&0xffffU)<<16);
  i9100_audio_pmu_io pi={a,pmu_read,pmu_write,pmu_take,pmu_drop,now,delay,lease_valid,owners_idle,transition_get,transition_put,confirm_bus};
  i9100_audss_io ai={a,aud_read,aud_write,aud_take,aud_drop,domain_get,domain_put,ap_idle};
  int e=lease_valid(a);if(e){dispose(a);return I9100_AP_OWNER;}
@@ -321,6 +324,11 @@ int i9100_audio_board_status(i9100_audio_board_native *a,struct i9100_audio_boar
  out->output_cleanup_error=a->codec.output_cleanup_error;out->output_gain_mdb=a->codec.actual_gain_mdb;
  out->worker_holds=a->worker_holds;
  out->codec_id=a->codec.id;
+ out->mc_rst_raw=a->codec.diag_rst_raw;
+ out->mc_ana3_raw=a->codec.diag_ana3_raw;
+ out->mc_cd78_raw=a->codec.diag_cd78_raw;
+ out->pmu_debug_raw=a->diag_pmu_debug_raw;
+ out->pmu_maudio_raw=a->diag_pmu_maudio_raw;
  int e=0;if(pcm){memset(pcm,0,sizeof(*pcm));if(a->gated)e=i9100_audio_gated_status(a->gated,pcm);
   else if(a->pcm)e=i9100_audio_native_status(a->pcm,pcm);
   else if(a->last_pcm_valid)*pcm=a->last_pcm;}

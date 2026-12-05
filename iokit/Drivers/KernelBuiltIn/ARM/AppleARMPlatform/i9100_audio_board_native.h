@@ -27,6 +27,7 @@ struct i9100_audio_board_status {
  uint32_t output_owned,output_powered,output_running,output_stage,codec_fault;
  int32_t output_error,output_cleanup_error,output_gain_mdb;
  uint32_t codec_id;
+ uint32_t mc_rst_raw,mc_ana3_raw,mc_cd78_raw,pmu_debug_raw,pmu_maudio_raw;
 };
 int i9100_audio_board_open(int enabled,struct i9100_peripheral_native *,const struct i9100_audio_board_profile *,struct i9100_audio_board_native **);
 int i9100_audio_board_pcm_open(struct i9100_audio_board_native *,uint32_t independently_measured_bclk);

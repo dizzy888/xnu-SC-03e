@@ -44,6 +44,7 @@ struct i9100_mc1n2 {
  int32_t output_error,output_cleanup_error;
  uint8_t output_saved_power[3],output_saved_routes[7],output_saved_source,output_saved_swap,output_saved_mode;
  uint8_t output_gain_code;
+ uint32_t diag_rst_raw,diag_ana3_raw,diag_cd78_raw;
 };
 int i9100_mc1n2_init(struct i9100_mc1n2 *,const struct i9100_peripheral_i2c *);
 int i9100_mc1n2_enable(struct i9100_mc1n2 *,int enabled);

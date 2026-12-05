@@ -47,15 +47,21 @@ struct i9100_audio_live_diag {
  int32_t  last_error;
  int32_t  owner_error;
  int32_t  board_error;
+ uint32_t mc_rst_raw;
+ uint32_t mc_ana3_raw;
+ uint32_t mc_cd78_raw;
+ uint32_t pmu_debug_raw;
+ uint32_t pmu_maudio_raw;
 };
 extern "C" volatile struct i9100_audio_live_diag i9100_audio_live_diag = {
- 0x314C5541U, 1U, 0U, 0,
+ 0x314C5541U, 2U, 0U, 0,
  0U, 0U, 0U, 0U, 0U, 0U,
  0U, 0U, 0U, 0U, 0U, 0U,
- 0, 0, 0
+ 0, 0, 0,
+ 0U, 0U, 0U, 0U, 0U
 };
 typedef char i9100_audio_live_diag_size_check[
- sizeof(struct i9100_audio_live_diag) == 76U ? 1 : -1];
+ sizeof(struct i9100_audio_live_diag) == 96U ? 1 : -1];
 
 static int admission_begin(void)
 {
@@ -387,7 +393,7 @@ static void audio_live_diag_snapshot(
  struct i9100_audio_provider_bridge_registration *r, int rc)
 {
  i9100_audio_live_diag.magic = 0x314C5541U;
- i9100_audio_live_diag.version = 1U;
+ i9100_audio_live_diag.version = 2U;
  i9100_audio_live_diag.boot_rc = (int32_t)rc;
  i9100_audio_live_diag.bridge_phase = __sync_fetch_and_add(&bridge_state, 0);
  if (r && r->owner_handle.owned) {
@@ -407,6 +413,11 @@ static void audio_live_diag_snapshot(
    i9100_audio_live_diag.clock_owned = os.clock_owned;
    i9100_audio_live_diag.owner_error = os.error;
    i9100_audio_live_diag.board_error = os.board_error;
+   i9100_audio_live_diag.mc_rst_raw = os.mc_rst_raw;
+   i9100_audio_live_diag.mc_ana3_raw = os.mc_ana3_raw;
+   i9100_audio_live_diag.mc_cd78_raw = os.mc_cd78_raw;
+   i9100_audio_live_diag.pmu_debug_raw = os.pmu_debug_raw;
+   i9100_audio_live_diag.pmu_maudio_raw = os.pmu_maudio_raw;
    if (os.board_error) i9100_audio_live_diag.last_error = os.board_error;
    else if (os.error) i9100_audio_live_diag.last_error = os.error;
    else if (r->last_error) i9100_audio_live_diag.last_error = r->last_error;

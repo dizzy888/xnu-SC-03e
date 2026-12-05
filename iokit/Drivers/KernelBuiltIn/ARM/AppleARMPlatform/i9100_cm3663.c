@@ -16,7 +16,11 @@
 #define INIT_VALUE 0x20U
 #define ALS_ON 0x00U
 #define ALS_OFF 0x01U
+#ifdef KERNEL
 #define ARA_ROUNDS 6U
+#else
+#define ARA_ROUNDS 3U
+#endif
 #define ARA_BUDGET 2U       /* total attempts per ARA round */
 #define OP_BUDGET 10U       /* total attempts, ADDRESS_NACK only */
 #define FIRST_NS 300000000ULL

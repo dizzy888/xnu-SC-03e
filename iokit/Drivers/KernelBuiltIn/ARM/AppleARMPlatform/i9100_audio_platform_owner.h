@@ -67,6 +67,7 @@ struct i9100_audio_platform_owner_status {
  int32_t error,cleanup_error;
  uint32_t board_phase,board_stage,codec_id,codec_enabled,cold_owned,clock_owned;
  int32_t board_error;
+ uint32_t mc_rst_raw,mc_ana3_raw,mc_cd78_raw,pmu_debug_raw,pmu_maudio_raw;
 };
 
 struct i9100_audio_platform_owner;
