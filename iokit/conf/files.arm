@@ -75,3 +75,12 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mali_v2.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mali_pm.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mali_quad.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mali_display_bridge.c standard
+
+# GT-I9100 CM3663 ALS (Wave 16 Stage 16B-1, default OFF, boot-arg i9100als=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_peripheral_board.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_gpio_broker.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_i2c_gpio_split.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_cm3663.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_cm3663_bus.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_als_poll.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_als_boot.c standard
