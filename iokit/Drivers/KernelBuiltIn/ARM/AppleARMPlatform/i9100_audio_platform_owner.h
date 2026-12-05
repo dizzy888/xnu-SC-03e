@@ -65,6 +65,8 @@ struct i9100_audio_platform_owner_status {
  uint32_t service_registered,close_stage;
  uint32_t sample_rate,period_frames,measured_bclk,poll_us,use_irq,approved_low_output;
  int32_t error,cleanup_error;
+ uint32_t board_phase,board_stage,codec_id,codec_enabled,cold_owned,clock_owned;
+ int32_t board_error;
 };
 
 struct i9100_audio_platform_owner;

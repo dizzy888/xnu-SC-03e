@@ -320,6 +320,7 @@ int i9100_audio_board_status(i9100_audio_board_native *a,struct i9100_audio_boar
  out->codec_fault=a->codec.fault;
  out->output_cleanup_error=a->codec.output_cleanup_error;out->output_gain_mdb=a->codec.actual_gain_mdb;
  out->worker_holds=a->worker_holds;
+ out->codec_id=a->codec.id;
  int e=0;if(pcm){memset(pcm,0,sizeof(*pcm));if(a->gated)e=i9100_audio_gated_status(a->gated,pcm);
   else if(a->pcm)e=i9100_audio_native_status(a->pcm,pcm);
   else if(a->last_pcm_valid)*pcm=a->last_pcm;}

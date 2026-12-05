@@ -239,6 +239,16 @@ int i9100_audio_platform_owner_status(struct i9100_audio_platform_owner_handle *
  out->measured_bclk=o->user_config.measured_bclk;out->poll_us=o->user_config.poll_us;
  out->use_irq=o->user_config.use_irq;out->approved_low_output=o->user_config.approved_low_output;
  out->error=o->error;out->cleanup_error=o->cleanup_error;
+ if(o->board_owned&&o->board){
+  struct i9100_audio_board_status bs;
+  memset(&bs,0,sizeof(bs));
+  if(!i9100_audio_board_status(o->board,&bs,0)){
+   out->board_phase=bs.phase;out->board_stage=bs.stage;
+   out->codec_id=bs.codec_id;out->codec_enabled=bs.codec_enabled;
+   out->cold_owned=bs.cold_owned;out->clock_owned=bs.clock_owned;
+   out->board_error=bs.error;
+  }
+ }
  admission_end();
  return 0;
 }

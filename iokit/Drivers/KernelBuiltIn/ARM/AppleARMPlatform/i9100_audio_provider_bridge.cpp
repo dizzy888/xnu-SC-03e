@@ -27,6 +27,36 @@ static volatile struct i9100_audio_provider_bridge_registration *bridge_registra
 static volatile uint32_t admission_holds;
 static volatile uint32_t operation_active;
 
+struct i9100_audio_live_diag {
+ uint32_t magic;
+ uint32_t version;
+ uint32_t boot_calls;
+ int32_t  boot_rc;
+ uint32_t bridge_phase;
+ uint32_t owner_phase;
+ uint32_t parent_borrowed;
+ uint32_t board_owned;
+ uint32_t user_device_owned;
+ uint32_t service_registered;
+ uint32_t board_phase;
+ uint32_t board_stage;
+ uint32_t codec_id;
+ uint32_t codec_enabled;
+ uint32_t cold_owned;
+ uint32_t clock_owned;
+ int32_t  last_error;
+ int32_t  owner_error;
+ int32_t  board_error;
+};
+extern "C" volatile struct i9100_audio_live_diag i9100_audio_live_diag = {
+ 0x314C5541U, 1U, 0U, 0,
+ 0U, 0U, 0U, 0U, 0U, 0U,
+ 0U, 0U, 0U, 0U, 0U, 0U,
+ 0, 0, 0
+};
+typedef char i9100_audio_live_diag_size_check[
+ sizeof(struct i9100_audio_live_diag) == 76U ? 1 : -1];
+
 static int admission_begin(void)
 {
  __sync_add_and_fetch(&admission_holds,1U);
@@ -353,32 +383,167 @@ extern "C" int i9100_audio_provider_bridge_test_set_next_generation(uint32_t val
 }
 #endif
 
+static void audio_live_diag_snapshot(
+ struct i9100_audio_provider_bridge_registration *r, int rc)
+{
+ i9100_audio_live_diag.magic = 0x314C5541U;
+ i9100_audio_live_diag.version = 1U;
+ i9100_audio_live_diag.boot_rc = (int32_t)rc;
+ i9100_audio_live_diag.bridge_phase = __sync_fetch_and_add(&bridge_state, 0);
+ if (r && r->owner_handle.owned) {
+  struct i9100_audio_platform_owner_status os;
+  memset(&os, 0, sizeof(os));
+  if (!i9100_audio_platform_owner_status(&r->owner_handle, &os)) {
+   i9100_audio_live_diag.owner_phase = os.phase;
+   i9100_audio_live_diag.parent_borrowed = os.parent_borrowed;
+   i9100_audio_live_diag.board_owned = os.board_owned;
+   i9100_audio_live_diag.user_device_owned = os.user_device_owned;
+   i9100_audio_live_diag.service_registered = os.service_registered;
+   i9100_audio_live_diag.board_phase = os.board_phase;
+   i9100_audio_live_diag.board_stage = os.board_stage;
+   i9100_audio_live_diag.codec_id = os.codec_id;
+   i9100_audio_live_diag.codec_enabled = os.codec_enabled;
+   i9100_audio_live_diag.cold_owned = os.cold_owned;
+   i9100_audio_live_diag.clock_owned = os.clock_owned;
+   i9100_audio_live_diag.owner_error = os.error;
+   i9100_audio_live_diag.board_error = os.board_error;
+   if (os.board_error) i9100_audio_live_diag.last_error = os.board_error;
+   else if (os.error) i9100_audio_live_diag.last_error = os.error;
+   else if (r->last_error) i9100_audio_live_diag.last_error = r->last_error;
+   else if (rc) i9100_audio_live_diag.last_error = (int32_t)rc;
+   else i9100_audio_live_diag.last_error = 0;
+   return;
+  }
+ }
+ if (r && r->last_error) i9100_audio_live_diag.last_error = r->last_error;
+ else if (rc && rc != I9100_AUDIO_BRIDGE_DISABLED)
+  i9100_audio_live_diag.last_error = (int32_t)rc;
+}
+
+#if defined(KERNEL) && !defined(I9100_AUDIO_OWNER_MODEL_HOOK) && !defined(I9100_AUDIO_PROVIDER_BRIDGE_HOST_TEST)
+static struct i9100_audio_provider_registration u1_builtin_reg;
+static uint32_t u1_builtin_cookie = 0x55314155U; /* "U1AU" */
+
+static const struct i9100_audio_board_profile u1_builtin_board_profile = {
+ { 24000000U, 192000000U, 0U, 24000000U, 0U, 0U },
+ { 0U, 0U, 0U, 0U, 0U },
+ 100000000U,
+ 48000U,
+ 256U,
+ 0U,
+ 1,
+ 0U
+};
+
+static const struct i9100_audio_user_config u1_builtin_user_config = {
+ 48000U,
+ 256U,
+ 48000U * 32U,
+ 1000U,
+ 0,
+ 0,
+ 0
+};
+
+static int u1_provider_retain(void *cookie)
+{return cookie == &u1_builtin_cookie ? 0 : -1;}
+static int u1_evidence_pin(void *cookie)
+{return cookie == &u1_builtin_cookie ? 0 : -1;}
+static int u1_evidence_check(void *cookie,
+ const struct i9100_audio_board_profile *bp,
+ const struct i9100_audio_user_config *uc)
+{
+ if (cookie != &u1_builtin_cookie || !bp || !uc) return -1;
+ if (bp->exclusive_u1_rails_clocks_verified != 1 ||
+     bp->verified_rates.xtal != 24000000U ||
+     bp->verified_i2c6_pclk_hz != 100000000U ||
+     bp->sample_rate != 48000U || bp->period_frames != 256U ||
+     bp->use_config != 0U || bp->use_gated_dma != 0U)
+  return -1;
+ if (uc->sample_rate != 48000U || uc->period_frames != 256U ||
+     uc->measured_bclk != 48000U * 32U || uc->poll_us != 1000U ||
+     uc->use_irq != 0 || uc->verified_dispatch_hook != 0 ||
+     uc->approved_low_output != 0)
+  return -1;
+ return 0;
+}
+static int u1_evidence_release(void *cookie)
+{return cookie == &u1_builtin_cookie ? 0 : -1;}
+static int u1_provider_release(void *cookie)
+{return cookie == &u1_builtin_cookie ? 0 : -1;}
+
+static const struct i9100_audio_provider_descriptor u1_builtin_desc = {
+ I9100_AUDIO_PROVIDER_BRIDGE_ABI,
+ sizeof(struct i9100_audio_provider_descriptor),
+ I9100_AUDIO_PROVIDER_CONTRACT_RETAINED_PIN,
+ 1U,
+ &u1_builtin_board_profile,
+ &u1_builtin_user_config,
+ &u1_builtin_cookie,
+ u1_provider_retain,
+ u1_evidence_pin,
+ u1_evidence_check,
+ u1_evidence_release,
+ u1_provider_release
+};
+#endif
+
 int i9100_audio_provider_bridge_boot(IOService *platform)
 {
- if(!platform)return I9100_AUDIO_BRIDGE_ARGUMENT;
+ __sync_add_and_fetch(&i9100_audio_live_diag.boot_calls, 1U);
+ if(!platform){
+  i9100_audio_live_diag.boot_rc=I9100_AUDIO_BRIDGE_ARGUMENT;
+  i9100_audio_live_diag.last_error=I9100_AUDIO_BRIDGE_ARGUMENT;
+  return I9100_AUDIO_BRIDGE_ARGUMENT;
+ }
  unsigned value=0;
  int present=PE_parse_boot_argn("i9100audio",&value,sizeof(value));
- if(!present||value==0)return I9100_AUDIO_BRIDGE_DISABLED;
- if(value!=1)return I9100_AUDIO_BRIDGE_BOOT_MALFORMED;
- int oe=operation_enter();if(oe)return oe;
+ if(!present||value==0){
+  i9100_audio_live_diag.boot_rc=I9100_AUDIO_BRIDGE_DISABLED;
+  i9100_audio_live_diag.bridge_phase=0U;
+  return I9100_AUDIO_BRIDGE_DISABLED;
+ }
+ if(value!=1){
+  i9100_audio_live_diag.boot_rc=I9100_AUDIO_BRIDGE_BOOT_MALFORMED;
+  i9100_audio_live_diag.last_error=I9100_AUDIO_BRIDGE_BOOT_MALFORMED;
+  return I9100_AUDIO_BRIDGE_BOOT_MALFORMED;
+ }
+#if defined(KERNEL) && !defined(I9100_AUDIO_OWNER_MODEL_HOOK) && !defined(I9100_AUDIO_PROVIDER_BRIDGE_HOST_TEST)
+ if(!__sync_fetch_and_add(&bridge_registration,0)){
+  int rrc=i9100_audio_provider_bridge_register(1,&u1_builtin_desc,&u1_builtin_reg);
+  if(rrc&&rrc!=I9100_AUDIO_BRIDGE_BUSY){
+   audio_live_diag_snapshot(0,rrc);
+   return rrc;
+  }
+ }
+#endif
+ int oe=operation_enter();if(oe){audio_live_diag_snapshot(0,oe);return oe;}
  uint32_t state=__sync_fetch_and_add(&bridge_state,0);
  if(state==I9100_AUDIO_BRIDGE_PHASE_FREE){
-  operation_exit();return I9100_AUDIO_BRIDGE_NO_PROVIDER;
+  operation_exit();audio_live_diag_snapshot(0,I9100_AUDIO_BRIDGE_NO_PROVIDER);
+  return I9100_AUDIO_BRIDGE_NO_PROVIDER;
  }
  if(state==I9100_AUDIO_BRIDGE_PHASE_LIVE){
+  struct i9100_audio_provider_bridge_registration *lr=
+   (struct i9100_audio_provider_bridge_registration *)
+   __sync_fetch_and_add(&bridge_registration,0);
+  audio_live_diag_snapshot(lr,0);
   operation_exit();return 0;
  }
  if(state!=I9100_AUDIO_BRIDGE_PHASE_REGISTERED){
-  operation_exit();return I9100_AUDIO_BRIDGE_BUSY;
+  operation_exit();audio_live_diag_snapshot(0,I9100_AUDIO_BRIDGE_BUSY);
+  return I9100_AUDIO_BRIDGE_BUSY;
  }
  struct i9100_audio_provider_bridge_registration *r=
   (struct i9100_audio_provider_bridge_registration *)
   __sync_fetch_and_add(&bridge_registration,0);
  if(!r||r->self!=(uintptr_t)r||
     r->generation!=__sync_fetch_and_add(&bridge_generation,0)){
-  operation_exit();return I9100_AUDIO_BRIDGE_OWNER;
+  operation_exit();audio_live_diag_snapshot(0,I9100_AUDIO_BRIDGE_OWNER);
+  return I9100_AUDIO_BRIDGE_OWNER;
  }
  int e=start_locked(r,platform);
+ audio_live_diag_snapshot(r,e);
  operation_exit();
  return e;
 }
