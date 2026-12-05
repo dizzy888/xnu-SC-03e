@@ -1143,6 +1143,12 @@ void PE_init_SocSupport_stub(void)
         int bt_present = PE_parse_boot_argn("i9100bt", &bt_val, sizeof(bt_val)) ? 1 : 0;
         (void)i9100_bt_diag_boot_init(bt_present, bt_val);
     }
+    {
+        extern int i9100_mfc_boot_init(int boot_arg_present, uint32_t boot_arg_value);
+        uint32_t mfc_val = 0U;
+        int mfc_present = PE_parse_boot_argn("i9100mfc", &mfc_val, sizeof(mfc_val)) ? 1 : 0;
+        (void)i9100_mfc_boot_init(mfc_present, mfc_val);
+    }
 
     fb=io_map_spec((vm_map_offset_t)i9100_fb_physical, 1536000, VM_WIMG_WTHRU);
     if(!fb) fb=ml_io_map(i9100_fb_physical, 1536000);

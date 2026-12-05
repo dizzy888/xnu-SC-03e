@@ -128,3 +128,12 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bt_boot.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bt_acl.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bt_stream.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bt_diag_boot.c standard
+
+# GT-I9100 MFCv5.1 video codec pure-C core stack (Wave 18 Stage 18B-2, default OFF, boot-arg i9100mfc=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_decode.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_host.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_irq.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_layout.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_power.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_boot.c standard
