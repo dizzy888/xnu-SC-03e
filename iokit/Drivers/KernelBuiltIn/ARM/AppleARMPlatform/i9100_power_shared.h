@@ -43,6 +43,7 @@ int i9100_power_haptic_close(struct i9100_power_haptic_client *);
 int i9100_power_haptic_hold_get(struct i9100_power_haptic_client *,struct i9100_power_haptic_hold *);
 int i9100_power_haptic_hold_check(struct i9100_power_haptic_hold *);
 int i9100_power_haptic_hold_put(struct i9100_power_haptic_hold *);
+void i9100_power_haptic_diag_raw(uint8_t *cfg,uint8_t *ldo);
 /* Fixed slave48 CONFIG2 and PMIC slave66 LDO14/48 only. Paired Power/raw-bus
  * integration supplies guarded CONFIG2 callbacks. Open owns both register
  * resources globally, holds the real provider, requires motor disabled and

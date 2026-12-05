@@ -144,6 +144,7 @@ static int bowner_acquire(void *c)
   else if(!s->valid||s->state!=I9100_I2C_SPLIT_OFF||s->held||s->busy||
           s->lease[0].active||s->lease[1].active){b->last_error=e=I9100_I2C_IO;}
   else if(!(e=i9100_i2c_split_open(b->split))){
+   if(!i9100_i2c_split_recover(b->split))b->split->error=0;
    b->session++;b->gen_session=b->session;gen_snap(b,b->split->need);
    b->device_session=1;b->state=I9100_CBUS_OWNED;
   }else{

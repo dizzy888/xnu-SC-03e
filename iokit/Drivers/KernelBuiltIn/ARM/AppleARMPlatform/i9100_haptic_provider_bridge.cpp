@@ -47,11 +47,13 @@ struct i9100_haptic_live_diag {
  int32_t  last_error;
  int32_t  owner_error;
  int32_t  worker_error;
+ uint32_t ldo14_raw;
+ uint32_t config_raw;
 };
 extern "C" volatile struct i9100_haptic_live_diag i9100_haptic_live_diag = {
- 0x314C4148U, 1U, 0U, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0, 0, 0
+ 0x314C4148U, 2U, 0U, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0, 0, 0, 0U, 0U
 };
-typedef char i9100_haptic_live_diag_size_check[sizeof(struct i9100_haptic_live_diag) == 60U ? 1 : -1];
+typedef char i9100_haptic_live_diag_size_check[sizeof(struct i9100_haptic_live_diag) == 68U ? 1 : -1];
 
 static int admission_begin(void)
 {
@@ -376,11 +378,15 @@ int i9100_haptic_provider_bridge_unregister(struct i9100_haptic_provider_registr
 static void haptic_live_diag_snapshot(struct i9100_haptic_provider_bridge_registration *r,
  int rc)
 {
+ uint8_t cfg_raw = 0, ldo_raw = 0;
+ i9100_power_haptic_diag_raw(&cfg_raw, &ldo_raw);
  i9100_haptic_live_diag.magic = 0x314C4148U;
- i9100_haptic_live_diag.version = 1U;
+ i9100_haptic_live_diag.version = 2U;
  i9100_haptic_live_diag.boot_rc = (int32_t)rc;
  i9100_haptic_live_diag.bridge_phase = __sync_fetch_and_add(&bridge_state, 0);
  i9100_haptic_live_diag.power_published = (i9100_power_shared_enabled() == 1) ? 1U : 0U;
+ i9100_haptic_live_diag.ldo14_raw = (uint32_t)ldo_raw;
+ i9100_haptic_live_diag.config_raw = (uint32_t)cfg_raw;
  if (r && r->owner_handle.owned) {
   struct i9100_haptic_platform_owner_status os;
   if (!i9100_haptic_platform_owner_status(&r->owner_handle, &os)) {

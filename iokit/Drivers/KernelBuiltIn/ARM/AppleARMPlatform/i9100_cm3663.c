@@ -16,7 +16,7 @@
 #define INIT_VALUE 0x20U
 #define ALS_ON 0x00U
 #define ALS_OFF 0x01U
-#define ARA_ROUNDS 3U
+#define ARA_ROUNDS 6U
 #define ARA_BUDGET 2U       /* total attempts per ARA round */
 #define OP_BUDGET 10U       /* total attempts, ADDRESS_NACK only */
 #define FIRST_NS 300000000ULL
@@ -125,6 +125,14 @@ static int open_path(struct i9100_cm3663 *d)
   int r=open_tx(d,ARA7,1,&tmp,ARA_BUDGET,&lost);
   if(!lost&&r&&r!=I9100_I2C_ADDRESS_NACK)err=I9100_CM3663_IO; /* NACK tolerated, byte unused */
  }
+#ifdef KERNEL
+ if(!err&&!lost){
+  tmp=ALS_OFF;
+  int r=open_tx(d,ALS7,0,&tmp,OP_BUDGET,&lost);
+  if(!lost&&r&&r!=I9100_I2C_ADDRESS_NACK)err=I9100_CM3663_IO;
+  if(!err&&!lost&&d->io.delay_us(d->io.cookie,2000U))err=I9100_CM3663_IO;
+ }
+#endif
  if(!err&&!lost){
   tmp=INIT_VALUE;
   int r=open_tx(d,INIT7,0,&tmp,OP_BUDGET,&lost);if(r)err=I9100_CM3663_IO;

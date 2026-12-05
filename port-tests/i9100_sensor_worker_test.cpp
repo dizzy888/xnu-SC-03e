@@ -104,7 +104,9 @@ static void fault_retention_and_recovery()
 static void magnet_timeout_and_busy_bound()
 {
  i9100_peripheral_native *c=start_parent();i9100_sensor_worker *w=0;auto p=profile(4);
- assert(!i9100_sensor_worker_create(1,c,&p,&w)&&!i9100_sensor_worker_start(w));tick();tick(25000001ULL);
+ assert(!i9100_sensor_worker_create(1,c,&p,&w)&&!i9100_sensor_worker_start(w));tick();
+ for(unsigned t=0;t<3;t++){tick(100000001ULL);assert(!status(w).fault&&status(w).running);}
+ tick(100000001ULL);
  auto s=status(w);assert(s.fault&&s.error==I9100_SENSOR_TIMEOUT&&!s.running&&!s.queued&&s.device_holds==4);
  assert(!i9100_sensor_worker_destroy(&w));i2c_restored(c);
  c=start_parent();w=0;p=profile(1);assert(!i9100_sensor_worker_create(1,c,&p,&w)&&!i9100_sensor_worker_start(w));

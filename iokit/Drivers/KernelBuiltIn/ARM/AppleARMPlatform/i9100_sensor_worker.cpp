@@ -15,6 +15,7 @@ struct sensor_worker_state {
  uint32_t ready,running,stopping,fault,closed,added,busy;
  uint64_t busy_since[3],produced,consumed,dropped,not_ready,overflows,timer_ticks;
  int32_t error,cleanup_error;
+ uint32_t mag_timeouts;
  i9100_sensor_consumer_lease *consumer;uint32_t consumer_generation;
  int32_t last_xyz[3][3];
  uint8_t last_valid[3];
@@ -109,9 +110,10 @@ static void process(i9100_sensor_worker *w)
   }
   i9100_sensor_sample sample;e=i9100_sensor_read(&w->s.sensor[n],&sample);
   if(busy(w,n,e)){if(w->s.fault)return;continue;}
-  if(!e)queue_sample(w,&sample);
+  if(!e){if(n==2U)w->s.mag_timeouts=0;queue_sample(w,&sample);}
   else if(e==I9100_SENSOR_NOT_READY)inc(&w->s.not_ready);
   else if(e==I9100_SENSOR_OVERFLOW&&w->s.sensor[n].sequence!=0xffffffffU)inc(&w->s.overflows);
+  else if(n==2U&&e==I9100_SENSOR_TIMEOUT&&w->s.sensor[n].fault==0&&w->s.mag_timeouts<3U){w->s.mag_timeouts++;}
   else{fault(w,e);return;}
   if(n==2U&&!w->s.sensor[n].converting){
    e=i9100_sensor_begin(&w->s.sensor[n]);if(busy(w,n,e)){if(w->s.fault)return;continue;}

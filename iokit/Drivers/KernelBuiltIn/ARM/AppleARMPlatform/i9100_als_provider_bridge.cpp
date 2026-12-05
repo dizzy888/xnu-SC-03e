@@ -418,7 +418,7 @@ static volatile uint32_t u1_sample_cb_armed;
 static const struct i9100_als_native_config u1_builtin_cfg = {
  I9100_ALS_NATIVE_SCHEMA,
  { I9100_GPK2, 2U, I9100_GPK3, 2U },
- 5U,
+ 10U,
  16U,
  500000ULL,
  5000000ULL,

@@ -74,7 +74,7 @@ static void sensor_mag(void)
  assert(!m.regs[2]&&!s.converting);
  old=out;assert(!i9100_sensor_begin(&s));m.regs[2]=1;m.regs[9]=8;
  assert(i9100_sensor_read(&s,&out)==I9100_SENSOR_OVERFLOW&&!memcmp(&out,&old,sizeof(out))&&!s.converting);
- assert(!i9100_sensor_begin(&s));m.ns+=25000001ULL;
+ assert(!i9100_sensor_begin(&s));m.ns+=100000001ULL;
  assert(i9100_sensor_read(&s,&out)==I9100_SENSOR_TIMEOUT&&!s.converting&&!m.regs[0xa]);
  assert(!i9100_sensor_enable(&s,0));
  memset(&s,0,sizeof(s));m.regs[0]=0x49;assert(!i9100_sensor_init(&s,&io,&c));
@@ -123,7 +123,7 @@ static void sensor_sticky_registers(void)
    m.ignore_write=1;m.ignore_reg=0x0a;m.ignore_value=0;
    if(path==1)assert(i9100_sensor_enable(&s,0)==I9100_SENSOR_IO&&s.fault&&s.active&&s.converting);
    else{
-    m.ns+=25000001ULL;struct i9100_sensor_sample sample,old;memset(&sample,0xa5,sizeof(sample));old=sample;
+    m.ns+=100000001ULL;struct i9100_sensor_sample sample,old;memset(&sample,0xa5,sizeof(sample));old=sample;
     assert(i9100_sensor_read(&s,&sample)==I9100_SENSOR_TIMEOUT&&s.fault&&s.converting);
     assert(!memcmp(&sample,&old,sizeof(sample)));
    }

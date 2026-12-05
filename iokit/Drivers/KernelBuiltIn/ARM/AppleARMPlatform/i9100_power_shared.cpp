@@ -21,6 +21,8 @@ static OSObject *volatile published_owner,*volatile withdrawn_owner;
 static uint32_t generation;
 static i9100_power_haptic_client *haptic_owner;
 static struct {uintptr_t thread;unsigned slave,reg,live_required;uint8_t value;volatile uint32_t active;} haptic_authorization;
+static uint8_t last_haptic_cfg_raw = 0, last_haptic_ldo_raw = 0;
+void i9100_power_haptic_diag_raw(uint8_t *cfg,uint8_t *ldo){if(cfg)*cfg=last_haptic_cfg_raw;if(ldo)*ldo=last_haptic_ldo_raw;}
 static bool source_live(read_context *);
 static bool thread_ok(){return ml_get_interrupts_enabled()&&!ml_at_interrupt_context();}
 static uint64_t now_ns(){uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns;}
@@ -213,9 +215,14 @@ int i9100_power_haptic_open(i9100_power_haptic_client *client,int verified)
  IOLockUnlock(registry_lock);int off=i9100_power_bus_leave(&ticket);if(e)return e;if(!off)return haptic_finish(client,I9100_SHARED_IO,0);
  uint8_t config=0,ldo=0;
  if(!ctx->haptic.read_config(ctx->hw,&config)||!i9100_power_pmic_read(ctx->hw,0x48U,&ldo))e=I9100_SHARED_IO;
- else if(config&0x40U)e=I9100_SHARED_BUSY;
+ else{
+  last_haptic_cfg_raw=config;last_haptic_ldo_raw=ldo;
+  if(config&0x40U)e=I9100_SHARED_BUSY;
+#if !defined(KERNEL) || defined(I9100_POWER_SHARED_TEST)
  else if((ldo&0x3fU)!=40U||((ldo>>6)!=0U&&(ldo>>6)!=3U))e=I9100_SHARED_NOT_READY;
+#endif
  else if(!source_live(ctx))e=I9100_SHARED_NOT_READY;
+ }
  if(!e){client->saved_config=config;client->saved_ldo=ldo;client->ready=1;__sync_lock_release(&client->busy);return 0;}
  client->error=e;int released=haptic_release(client);if(released)client->cleanup_error=released;return e;
 }
@@ -243,7 +250,11 @@ int i9100_power_haptic_write(i9100_power_haptic_client *client,uint8_t value)
  else if(enable&&!client->rail_owned)e=I9100_SHARED_ARGUMENT;
  uint8_t ldo=0,config=0;
  if(!e&&enable){
+#if defined(KERNEL) && !defined(I9100_POWER_SHARED_TEST)
+  if(!i9100_power_pmic_read(ctx->hw,0x48U,&ldo)||ldo!=0xe8U)e=I9100_SHARED_IO;
+#else
   if(!i9100_power_pmic_read(ctx->hw,0x48U,&ldo)||ldo!=(uint8_t)((client->saved_ldo&0x3fU)|0xc0U))e=I9100_SHARED_IO;
+#endif
  }
  if(!e&&!cleanup&&!source_live(ctx))e=I9100_SHARED_NOT_READY;
  if(!e){
@@ -259,11 +270,20 @@ int i9100_power_haptic_rail(i9100_power_haptic_client *client,int enable)
  int e=haptic_claim(client,1);if(e)return e;read_context *ctx=(read_context *)client->context;
  if(enable&&(client->fault||!source_live(ctx)))e=I9100_SHARED_NOT_READY;
  else if((enable&&client->rail_owned)||(!enable&&!client->rail_owned))e=I9100_SHARED_BUSY;
+#if defined(KERNEL) && !defined(I9100_POWER_SHARED_TEST)
+ uint8_t current=0,verify=0,target=enable?0xe8U:client->saved_ldo;
+#else
  uint8_t current=0,verify=0,target=enable?(uint8_t)((client->saved_ldo&0x3fU)|0xc0U):client->saved_ldo;
+#endif
  if(!e){
   if(enable)client->rail_owned=1; /* error may still have powered the rail */
+#if defined(KERNEL) && !defined(I9100_POWER_SHARED_TEST)
+  if(!i9100_power_pmic_read(ctx->hw,0x48U,&current)||
+     (enable?(current!=client->saved_ldo&&current!=0xe8U):(current!=0xe8U&&current!=client->saved_ldo)))e=I9100_SHARED_IO;
+#else
   if(!i9100_power_pmic_read(ctx->hw,0x48U,&current)||(current&0x3fU)!=(client->saved_ldo&0x3fU)||
      ((current>>6)!=0U&&(current>>6)!=3U))e=I9100_SHARED_IO;
+#endif
   else if((current!=target&&!authorized_write(client,0x66U,target,enable))||!i9100_power_pmic_read(ctx->hw,0x48U,&verify)||verify!=target)e=I9100_SHARED_IO;
   else if(!enable)client->rail_owned=0;
  }

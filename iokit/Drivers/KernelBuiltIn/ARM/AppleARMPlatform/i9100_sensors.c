@@ -116,11 +116,13 @@ int i9100_sensor_read(struct i9100_sensor *s,struct i9100_sensor_sample *out)
  uint64_t n=s->io.now_ns(s->io.cookie);
  if(n<s->last_sample){e=I9100_SENSOR_TIMEOUT;goto done;}
  if(s->config.kind==I9100_SENSOR_AK8975){
-  if(n<s->started||n-s->started>25000000ULL){
-   e=I9100_SENSOR_TIMEOUT;if(ak_stop(s))s->fault=1;else s->converting=0;goto done;
-  }
   e=read_reg(s,0x02,&status,1);if(e)goto done;
-  if(!(status&1U)){e=I9100_SENSOR_NOT_READY;goto done;}
+  if(!(status&1U)){
+   if(n<s->started||n-s->started>100000000ULL){
+    e=I9100_SENSOR_TIMEOUT;if(ak_stop(s))s->fault=1;else s->converting=0;goto done;
+   }
+   e=I9100_SENSOR_NOT_READY;goto done;
+  }
   e=read_reg(s,0x02,bytes,8);if(e)goto done;
   s->converting=0;
   if(!(bytes[0]&1U)){e=I9100_SENSOR_NOT_READY;goto done;}
