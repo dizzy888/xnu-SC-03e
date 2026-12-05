@@ -1038,6 +1038,7 @@ void PE_init_SocSupport_stub(void)
             i9100_panel_gpio_read,i9100_panel_gpio_write,i9100_panel_delay,i9100_panel_enter,i9100_panel_leave};
         i9100_panel_sleep.io=(struct i9100_panel_sleep_io){&i9100_panel_spi,
             i9100_panel_read_byte,i9100_panel_command,i9100_panel_scan_read,i9100_panel_scan_write,i9100_panel_wait};
+        i9100_panel_diag_publish();
     }
     i9100_trace_cell=ml_io_map(0x7ffe0000, 0x1000);
     i9100_previous_charge_usb_capture(i9100_previous_charge_usb_diag,

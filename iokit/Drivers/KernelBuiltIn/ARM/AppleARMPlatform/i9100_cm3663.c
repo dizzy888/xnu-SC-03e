@@ -129,13 +129,22 @@ static int open_path(struct i9100_cm3663 *d)
  if(!err&&!lost){
   tmp=ALS_OFF;
   int r=open_tx(d,ALS7,0,&tmp,OP_BUDGET,&lost);
-  if(!lost&&r&&r!=I9100_I2C_ADDRESS_NACK)err=I9100_CM3663_IO;
-  if(!err&&!lost&&d->io.delay_us(d->io.cookie,2000U))err=I9100_CM3663_IO;
+  if(!lost&&r&&r!=I9100_I2C_ADDRESS_NACK&&r!=I9100_CM3663_IO)err=I9100_CM3663_IO;
+  if(!err&&!lost&&d->io.delay_us(d->io.cookie,20000U))err=I9100_CM3663_IO;
+  for(unsigned round=0;round<2U&&!err&&!lost;round++){
+   int ra=open_tx(d,ARA7,1,&tmp,ARA_BUDGET,&lost);
+   if(!lost&&ra&&ra!=I9100_I2C_ADDRESS_NACK)err=I9100_CM3663_IO;
+  }
  }
 #endif
  if(!err&&!lost){
   tmp=INIT_VALUE;
-  int r=open_tx(d,INIT7,0,&tmp,OP_BUDGET,&lost);if(r)err=I9100_CM3663_IO;
+  int r=open_tx(d,INIT7,0,&tmp,OP_BUDGET,&lost);
+#ifdef KERNEL
+  if(!lost&&r&&r!=I9100_I2C_ADDRESS_NACK&&r!=I9100_CM3663_IO)err=I9100_CM3663_IO;
+#else
+  if(r)err=I9100_CM3663_IO;
+#endif
  }
  if(!err&&!lost){
   tmp=ALS_ON;

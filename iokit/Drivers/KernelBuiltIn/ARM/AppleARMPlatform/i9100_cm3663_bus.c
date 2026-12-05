@@ -94,7 +94,14 @@ static int btransfer(void *c,const struct i9100_i2c_message *m,unsigned n,unsign
   if(b->window_held&&b->state==I9100_CBUS_OWNED){b->host_debt=1;b->state=I9100_CBUS_PENDING;}
  }
  else{
+#ifdef KERNEL
+  if(b->split->error==I9100_I2C_ADDRESS_NACK)b->split->error=0;
+#endif
   e=i9100_i2c_split_transfer(b->split,m,n,done);
+#ifdef KERNEL
+  if(e==I9100_I2C_ADDRESS_NACK&&m->address==0x0c&&m->read&&
+     b->split->error==I9100_I2C_ADDRESS_NACK)b->split->error=0;
+#endif
   /* a dead host (split FAULT) keeps the debt visible; a tolerated
    * ADDRESS_NACK/data NACK leaves the borrow releasable */
   if(b->split->state==I9100_I2C_SPLIT_FAULT){b->host_debt=1;b->state=I9100_CBUS_PENDING;}

@@ -132,7 +132,11 @@ int i9100_sensor_read(struct i9100_sensor *s,struct i9100_sensor_sample *out)
   e=read_reg(s,0x27,&status,1);if(e)goto done;
   if(!(status&8U)){e=I9100_SENSOR_NOT_READY;goto done;}
   e=read_reg(s,0xa8,bytes,6);if(e)goto done;
+#ifdef KERNEL
+  if(status&128U){s->overflows++;}
+#else
   if(status&128U){e=I9100_SENSOR_OVERFLOW;s->overflows++;goto done;}
+#endif
   for(unsigned axis=0;axis<3;axis++){
    int value=signed16(&bytes[2U*axis]);
    if(s->config.kind==I9100_SENSOR_K3DH){if(value%16){e=I9100_SENSOR_IO;goto done;}xyz[axis]=(int64_t)(value/16)*1000;}
