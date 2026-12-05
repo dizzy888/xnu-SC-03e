@@ -263,7 +263,10 @@ int i9100_als_platform_owner_status(struct i9100_als_platform_owner_handle *h,
   if(!i9100_als_native_status(o->native,&ns)){
    out->native_state=ns.state;out->native_phase=ns.phase;out->native_busy=ns.busy;
    out->native_hold=ns.hold_owned;
-   out->native_error=ns.last_error;out->native_cleanup_error=ns.cleanup_error;}}
+   out->native_error=ns.last_error;out->native_cleanup_error=ns.cleanup_error;
+   out->native_split_error=(int32_t)ns.split.error;
+   out->native_bus_error=(int32_t)ns.bus.last_error;
+   out->native_device_error=ns.poll.device_last_error;}}
  admission_end();return 0;
 }
 

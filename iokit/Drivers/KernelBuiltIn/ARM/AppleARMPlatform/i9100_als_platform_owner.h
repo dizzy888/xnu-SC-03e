@@ -74,6 +74,7 @@ struct i9100_als_platform_owner_status {
  uint32_t native_state,native_phase,native_busy,native_hold;
  int32_t native_error,native_cleanup_error;
  uint32_t precheck_calls,precheck_refusals,steps,reads,samples;
+ int32_t native_split_error,native_bus_error,native_device_error;
 };
 /* Default-OFF host composable ALS platform owner wrapping the real
  * i9100_als_native composition (parent hold -> gpio view -> split bitbang

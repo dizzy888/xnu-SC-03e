@@ -53,9 +53,12 @@ struct i9100_als_live_diag {
  uint32_t sample_als_raw;
  uint32_t sample_prox_raw;
  uint32_t sample_seq;
+ int32_t  split_error;
+ int32_t  bus_error;
+ int32_t  device_error;
 };
 extern "C" volatile struct i9100_als_live_diag i9100_als_live_diag = {
- 0x314C4C41U, 1U, 0U, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0, 0U, 0U, 0U, 0U, 0U
+ 0x314C4C41U, 1U, 0U, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0, 0U, 0U, 0U, 0U, 0U, 0, 0, 0
 };
 
 #ifdef I9100_ALS_OWNER_MODEL_HOOK
@@ -393,6 +396,9 @@ static void als_live_diag_snapshot(struct i9100_als_provider_bridge_registration
    i9100_als_live_diag.native_state = os.native_state;
    i9100_als_live_diag.precheck_calls = os.precheck_calls;
    i9100_als_live_diag.precheck_refusals = os.precheck_refusals;
+   i9100_als_live_diag.split_error = os.native_split_error;
+   i9100_als_live_diag.bus_error = os.native_bus_error;
+   i9100_als_live_diag.device_error = os.native_device_error;
    if (os.native_error) i9100_als_live_diag.last_error = os.native_error;
    else if (os.error) i9100_als_live_diag.last_error = os.error;
    else if (r->last_error) i9100_als_live_diag.last_error = r->last_error;

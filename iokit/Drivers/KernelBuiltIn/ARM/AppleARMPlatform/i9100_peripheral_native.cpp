@@ -655,6 +655,9 @@ static int create_body(int single,int kernel_pin,
  c->sdio.context=c;c->sdio.outer=IOLockAlloc();c->sdio.controller=IOLockAlloc();
  if(!c->sdio.outer||!c->sdio.controller){dispose(c);return create_abort(single,kernel_pin,c,I9100_GPIO_BUSY);}
  {int derr=gpio2_shared_decide();if(derr){dispose(c);return create_abort(single,kernel_pin,c,derr);}}
+ if (i9100_gpio2_shared_state() == I9100_GSH_ON) {
+  c->gpio.banks[I9100_GPK2].config.reserved_mask = 0x7bU; /* release GPK2.2 (ALS SDA) under shared lock; keep SD2 pins {0,1,3,4,5,6} reserved */
+ }
  if(i9100_gpio_broker_enable(&c->gpio,1)||i9100_clock_enable(&c->clocks,1)||i9100_irq_registry_enable(&c->irqs,1)||i9100_cascade_enable(&c->eint,1))
   {dispose(c);return create_abort(single,kernel_pin,c,I9100_GPIO_BUSY);}
  if(single){
