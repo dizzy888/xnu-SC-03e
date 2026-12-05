@@ -1131,6 +1131,12 @@ void PE_init_SocSupport_stub(void)
         int audio_present = PE_parse_boot_argn("i9100audio", &audio_val, sizeof(audio_val)) ? 1 : 0;
         (void)i9100_audio_boot_init(audio_present, audio_val);
     }
+    {
+        extern int i9100_camera_boot_init(int boot_arg_present, uint32_t boot_arg_value);
+        uint32_t camera_val = 0U;
+        int camera_present = PE_parse_boot_argn("i9100camera", &camera_val, sizeof(camera_val)) ? 1 : 0;
+        (void)i9100_camera_boot_init(camera_present, camera_val);
+    }
 
     fb=io_map_spec((vm_map_offset_t)i9100_fb_physical, 1536000, VM_WIMG_WTHRU);
     if(!fb) fb=ml_io_map(i9100_fb_physical, 1536000);

@@ -109,3 +109,11 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_pcm_ring.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_pcm_stream.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_user_session.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_boot.c standard
+
+# GT-I9100 Camera pure-C protocol & single-slot capture core (Wave 18 Stage 18A-2, default OFF, boot-arg i9100camera=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_protocol.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_engine_io.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_csis.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_fimc.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_video_layout.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_boot.c standard
