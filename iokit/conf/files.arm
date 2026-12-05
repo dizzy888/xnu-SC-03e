@@ -150,3 +150,13 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_firmware_crypto.c sta
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_pump.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_wlan_control.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_wifi_boot.c standard
+
+# GT-I9100 Shared bus / IRQ / SysMMU pure-C foundation stack (Wave 19 Stage 19E, default OFF, boot-arg i9100bus=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_gpio2_domain.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_i2c_gpio.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_i2c_samsung.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_irq_cascade.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_irq_registry.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_irq_router.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sysmmu.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bus_boot.c standard

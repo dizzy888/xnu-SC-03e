@@ -191,7 +191,7 @@ int i9100_gpio2_domain_status(const struct i9100_gpio2_domain *d,
                               struct i9100_gdom_status *out)
 {
  if(!dom_ok(d))return I9100_GDOM_ARGUMENT;
- if(!out_ok((struct i9100_gpio2_domain *)d,out,sizeof(*out),
+ if(!out_ok(d,out,sizeof(*out),
             __alignof__(*out)))return I9100_GDOM_ARGUMENT;
  struct i9100_gdom_status s;
  s.enabled=d->enabled;s.in_window=d->in_window;s.faulted=d->faulted;

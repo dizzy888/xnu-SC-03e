@@ -1155,6 +1155,12 @@ void PE_init_SocSupport_stub(void)
         int wifi_present = PE_parse_boot_argn("i9100wifi", &wifi_val, sizeof(wifi_val)) ? 1 : 0;
         (void)i9100_wifi_boot_init(wifi_present, wifi_val);
     }
+    {
+        extern int i9100_bus_boot_init(int boot_arg_present, uint32_t boot_arg_value);
+        uint32_t bus_val = 0U;
+        int bus_present = PE_parse_boot_argn("i9100bus", &bus_val, sizeof(bus_val)) ? 1 : 0;
+        (void)i9100_bus_boot_init(bus_present, bus_val);
+    }
 
     fb=io_map_spec((vm_map_offset_t)i9100_fb_physical, 1536000, VM_WIMG_WTHRU);
     if(!fb) fb=ml_io_map(i9100_fb_physical, 1536000);
