@@ -42,6 +42,7 @@ extern void ios7j1_register_sd(IOService *platform);
 extern void ios7i9100_register_sd(IOService *platform);
 extern void ios7i9100_register_power(IOService *platform);
 extern void ios7i9100_register_mali(IOService *platform);
+#include "i9100_peripheral_parent_boot.h"
 extern "C" int i9100_als_provider_bridge_boot(IOService *platform);
 extern "C" int i9100_haptic_provider_bridge_boot(IOService *platform);
 extern "C" int i9100_camera_provider_bridge_boot(IOService *platform);
@@ -112,6 +113,16 @@ bool AppleARMPE::start(IOService * provider)
 #if defined(BOARD_CONFIG_EXYNOS3475_J1XLTE)
     ios7j1_register_sd(this);
 #elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    /* Kernel-lifetime native parent authority is decided BEFORE the
+     * SD registration and any planned native child. i9100parent is
+     * default OFF: the call is then a strict no-op with zero
+     * alloc/prepare/MMIO and the original SD/power/hid/Mali order is
+     * preserved; a failure only leaves the deterministic diagnostic
+     * record, never initializes a child and never panics. */
+    {
+        int bootrc = i9100_peripheral_parent_bootstrap(0);
+        if (bootrc) IOLog("i9100: parent bootstrap rc=%d\n", bootrc);
+    }
     ios7i9100_register_sd(this);
     ios7i9100_register_power(this);
 #else
