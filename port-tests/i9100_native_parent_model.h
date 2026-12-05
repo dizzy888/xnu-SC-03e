@@ -7,6 +7,7 @@
 /* Compile the actual native implementation in this TU: private fields are
  * visible only to fault/generation injection, no production test hook added. */
 #include "../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_peripheral_native.cpp"
+#include "../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_gpio2_shared.cpp"
 static std::map<uint32_t,std::vector<uint32_t> > memory;
 static unsigned allocations,active_allocations,fail_alloc,barriers,drop_sdio_release;
 static unsigned drop_i2c_release,i2c_gate_seen;
@@ -25,6 +26,12 @@ IOInterruptState IOSimpleLockLockDisableInterrupt(IOSimpleLock *p){assert(p&&!p-
 void IOSimpleLockUnlockEnableInterrupt(IOSimpleLock *p,IOInterruptState saved){assert(p&&p->held);p->held=false;interrupts=saved;}
 extern "C" int ml_get_interrupts_enabled(){return interrupts;}
 extern "C" int ml_set_interrupts_enabled(int value){int saved=interrupts;interrupts=value!=0;return saved;}
+extern "C" int ml_at_interrupt_context(void){return 0;}
+extern "C" thread_t current_thread(void){return (thread_t)1;}
+#ifndef main
+void OSMemoryBarrier(){__sync_synchronize();}
+#endif
+extern "C" __attribute__((weak)) int PE_parse_boot_argn(const char *,void *,int){return 0;}
 extern "C" uint64_t mach_absolute_time(){return ns;}
 extern "C" void absolutetime_to_nanoseconds(uint64_t value,uint64_t *out){*out=value;}
 void (*i9100_iodelay_pump)(unsigned)=0;

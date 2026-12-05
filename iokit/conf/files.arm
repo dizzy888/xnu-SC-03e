@@ -173,3 +173,14 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_power_shared.cpp optional
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_haptic_worker.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_haptic_platform_owner.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_haptic_provider_bridge.cpp optional iokitcpp
+
+# GT-I9100 DMA native + Sensors + Camera C++ IOKit stacks (Wave 20 Stage 20D, default OFF, boot-arg i9100camera=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_dma_native.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensor_worker.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensor_hid.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensor_hid_endpoint.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensor_platform_owner.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_mmio.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_native.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_platform_owner.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_provider_bridge.cpp optional iokitcpp
