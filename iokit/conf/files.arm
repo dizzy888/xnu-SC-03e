@@ -137,3 +137,16 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_irq.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_layout.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_power.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_boot.c standard
+
+# GT-I9100 Wi-Fi BCM4330 / SDIO / WLAN pure-C core stack (Wave 19 Stage 19A, default OFF, boot-arg i9100wifi=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sdio.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm4330.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_chip.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_boot.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_core_download.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_f2.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_firmware.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_firmware_crypto.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_pump.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_wlan_control.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_wifi_boot.c standard
