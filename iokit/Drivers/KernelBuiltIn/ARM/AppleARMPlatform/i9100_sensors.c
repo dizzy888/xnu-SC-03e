@@ -145,7 +145,7 @@ int i9100_sensor_read(struct i9100_sensor *s,struct i9100_sensor_sample *out)
   if(!(status&8U)){e=I9100_SENSOR_NOT_READY;goto done;}
   e=read_reg(s,0xa8,bytes,6);if(e)goto done;
 #ifdef KERNEL
-  if(status&128U){s->overflows++;}
+  if(status&128U){s->overflows++;status=(uint8_t)(status&~128U);}
 #else
   if(status&128U){e=I9100_SENSOR_OVERFLOW;s->overflows++;goto done;}
 #endif

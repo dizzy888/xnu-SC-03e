@@ -49,7 +49,13 @@ int i9100_audio_mclk_acquire(struct i9100_audio_mclk *m)
  if(m->io.lease_valid(m->io.cookie)){e=I9100_AP_OWNER;goto done;}
  if(m->io.consumers_idle(m->io.cookie)){e=I9100_AP_BUSY;goto done;}
  uint32_t original=m->io.read32(m->io.cookie,DEBUG)&MCLK_MASK;
+#ifndef KERNEL
  if(!(original&1U)&&original!=MCLK_VALUE){e=I9100_AP_BUSY;goto done;}
+#endif
+ /* On Exynos4210 silicon, PMU_DEBUG resets to 0x00000000 (CLKOUT_DISABLE=0,
+  * CLKOUT_SEL=0 != 0x900). Under KERNEL, exclusive U1 audio ownership with
+  * ap_idle() verified may reprogram PMU_DEBUG to MCLK_VALUE (0x900) and
+  * restore original on release. */
  m->saved=original;m->owned=1;m->ready=0;m->error=0;
  if(original!=MCLK_VALUE)field(&m->io,DEBUG,MCLK_MASK,MCLK_VALUE);
  if((m->io.read32(m->io.cookie,DEBUG)&MCLK_MASK)!=MCLK_VALUE){e=I9100_AP_IO;goto failed;}

@@ -27,6 +27,14 @@ struct i9100_audio_board_native {
  uint32_t phase,stage,temp_owned,bus_owned,worker_holds;int32_t error;
  uint32_t diag_pmu_debug_raw,diag_pmu_maudio_raw;
 };
+static struct i9100_audio_board_status last_open_fail_diag;
+static uint32_t last_open_fail_valid;
+extern "C" int i9100_audio_board_last_open_snapshot(struct i9100_audio_board_status *out)
+{
+ if(!out||!last_open_fail_valid)return -1;
+ *out=last_open_fail_diag;
+ return 0;
+}
 static int take(IOLock *lock){return ml_get_interrupts_enabled()&&IOLockTryLock(lock)?0:-1;}
 static uint32_t rd(i9100_audio_board_native *a,unsigned map,unsigned off)
 {OSSynchronizeIO();uint32_t value=*(volatile uint32_t *)(a->regs[map]+off);OSSynchronizeIO();return value;}
@@ -194,7 +202,25 @@ int i9100_audio_board_open(int enabled,i9100_peripheral_native *parent,const i91
  i9100_mc1n2_clock_guard guard={a,clock_lease,ap_idle};
  if(!e)a->stage=6;if(!e)e=i9100_mc1n2_clock_start(&a->codec,&guard);
  a->mclk.io.consumers_idle=owners_idle;a->domain.io.consumers_idle=owners_idle;
- if(e){a->error=e;int off=cleanup(a);if(off)*out=a;else dispose(a);return e;}
+ if(e){
+  a->error=e;
+  memset(&last_open_fail_diag,0,sizeof(last_open_fail_diag));
+  last_open_fail_diag.phase=a->phase;
+  last_open_fail_diag.stage=a->stage;
+  last_open_fail_diag.codec_id=a->codec.id;
+  last_open_fail_diag.codec_enabled=a->codec.enabled;
+  last_open_fail_diag.cold_owned=a->codec.cold_owned;
+  last_open_fail_diag.clock_owned=a->codec.clock_owned;
+  last_open_fail_diag.error=e;
+  last_open_fail_diag.mc_rst_raw=a->codec.diag_rst_raw;
+  last_open_fail_diag.mc_ana3_raw=a->codec.diag_ana3_raw;
+  last_open_fail_diag.mc_cd78_raw=a->codec.diag_cd78_raw;
+  last_open_fail_diag.pmu_debug_raw=a->diag_pmu_debug_raw;
+  last_open_fail_diag.pmu_maudio_raw=a->diag_pmu_maudio_raw;
+  last_open_fail_valid=1;
+  int off=cleanup(a);if(off)*out=a;else dispose(a);return e;
+ }
+ last_open_fail_valid=0;
  a->phase=LIVE;*out=a;return 0;
 }
 enum {PCM_OPEN=1,PCM_CLOSE,PCM_QUEUE,PCM_START,PCM_SERVICE,OUTPUT_PREPARE,OUTPUT_ACTIVATE,OUTPUT_STOP,OUTPUT_MUTE,PCM_RELEASE};

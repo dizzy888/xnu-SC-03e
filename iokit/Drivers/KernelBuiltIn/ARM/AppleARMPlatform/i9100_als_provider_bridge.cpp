@@ -419,7 +419,7 @@ static const struct i9100_als_native_config u1_builtin_cfg = {
  I9100_ALS_NATIVE_SCHEMA,
  { I9100_GPK2, 2U, I9100_GPK3, 2U },
  10U,
- 512U,
+ 256U,
  5000000ULL,
  50000000ULL,
  { I9100_CM3663_SCHEMA, I9100_CM3663_U1_PROFILE },

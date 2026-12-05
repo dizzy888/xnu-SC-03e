@@ -389,6 +389,10 @@ extern "C" int i9100_audio_provider_bridge_test_set_next_generation(uint32_t val
 }
 #endif
 
+#if defined(KERNEL) && !defined(I9100_AUDIO_OWNER_MODEL_HOOK) && !defined(I9100_AUDIO_PROVIDER_BRIDGE_HOST_TEST)
+extern "C" int i9100_audio_board_last_open_snapshot(struct i9100_audio_board_status *out);
+#endif
+
 static void audio_live_diag_snapshot(
  struct i9100_audio_provider_bridge_registration *r, int rc)
 {
@@ -426,6 +430,25 @@ static void audio_live_diag_snapshot(
    return;
   }
  }
+#if defined(KERNEL) && !defined(I9100_AUDIO_OWNER_MODEL_HOOK) && !defined(I9100_AUDIO_PROVIDER_BRIDGE_HOST_TEST)
+ {
+  struct i9100_audio_board_status fbs;
+  if (!i9100_audio_board_last_open_snapshot(&fbs)) {
+   i9100_audio_live_diag.board_phase = fbs.phase;
+   i9100_audio_live_diag.board_stage = fbs.stage;
+   i9100_audio_live_diag.codec_id = fbs.codec_id;
+   i9100_audio_live_diag.codec_enabled = fbs.codec_enabled;
+   i9100_audio_live_diag.cold_owned = fbs.cold_owned;
+   i9100_audio_live_diag.clock_owned = fbs.clock_owned;
+   i9100_audio_live_diag.board_error = fbs.error;
+   i9100_audio_live_diag.mc_rst_raw = fbs.mc_rst_raw;
+   i9100_audio_live_diag.mc_ana3_raw = fbs.mc_ana3_raw;
+   i9100_audio_live_diag.mc_cd78_raw = fbs.mc_cd78_raw;
+   i9100_audio_live_diag.pmu_debug_raw = fbs.pmu_debug_raw;
+   i9100_audio_live_diag.pmu_maudio_raw = fbs.pmu_maudio_raw;
+  }
+ }
+#endif
  if (r && r->last_error) i9100_audio_live_diag.last_error = r->last_error;
  else if (rc && rc != I9100_AUDIO_BRIDGE_DISABLED)
   i9100_audio_live_diag.last_error = (int32_t)rc;
