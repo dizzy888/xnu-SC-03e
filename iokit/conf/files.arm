@@ -90,3 +90,9 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_clock_gates.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_pwm_haptic.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_vibrator.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_haptic_boot.c standard
+
+# GT-I9100 Inertial Sensors stack (Wave 16 Stage 16B-3b, default OFF, boot-arg i9100sensors=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensors.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensor_hid_wire.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensor_hid_queue.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensors_boot.c standard

@@ -1119,6 +1119,12 @@ void PE_init_SocSupport_stub(void)
         int haptic_present = PE_parse_boot_argn("i9100haptic", &haptic_val, sizeof(haptic_val)) ? 1 : 0;
         (void)i9100_haptic_boot_init(haptic_present, haptic_val);
     }
+    {
+        extern int i9100_sensors_boot_init(int boot_arg_present, uint32_t boot_arg_value);
+        uint32_t sensors_val = 0U;
+        int sensors_present = PE_parse_boot_argn("i9100sensors", &sensors_val, sizeof(sensors_val)) ? 1 : 0;
+        (void)i9100_sensors_boot_init(sensors_present, sensors_val);
+    }
 
     fb=io_map_spec((vm_map_offset_t)i9100_fb_physical, 1536000, VM_WIMG_WTHRU);
     if(!fb) fb=ml_io_map(i9100_fb_physical, 1536000);
