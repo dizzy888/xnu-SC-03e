@@ -21,6 +21,7 @@ struct i9100_sensor_worker_status {
  uint64_t produced,consumed,dropped,not_ready,overflows,timer_ticks;
  int32_t error,cleanup_error;
  uint32_t consumer_owned,consumer_generation;
+ int32_t sensor_xyz[3][3];
 };
 int i9100_sensor_worker_create(int enabled,struct i9100_peripheral_native *,const struct i9100_sensor_worker_profile *,struct i9100_sensor_worker **);
 int i9100_sensor_worker_start(struct i9100_sensor_worker *);

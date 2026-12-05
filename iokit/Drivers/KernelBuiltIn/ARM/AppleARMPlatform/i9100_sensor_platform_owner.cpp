@@ -5,6 +5,11 @@
 #include <machine/machine_routines.h>
 #include <string.h>
 
+#if defined(KERNEL) && !defined(I9100_SENSOR_OWNER_MODEL_HOOK)
+#include <kern/thread_call.h>
+#endif
+extern "C" int PE_parse_boot_argn(const char *,void *,int);
+
 #ifdef I9100_SENSOR_OWNER_MODEL_HOOK
 extern "C" void i9100_sensor_owner_model_hook(int point);
 #define OWNER_HOOK(point) i9100_sensor_owner_model_hook(point)
@@ -35,6 +40,39 @@ static volatile uint32_t reservation_generation;
 static volatile uint32_t next_generation;
 static volatile struct i9100_sensor_platform_owner *reservation_owner;
 static volatile uint32_t admission_holds;
+
+struct i9100_sensors_live_diag {
+ uint32_t magic;
+ uint32_t version;
+ uint32_t boot_calls;
+ int32_t  boot_rc;
+ uint32_t owner_phase;
+ uint32_t parent_borrowed;
+ uint32_t published_mask;
+ uint32_t bus_owned;
+ uint32_t worker_ready;
+ uint32_t worker_running;
+ uint32_t worker_fault;
+ uint32_t hid_running;
+ uint32_t sensor_id[3];
+ uint32_t sensor_active[3];
+ uint32_t sensor_fault[3];
+ uint32_t sensor_sequence[3];
+ int32_t  k3dh_xyz[3];
+ int32_t  k3g_xyz[3];
+ int32_t  ak8975_xyz[3];
+ uint32_t snapshot_count;
+ int32_t  worker_error;
+ int32_t  hid_error;
+ int32_t  last_error;
+};
+extern "C" volatile struct i9100_sensors_live_diag i9100_sensors_live_diag = {
+ 0x314C4E53U, 1U, 0U, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+ {0U, 0U, 0U}, {0U, 0U, 0U}, {0U, 0U, 0U}, {0U, 0U, 0U},
+ {0, 0, 0}, {0, 0, 0}, {0, 0, 0},
+ 0U, 0, 0, 0
+};
+typedef char i9100_sensors_live_diag_size_check[sizeof(struct i9100_sensors_live_diag) == 148U ? 1 : -1];
 
 static int admission_begin(void)
 {
@@ -233,7 +271,7 @@ int i9100_sensor_platform_owner_status(struct i9100_sensor_platform_owner_handle
  if(o->worker_owned){struct i9100_sensor_worker_status ws={};if(!i9100_sensor_worker_status(o->worker,&ws)){
   out->worker_ready=ws.ready;out->worker_running=ws.running;out->worker_closed=ws.closed;out->worker_fault=ws.fault;
   out->bus_owned=ws.bus_owned;out->worker_holds=ws.worker_holds;out->device_holds=ws.device_holds;
-  out->consumer_owned=ws.consumer_owned;out->worker_error=ws.error;out->worker_produced=ws.produced;for(unsigned n=0;n<3;n++){out->sensor_active[n]=ws.active[n];out->sensor_fault[n]=ws.sensor_fault[n];out->sensor_sequence[n]=ws.sequence[n];out->sensor_id[n]=ws.id[n];}}}
+  out->consumer_owned=ws.consumer_owned;out->worker_error=ws.error;out->worker_produced=ws.produced;for(unsigned n=0;n<3;n++){out->sensor_active[n]=ws.active[n];out->sensor_fault[n]=ws.sensor_fault[n];out->sensor_sequence[n]=ws.sequence[n];out->sensor_id[n]=ws.id[n];for(unsigned a=0;a<3;a++)out->sensor_xyz[n][a]=ws.sensor_xyz[n][a];}}}
  if(o->hid_owned){struct i9100_sensor_hid_status hs={};if(!i9100_sensor_hid_status(o->hid,&hs)){
   out->hid_ready=hs.ready;out->hid_running=hs.running;out->hid_closed=hs.closed;out->hid_fault=hs.fault;
   out->service_hid_owned=hs.service_owned;out->hid_error=hs.error;out->hid_produced=hs.produced;}}
@@ -271,3 +309,129 @@ int i9100_sensor_platform_owner_close(struct i9100_sensor_platform_owner_handle 
 {return close_impl(h,0);}
 int i9100_sensor_platform_owner_recover_and_close(struct i9100_sensor_platform_owner_handle *h)
 {return close_impl(h,1);}
+
+#if defined(KERNEL) && !defined(I9100_SENSOR_OWNER_MODEL_HOOK)
+static void sensors_live_diag_snapshot(struct i9100_sensor_platform_owner_handle *h, int rc)
+{
+ __sync_add_and_fetch(&i9100_sensors_live_diag.snapshot_count, 1U);
+ i9100_sensors_live_diag.magic = 0x314C4E53U;
+ i9100_sensors_live_diag.version = 1U;
+ i9100_sensors_live_diag.boot_rc = (int32_t)rc;
+ i9100_sensors_live_diag.owner_phase = __sync_fetch_and_add(&reservation_state, 0);
+ if (h && h->owned) {
+  struct i9100_sensor_platform_owner_status os;
+  if (!i9100_sensor_platform_owner_status(h, &os)) {
+   i9100_sensors_live_diag.owner_phase = os.phase;
+   i9100_sensors_live_diag.parent_borrowed = os.parent_borrowed;
+   i9100_sensors_live_diag.published_mask = os.published_mask;
+   i9100_sensors_live_diag.bus_owned = os.bus_owned;
+   i9100_sensors_live_diag.worker_ready = os.worker_ready;
+   i9100_sensors_live_diag.worker_running = os.worker_running;
+   i9100_sensors_live_diag.worker_fault = os.worker_fault;
+   i9100_sensors_live_diag.hid_running = os.hid_running;
+   for (unsigned n = 0; n < 3U; n++) {
+    i9100_sensors_live_diag.sensor_id[n] = os.sensor_id[n];
+    i9100_sensors_live_diag.sensor_active[n] = os.sensor_active[n];
+    i9100_sensors_live_diag.sensor_fault[n] = os.sensor_fault[n];
+    i9100_sensors_live_diag.sensor_sequence[n] = os.sensor_sequence[n];
+    i9100_sensors_live_diag.k3dh_xyz[n] = os.sensor_xyz[0][n];
+    i9100_sensors_live_diag.k3g_xyz[n] = os.sensor_xyz[1][n];
+    i9100_sensors_live_diag.ak8975_xyz[n] = os.sensor_xyz[2][n];
+   }
+   i9100_sensors_live_diag.worker_error = os.worker_error;
+   i9100_sensors_live_diag.hid_error = os.hid_error;
+   if (os.worker_error) i9100_sensors_live_diag.last_error = os.worker_error;
+   else if (os.hid_error) i9100_sensors_live_diag.last_error = os.hid_error;
+   else if (os.error) i9100_sensors_live_diag.last_error = os.error;
+   else if (rc) i9100_sensors_live_diag.last_error = (int32_t)rc;
+   return;
+  }
+ }
+ if (rc && rc != I9100_SENSOR_OWNER_DISABLED) i9100_sensors_live_diag.last_error = (int32_t)rc;
+}
+
+static struct i9100_sensor_platform_owner_handle u1_sensor_handle;
+static uint32_t u1_sensor_cookie = 0x5531534EU; /* "U1SN" */
+static volatile uint32_t u1_sensor_cb_armed;
+
+static const struct i9100_sensor_worker_profile u1_sensor_worker_profile = {
+ 0x7U,
+ { 100000000U, 100000000U },
+ 10000U,
+ 1U,
+ {
+  { I9100_SENSOR_K3DH,   { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0, 0, 0 } },
+  { I9100_SENSOR_K3G,    { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0, 0, 0 } },
+  { I9100_SENSOR_AK8975, { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0, 0, 0 } }
+ }
+};
+
+static struct i9100_sensor_hid_profile u1_sensor_hid_profile = {
+ 10000U,
+ { 0x534E5331ULL, 0x534E5332ULL, 0x534E5333ULL },
+ { 0, 0 }
+};
+
+static int u1_sensor_pin(void *cookie)
+{return cookie == &u1_sensor_cookie ? 0 : -1;}
+static int u1_sensor_check(void *cookie,
+ const struct i9100_sensor_worker_profile *wp,
+ const struct i9100_sensor_hid_profile *hp)
+{
+ if (cookie != &u1_sensor_cookie || !wp || !hp) return -1;
+ if (wp->mask != 0x7U || wp->board_and_clock_verified != 1U) return -1;
+ if (wp->pclk_hz[0] != 100000000U || wp->pclk_hz[1] != 100000000U) return -1;
+ if (wp->poll_us != 10000U || hp->poll_us != 10000U || !hp->clock.absolute_ticks) return -1;
+ return 0;
+}
+static int u1_sensor_release(void *cookie)
+{return cookie == &u1_sensor_cookie ? 0 : -1;}
+
+static const struct i9100_sensor_platform_evidence u1_sensor_evidence = {
+ I9100_SENSOR_PLATFORM_OWNER_ABI,
+ sizeof(struct i9100_sensor_platform_evidence),
+ 1U,
+ &u1_sensor_worker_profile,
+ &u1_sensor_hid_profile,
+ &u1_sensor_cookie,
+ u1_sensor_pin,
+ u1_sensor_check,
+ u1_sensor_release
+};
+
+static void u1_sensors_live_snapshot_cb(thread_call_param_t p0, thread_call_param_t p1)
+{
+ (void)p0; (void)p1;
+ sensors_live_diag_snapshot(&u1_sensor_handle, 0);
+}
+#endif
+
+extern "C" int i9100_sensor_platform_owner_boot(IOService *platform)
+{
+ __sync_add_and_fetch(&i9100_sensors_live_diag.boot_calls, 1U);
+ uint32_t enabled = 0;
+ if (!PE_parse_boot_argn("i9100sensors", &enabled, sizeof(enabled)) || enabled == 0) {
+  i9100_sensors_live_diag.boot_rc = I9100_SENSOR_OWNER_DISABLED;
+  i9100_sensors_live_diag.owner_phase = __sync_fetch_and_add(&reservation_state, 0);
+  return I9100_SENSOR_OWNER_DISABLED;
+ }
+ if (enabled != 1 || !platform) {
+  i9100_sensors_live_diag.boot_rc = I9100_SENSOR_OWNER_ARGUMENT;
+  i9100_sensors_live_diag.last_error = I9100_SENSOR_OWNER_ARGUMENT;
+  return I9100_SENSOR_OWNER_ARGUMENT;
+ }
+#if defined(KERNEL) && !defined(I9100_SENSOR_OWNER_MODEL_HOOK)
+ i9100_sensor_hid_native_clock(&u1_sensor_hid_profile.clock);
+ int rc = i9100_sensor_platform_owner_open(1, platform, &u1_sensor_evidence, &u1_sensor_handle);
+ sensors_live_diag_snapshot(&u1_sensor_handle, rc);
+ if (!rc && __sync_bool_compare_and_swap(&u1_sensor_cb_armed, 0U, 1U)) {
+  AbsoluteTime deadline;
+  clock_interval_to_deadline(450, kMillisecondScale, &deadline);
+  thread_call_func_delayed(u1_sensors_live_snapshot_cb, 0, deadline);
+ }
+ return rc;
+#else
+ i9100_sensors_live_diag.boot_rc = I9100_SENSOR_OWNER_DISABLED;
+ return I9100_SENSOR_OWNER_DISABLED;
+#endif
+}

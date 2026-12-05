@@ -16,6 +16,8 @@ struct sensor_worker_state {
  uint64_t busy_since[3],produced,consumed,dropped,not_ready,overflows,timer_ticks;
  int32_t error,cleanup_error;
  i9100_sensor_consumer_lease *consumer;uint32_t consumer_generation;
+ int32_t last_xyz[3][3];
+ uint8_t last_valid[3];
 };
 struct i9100_sensor_worker : public OSObject {
  OSDeclareDefaultStructors(i9100_sensor_worker)
@@ -80,6 +82,11 @@ static void queue_sample(i9100_sensor_worker *w,const i9100_sensor_sample *sampl
 {
  if(w->s.count==CAPACITY){w->s.head=(w->s.head+1U)%CAPACITY;w->s.count--;inc(&w->s.dropped);}
  w->s.queue[(w->s.head+w->s.count)%CAPACITY]=*sample;w->s.count++;inc(&w->s.produced);
+ if(sample->kind>=I9100_SENSOR_K3DH&&sample->kind<=I9100_SENSOR_AK8975){
+  unsigned idx=sample->kind-1U;
+  for(unsigned a=0;a<3;a++)w->s.last_xyz[idx][a]=sample->xyz[a];
+  w->s.last_valid[idx]=1;
+ }
 }
 static bool busy(i9100_sensor_worker *w,unsigned n,int e)
 {
@@ -169,6 +176,7 @@ static IOReturn control(OSObject *owner,void *operation,void *argument,void *con
    if(w->s.device[n].owned)s.device_holds|=1U<<n;if(w->s.sensor[n].converting)s.converting|=1U<<n;
    s.active[n]=w->s.sensor[n].active;s.sensor_fault[n]=w->s.sensor[n].fault;
    s.sequence[n]=w->s.sensor[n].sequence;s.id[n]=w->s.sensor[n].id;
+   for(unsigned a=0;a<3;a++)s.sensor_xyz[n][a]=w->s.last_valid[n]?w->s.last_xyz[n][a]:0;
   }
   *(struct i9100_sensor_worker_status *)argument=s;return 0;}
  case DETACH:{int e=close_devices(w,0);if(e)return e;

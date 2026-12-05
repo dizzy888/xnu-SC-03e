@@ -45,6 +45,7 @@ extern void ios7i9100_register_mali(IOService *platform);
 #include "i9100_peripheral_parent_boot.h"
 extern "C" int i9100_als_provider_bridge_boot(IOService *platform);
 extern "C" int i9100_haptic_provider_bridge_boot(IOService *platform);
+extern "C" int i9100_sensor_platform_owner_boot(IOService *platform);
 extern "C" int i9100_camera_provider_bridge_boot(IOService *platform);
 extern "C" int i9100_audio_provider_bridge_boot(IOService *platform);
 extern "C" int i9100_bt_provider_bridge_boot(IOService *platform);
@@ -134,6 +135,7 @@ bool AppleARMPE::start(IOService * provider)
     ios7i9100_register_mali(this);
     (void)i9100_als_provider_bridge_boot(this);
     (void)i9100_haptic_provider_bridge_boot(this);
+    (void)i9100_sensor_platform_owner_boot(this);
     (void)i9100_camera_provider_bridge_boot(this);
     (void)i9100_audio_provider_bridge_boot(this);
     (void)i9100_bt_provider_bridge_boot(this);

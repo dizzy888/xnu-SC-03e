@@ -81,7 +81,7 @@ int i9100_sensor_enable(struct i9100_sensor *s,int enabled)
   if(stop)s->fault=1;
  }else {
   e=read_reg(s,0xa0,s->saved,5);if(e)goto done;
-  if(s->saved[0]){e=I9100_SENSOR_BUSY;goto done;}
+  if(s->config.kind==I9100_SENSOR_K3DH?(s->saved[0]&0xF0U):(s->saved[0]&0x08U)){e=I9100_SENSOR_BUSY;goto done;}
   /* Only a previously powered-down chip can be taken over. */
   for(unsigned n=1;n<5&&!e;n++)
    e=write_reg(s,(uint8_t)(0x20U+n),n==3U?(s->config.kind==I9100_SENSOR_K3DH?0x88:0x80):0);

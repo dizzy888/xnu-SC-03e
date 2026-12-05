@@ -61,6 +61,7 @@ struct i9100_sensor_platform_owner_status {
  uint32_t sensor_active[3],sensor_fault[3],sensor_sequence[3],sensor_id[3];
  uint64_t worker_produced,hid_produced;
  int32_t error,cleanup_error,worker_error,hid_error;
+ int32_t sensor_xyz[3][3];
 };
 
 struct i9100_sensor_platform_owner;
@@ -74,6 +75,7 @@ int i9100_sensor_platform_owner_close(struct i9100_sensor_platform_owner_handle 
  * HID recover-and-stop once before service teardown; it never restarts the
  * worker/collector and never retries in the background. */
 int i9100_sensor_platform_owner_recover_and_close(struct i9100_sensor_platform_owner_handle *);
+int i9100_sensor_platform_owner_boot(IOService *platform);
 
 /* Default OFF explicit owner factory. No automatic registration, boot hook,
  * built-in orientation/clock profile, CoreMotion claim or physical evidence.
