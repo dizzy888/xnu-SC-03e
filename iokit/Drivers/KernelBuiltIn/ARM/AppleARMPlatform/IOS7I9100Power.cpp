@@ -10,6 +10,7 @@
 /* Private shared header; object-only rebuilds do not export new headers. */
 #include "../../../../../pexpert/arm/i9100_usb_stats.h"
 #include "i9100_power.h"
+#include "i9100_power_shared.h"
 #include "i9100_low_battery.h"
 #include "i9100_charge_adopt.h"
 #include "i9100_charge_epoch.h"
@@ -137,6 +138,8 @@ class IOS7I9100Power : public IOPMPowerSource {
 public:
  virtual bool init(void);
  virtual bool start(IOService *);
+ virtual void stop(IOService *);
+ static IOReturn stopShared(OSObject *,void *,void *,void *,void *);
  virtual void free(void);
 };
 OSDefineMetaClassAndStructors(IOS7I9100Power,IOPMPowerSource)
@@ -244,7 +247,8 @@ bool IOS7I9100Power::start(IOService *provider)
   lowBattery.enabled=1;
  }
  observeLowBattery();
- return true;
+ const i9100_power_haptic_ops haptic={i9100_power_haptic_config_read,i9100_power_haptic_config_write,1};
+ return !i9100_power_shared_enabled()||!i9100_power_shared_publish_haptic(this,&hw,&haptic);
 }
 void IOS7I9100Power::observeLowBattery(void)
 {
@@ -352,8 +356,23 @@ void IOS7I9100Power::tick(OSObject *owner,IOTimerEventSource *timer)
   s->stopSupervision("timer rearm failed",true);
  }else s->observeLowBattery();
 }
+IOReturn IOS7I9100Power::stopShared(OSObject *owner,void *,void *,void *,void *)
+{
+ IOS7I9100Power *s=(IOS7I9100Power *)owner;
+ if(s->timer){s->timer->disable();s->timer->cancelTimeout();}
+ if(s->battery.ready)s->stopSupervision("shared provider stopped",true);
+ return kIOReturnSuccess;
+}
+void IOS7I9100Power::stop(IOService *provider)
+{
+ int revoked=i9100_power_shared_unpublish(this);
+ if(revoked&&revoked!=I9100_SHARED_DISABLED)IOLog("I9100 shared power cleanup retained: %d\n",revoked);
+ if(loop)(void)loop->runAction(stopShared,this);else (void)stopShared(this,0,0,0,0);
+ IOPMPowerSource::stop(provider);
+}
 void IOS7I9100Power::free(void)
 {
+ (void)i9100_power_shared_unpublish(this);
  if(timer)timer->cancelTimeout();if(loop && timer)loop->removeEventSource(timer);
  if(battery.ready)stopSupervision("power source removed",false);
  if(timer)timer->release();if(loop)loop->release();

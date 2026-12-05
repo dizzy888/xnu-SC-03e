@@ -167,3 +167,9 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_peripheral_native.cpp opt
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_als_native.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_als_platform_owner.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_als_provider_bridge.cpp optional iokitcpp
+
+# GT-I9100 Shared power gate + Haptic C++ IOKit bridge stack (Wave 20 Stage 20C, default OFF, boot-arg i9100sharedpower=1 / i9100haptic=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_power_shared.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_haptic_worker.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_haptic_platform_owner.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_haptic_provider_bridge.cpp optional iokitcpp

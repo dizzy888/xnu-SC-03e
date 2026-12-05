@@ -7,6 +7,9 @@
 //
 
 #include "AppleARMPE.h"
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#include "i9100_power_shared.h"
+#endif
 #include <kern/debug.h>
 #include <pexpert/device_tree.h>
 #include <pexpert/pexpert.h>
@@ -40,6 +43,7 @@ extern void ios7i9100_register_sd(IOService *platform);
 extern void ios7i9100_register_power(IOService *platform);
 extern void ios7i9100_register_mali(IOService *platform);
 extern "C" int i9100_als_provider_bridge_boot(IOService *platform);
+extern "C" int i9100_haptic_provider_bridge_boot(IOService *platform);
 #endif
 #if BOARD_CONFIG_ARMPBA8
 extern void ios7lab_register_display(IOService *platform);
@@ -66,6 +70,11 @@ bool AppleARMPE::start(IOService * provider)
 
     removeProperty(kIOPlatformMapperPresentKey);
     assert(IOService::getPlatform() == this);
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    unsigned sharedPower=0;
+    (void)PE_parse_boot_argn("i9100sharedpower",&sharedPower,sizeof(sharedPower));
+    if(sharedPower)(void)i9100_power_shared_prepare(1);
+#endif
 
     registerService();
 
@@ -109,6 +118,7 @@ bool AppleARMPE::start(IOService * provider)
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     ios7i9100_register_mali(this);
     (void)i9100_als_provider_bridge_boot(this);
+    (void)i9100_haptic_provider_bridge_boot(this);
 #endif
 #endif
     return true;

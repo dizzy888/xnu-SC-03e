@@ -135,10 +135,14 @@ int i9100_power_bus_filter(i9100_power_bus_ticket *ticket,unsigned slave,unsigne
  if(!ticket||!ticket->owned||ticket->self!=(uintptr_t)ticket||ticket->thread!=(uintptr_t)current_thread()||ticket->bus>1U)return 0;
  /* New charge-epoch RTC sampling is a fixed read-only raw wire contract,
   * NOT a general external register reader. Keep exact CONTROL/7-byte time
-  * reads through BUS0 while denying RTC writes/alarms/UPDATE and malformed
-  * bursts before the legacy or enabled paths can touch physical GPIO. */
- if(slave==0x06U&&(!data||writing||ticket->bus!=0U||
-    !((reg==0x03U&&count==1U)||(reg==0x10U&&count==7U))))return 0;
+  * reads and the bounded post-battery-swap CONTROL/UPDATE1 reset-init pair
+  * through BUS0 while denying all other RTC writes/alarms/UPDATE and
+  * malformed bursts before the legacy or enabled paths touch physical GPIO. */
+ if(slave==0x06U){
+  if(!data||ticket->bus!=0U)return 0;
+  if(!writing){if(!((reg==0x03U&&count==1U)||(reg==0x10U&&count==7U)))return 0;}
+  else if(!((reg==0x02U&&count==2U&&data[0]==3U&&(data[1]&3U)==2U)||(reg==0x04U&&count==1U&&data[0]==1U)))return 0;
+ }
  if(ticket->mode==1U)return !haptic_owner;
  if(ticket->mode!=2U||bus_owner[ticket->bus]!=ticket)return 0;
  if(!writing||ticket->bus!=0U||!haptic_owner||!((slave==0x48U&&reg==2U)||(slave==0x66U&&reg==0x48U)))return 1;

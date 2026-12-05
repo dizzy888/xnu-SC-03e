@@ -1,6 +1,7 @@
 /* Dedicated U1 power buses only: GPB[6:7] MAX8997 and GPY4[0:1] MAX17042.
  * No address/pin scanning. All waits are bounded; GPIO fields are preserved. */
 #include "i9100_power.h"
+#include "i9100_power_shared.h"
 #include "i9100_rtc_time.h"
 #include <string.h>
 /* The standalone owner can supply a typed, fallible delay without changing
@@ -81,6 +82,9 @@ static int transfer(struct i9100_power_hw *hw,unsigned fuel,unsigned slave,unsig
     (count>2 && !(count==7 && !fuel && slave==0x06U && reg==0x10U && !writing)) ||
     (fuel && writing) || slave>127)return 0;
  I9_POWER_READY(hw,return 0);
+ struct i9100_power_bus_ticket shared={0};
+ if(!i9100_power_bus_enter(fuel,&shared))return 0;
+ if(!i9100_power_bus_filter(&shared,slave,reg,data,count,writing)){(void)i9100_power_bus_leave(&shared);return 0;}
  struct bus b={hw,fuel?1U:0U,fuel?0x1a0U:0x40U,fuel?0U:6U,fuel?1U:7U,0,0,0};
  hw->enter(hw->cookie);
  b.con=rd(&b,0);b.dat=rd(&b,4);b.pull=rd(&b,8);
@@ -105,12 +109,16 @@ static int transfer(struct i9100_power_hw *hw,unsigned fuel,unsigned slave,unsig
  wr(&b,4,(rd(&b,4)&~pins)|(b.dat&pins));
  wr(&b,8,(rd(&b,8)&~pulls)|(b.pull&pulls));
  wr(&b,0,(rd(&b,0)&~mux)|(b.con&mux));
- hw->leave(hw->cookie);return ok;
+ hw->leave(hw->cookie);if(!i9100_power_bus_leave(&shared))ok=0;return ok;
 }
 int i9100_power_pmic_read(void *hw,unsigned reg,uint8_t *value)
 {uint8_t data=0;if(!value || !transfer(hw,0,0x66,reg,&data,1,0))return 0;*value=data;return 1;}
 int i9100_power_pmic_write(void *hw,unsigned reg,uint8_t value)
 {return transfer(hw,0,0x66,reg,&value,1,1);}
+int i9100_power_haptic_config_read(void *hw,uint8_t *value)
+{uint8_t data=0;if(!value||!transfer(hw,0,0x48,2,&data,1,0))return 0;*value=data;return 1;}
+int i9100_power_haptic_config_write(void *hw,uint8_t value)
+{return transfer(hw,0,0x48,2,&value,1,1);}
 /* MAX8997 MUIC lives at 0x25 (0x4a>>1) on the same GPB[6:7] bus as the PMIC. */
 int i9100_power_muic_read(void *hw,unsigned reg,uint8_t *value)
 {uint8_t data=0;if(!value || !transfer(hw,0,0x25,reg,&data,1,0))return 0;*value=data;return 1;}
