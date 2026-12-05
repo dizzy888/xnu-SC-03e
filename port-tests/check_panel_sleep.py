@@ -70,14 +70,22 @@ static void restored(struct wire*w){
  assert((w->regs[0x184/4]&I9P_CLK)==(w->initial[0x184/4]&I9P_CLK));
  assert(w->regs[0x184/4]&(1U<<6));
 }
-struct panel {struct wire wire;struct i9100_panel_spi spi;uint32_t scanout;unsigned waits,scan_writes,drop_scan;};
+struct panel {struct wire wire;struct i9100_panel_spi spi;uint32_t scanout,pending_scanout;
+ unsigned waits,scan_writes,drop_scan,scan_delay_ms,scan_pending,scan_remain;};
 static int read_byte(void*cookie,unsigned reg,uint8_t*out){struct panel*p=cookie;
  if(p->wire.fail_read)return 0;return i9100_panel_spi_read_byte(&p->spi,reg,out);}
 static int command(void*cookie,unsigned reg){struct panel*p=cookie;return i9100_panel_spi_word(&p->spi,reg);}
 static uint32_t scan_read(void*cookie){return ((struct panel*)cookie)->scanout;}
 static void scan_write(void*cookie,uint32_t value){struct panel*p=cookie;++p->scan_writes;
- if(p->drop_scan!=1 && !(p->drop_scan==2 && p->scan_writes==1))p->scanout=value;}
-static void wait_ms(void*cookie,unsigned ms){struct panel*p=cookie;assert(!p->wire.lock && (ms==120 || ms==34));p->waits+=ms;}
+ if(p->drop_scan!=1 && !(p->drop_scan==2 && p->scan_writes==1)){
+  if(p->scan_delay_ms){p->pending_scanout=value;p->scan_pending=1;p->scan_remain=p->scan_delay_ms;}
+  else{p->scanout=value;p->scan_pending=0;p->scan_remain=0;}
+ }}
+static void wait_ms(void*cookie,unsigned ms){struct panel*p=cookie;assert(!p->wire.lock && ms>=1 && ms<=120);p->waits+=ms;
+ if(p->scan_pending){
+  if(ms>=p->scan_remain){p->scanout=p->pending_scanout;p->scan_pending=0;p->scan_remain=0;}
+  else p->scan_remain-=ms;
+ }}
 static void panel_init(struct panel*p,struct i9100_panel_sleep*s){memset(p,0,sizeof(*p));memset(s,0,sizeof(*s));initialize(&p->wire,&p->spi);
  p->scanout=0x991003;s->io=(struct i9100_panel_sleep_io){p,read_byte,command,scan_read,scan_write,wait_ms};}
 int main(){
@@ -136,7 +144,28 @@ int main(){
  p.drop_scan=0;p.wire.drop_mode=1;commands=s.commands;
  assert(i9100_panel_sleep_change(&s,1)==I9P_ERROR_MODE&&s.recovery_commands==1&&s.commands==commands+1);
  commands=s.commands;assert(i9100_panel_sleep_change(&s,1)==I9P_ERROR_MODE&&s.commands==commands);
- puts("PASS production 9bit mode3 commands/read dummy cycles, GPIO field restore, real-id/mode qualifications, retained scanout sleep/wake, command order, delays and IO/readback/foreign owner failures");
+ // Positive VSYNC 17ms delayed readback (Stage 17C-2 real FIMD VIDCON0=0x63->0x62->0x60->0x63):
+ // sleep and wake both succeed with zero I9P_FAULT and enforce >=34ms frame-quiet settle.
+ panel_init(&p,&s);p.scanout=0x63;p.scan_delay_ms=17;
+ assert(!i9100_panel_probe(&s)&&s.qualified&&s.stage==I9P_AWAKE);
+ assert(!i9100_panel_sleep_change(&s,0)&&s.stage==I9P_SLEEP&&!s.error&&p.scanout==0x60&&s.saved_scanout==0x63&&s.owned_scanout==0x60);
+ assert(p.waits==171&&p.scan_writes==2);
+ assert(!i9100_panel_sleep_change(&s,1)&&s.stage==I9P_AWAKE&&!s.error&&p.scanout==0x63);
+ assert(p.waits==308&&p.scan_writes==3);restored(&p.wire);
+ // Negative >40ms stuck scanout on sleep (41ms > 40ms bound): must report I9P_ERROR_SCANOUT and fault.
+ panel_init(&p,&s);p.scanout=0x63;p.scan_delay_ms=41;
+ assert(!i9100_panel_probe(&s));
+ assert(i9100_panel_sleep_change(&s,0)==I9P_ERROR_SCANOUT&&s.stage==I9P_FAULT&&s.error==I9P_ERROR_SCANOUT&&p.scanout==0x63&&p.waits==160);
+ // Late latch of 0x62 at 41ms followed by wake recovery with 17ms VSYNC delay:
+ // restore_awake writes 0x63, polls i9100_panel_scanout_wait(40,0), and recovers to I9P_AWAKE.
+ p.scanout=0x62;p.scan_pending=0;p.scan_remain=0;p.scan_delay_ms=17;
+ assert(!i9100_panel_sleep_change(&s,1)&&s.stage==I9P_AWAKE&&s.recovery_attempts==1&&s.recovery_commands==2&&p.scanout==0x63);
+ // Negative >40ms stuck scanout on wake (0x60 -> 0x63 stuck >40ms): must report I9P_ERROR_SCANOUT.
+ panel_init(&p,&s);p.scanout=0x63;p.scan_delay_ms=17;
+ assert(!i9100_panel_probe(&s)&&!i9100_panel_sleep_change(&s,0)&&s.stage==I9P_SLEEP&&p.scanout==0x60);
+ p.scan_delay_ms=41;
+ assert(i9100_panel_sleep_change(&s,1)==I9P_ERROR_SCANOUT&&s.stage==I9P_FAULT&&s.error==I9P_ERROR_SCANOUT&&p.scanout==0x60);
+ puts("PASS production 9bit mode3 commands/read dummy cycles, GPIO field restore, real-id/mode qualifications, retained scanout sleep/wake, VSYNC 17ms delayed readback, >40ms stuck timeout, command order, delays and IO/readback/foreign owner failures");
 }
 '''
 (out/'model.c').write_text(code)
