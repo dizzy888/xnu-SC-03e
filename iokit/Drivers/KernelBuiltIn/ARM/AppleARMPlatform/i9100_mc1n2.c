@@ -158,7 +158,14 @@ static int checked_write(struct i9100_mc1n2 *c,enum i9100_mc1n2_bank bank,uint8_
 {
  int e=write_bank(c,bank,reg,value);uint8_t actual=0;
  if(!e)e=read_bank(c,bank,reg,&actual);
- if(!e&&(actual&mask)!=(value&mask))e=I9100_MC_IO;return e;
+ if(!e&&(actual&mask)!=(value&mask))e=I9100_MC_IO;
+#ifdef KERNEL
+ if(e&&!c->diag_rst_raw){
+  c->diag_rst_raw=((c->cold_stage&0xfU)<<28)|(((uint32_t)bank&0xfU)<<24)|
+   ((uint32_t)reg<<16)|((uint32_t)actual<<8)|(uint32_t)value;
+ }
+#endif
+ return e;
 }
 static int pause(struct i9100_mc1n2 *c,uint32_t us)
 {return c->io.delay_us(c->io.cookie,us)?I9100_MC_IO:0;}
@@ -535,7 +542,11 @@ int i9100_mc1n2_cold_init(struct i9100_mc1n2 *c,uint32_t mclk,uint32_t rate,int 
   if(!e)e=checked_write(c,I9100_MC_CODEC,15,1,1);
   if(!e)e=checked_write(c,I9100_MC_CODEC,4,0,0xc0);
   for(unsigned n=16;n<=19U&&!e;n++)e=checked_write(c,I9100_MC_CODEC,(uint8_t)n,(n&1U)?86U:28U,0xff);
+#ifdef KERNEL
+  if(!e)e=checked_write(c,I9100_MC_CODEC,1,0x18,0x39);
+#else
   if(!e)e=checked_write(c,I9100_MC_CODEC,1,0x18,0xff);
+#endif
   if(!e)e=checked_write(c,I9100_MC_CODEC,15,0,1);if(!e)e=pause(c,2000);
   if(!e)e=checked_write(c,I9100_MC_BASE,1,0,6);
  }
@@ -556,9 +567,15 @@ int i9100_mc1n2_cold_init(struct i9100_mc1n2 *c,uint32_t mclk,uint32_t rate,int 
  if(!e)e=checked_write(c,I9100_MC_ANALOG,45,0,0xff);if(!e)e=checked_write(c,I9100_MC_ANALOG,46,0,0xff);
  if(!e)e=checked_write(c,I9100_MC_ANALOG,77,0,3); /* HP boost0dB */
  if(!e)e=checked_write(c,I9100_MC_ANALOG,79,0x24,0xff);
+#ifdef KERNEL
+ if(!e)e=checked_write(c,I9100_MC_ANALOG,2,7,15);if(!e)e=pause(c,1000);if(!e)e=ready(c,0x80);
+ if(!e)e=checked_write(c,I9100_MC_ANALOG,2,6,15);if(!e)e=pause(c,15000);if(!e)e=ready(c,0xc0);
+ if(!e)e=checked_write(c,I9100_MC_ANALOG,16,7,7); /* manual analog power control (requires VREF up) */
+#else
  if(!e)e=checked_write(c,I9100_MC_ANALOG,16,7,7); /* manual analog power control */
  if(!e)e=checked_write(c,I9100_MC_ANALOG,2,7,15);if(!e)e=pause(c,1000);if(!e)e=ready(c,0x80);
  if(!e)e=checked_write(c,I9100_MC_ANALOG,2,6,15);if(!e)e=pause(c,15000);if(!e)e=ready(c,0xc0);
+#endif
  if(e)goto failed;
  c->cold_stage=4;
  uint16_t dir_rate=rate==48000U?32768U:30106U,dit_rate=rate==48000U?4096U:4458U;
