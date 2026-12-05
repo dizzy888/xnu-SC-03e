@@ -16,9 +16,11 @@
 #include <kern/debug.h>
 #include "i9100_sdmmc.h"
 #include "IOS7LabStoragePersonalities.h"
+#include "i9100_gpio2_shared.h"
 
 extern "C" {
 #include <mach/mach_time.h>
+extern int PE_parse_boot_argn(const char *,void *,int);
 }
 
 /* C ABI counters for the panel performance strip. Single writer under mutex;
@@ -256,6 +258,43 @@ static void i9100_sd_slot_power()
  desc->release();
 }
 
+/* >>> i9100_sd2_gpio2_setup extract begin >>> */
+enum {I9100_GSH_PART_SD2_SETUP=2};
+/* The three GPK2 RMWs run inside ONE common-gate window when the boot
+ * opt-in is on. Boot-arg parse is strict: a missing or 0
+ * i9100gpio2shared keeps the legacy unguarded sequence (a +1 enter -
+ * no common IOLock is ever allocated), 1 opts in, ANY other value is
+ * ARGUMENT with zero MMIO - a typo can never silently pick a mode.
+ * The prepare result is propagated, never discarded: BUSY/STATE/
+ * FAILED return directly so an explicit enable on an already-pinned
+ * LEGACY_OFF gate fails instead of leaking pads through the
+ * unguarded path. ON turns any gate rejection into a real failure
+ * with zero pad writes - never an unguarded fallback. */
+static int i9100_sd2_gpio2_setup(volatile UInt32 *gpio)
+{
+ struct i9100_gpio2_shared_ticket ticket;
+ int enable=0,rc;
+ unsigned value=0;
+ memset(&ticket,0,sizeof(ticket));
+ if(PE_parse_boot_argn("i9100gpio2shared",&value,sizeof(value))){
+  if(value==1U)enable=1;
+  else if(value)return I9100_GSH_ARGUMENT;
+ }
+ rc=i9100_gpio2_shared_prepare(enable);
+ if(rc<0)return rc;
+ rc=i9100_gpio2_shared_enter(&ticket,I9100_GSH_MODE_SD_ONLY,
+                             I9100_GSH_PART_SD2_SETUP);
+ if(rc<0)return rc;
+ gpio[0x80/4]=(gpio[0x80/4]&~0x0ffff0ffU)|0x02222022U;
+ /* Linux Exynos4 routing: no pull on CLK/CMD, pull-up on DAT[0..3]. */
+ gpio[0x88/4]=(gpio[0x88/4]&~0x3fcfU)|0x3fc0U;
+ gpio[0x8c/4]=(gpio[0x8c/4]&~0x3fcfU)|0x3fcfU;
+ OSSynchronizeIO();
+ if(rc>0)return 0;
+ return i9100_gpio2_shared_leave(&ticket);
+}
+/* <<< i9100_sd2_gpio2_setup extract end <<< */
+
 bool IOS7I9100SDMMC::start(IOService *provider)
 {
  if (!IOBlockStorageDevice::start(provider)) return false;
@@ -301,14 +340,14 @@ bool IOS7I9100SDMMC::start(IOService *provider)
  bool pinsOK = gpioMap && gpioMap->getAddress();
  if (pinsOK) {
   volatile UInt32 *gpio = (volatile UInt32 *)gpioMap->getAddress();
-  gpio[0x80 / 4] = (gpio[0x80 / 4] & ~0x0ffff0ffU) | 0x02222022U;
-  /* Linux Exynos4 routing: no pull on CLK/CMD, pull-up on DAT[0..3]. */
-  gpio[0x88 / 4] = (gpio[0x88 / 4] & ~0x3fcfU) | 0x3fc0U;
-  gpio[0x8c / 4] = (gpio[0x8c / 4] & ~0x3fcfU) | 0x3fcfU;
-  OSSynchronizeIO();
-  IOLog("i9100 SD: GPK2 con=%08x pud=%08x drv=%08x card-detect=%u\n",
+  int padSetup = i9100_sd2_gpio2_setup(gpio);
+  /* Read-back stays harmless evidence even when the gate rejected the
+   * window - a rejection above issued zero pad writes. */
+  IOLog("i9100 SD: GPK2 con=%08x pud=%08x drv=%08x card-detect=%u setup=%d\n",
         (unsigned)gpio[0x80 / 4], (unsigned)gpio[0x88 / 4],
-        (unsigned)gpio[0x8c / 4], (unsigned)((gpio[0xc64 / 4] >> 4) & 1U));
+        (unsigned)gpio[0x8c / 4], (unsigned)((gpio[0xc64 / 4] >> 4) & 1U),
+        padSetup);
+  if (padSetup) pinsOK = false;
  }
  if (gpioMap) gpioMap->release();
  gpioDesc->release();

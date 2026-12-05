@@ -39,6 +39,7 @@ extern void ios7j1_register_sd(IOService *platform);
 extern void ios7i9100_register_sd(IOService *platform);
 extern void ios7i9100_register_power(IOService *platform);
 extern void ios7i9100_register_mali(IOService *platform);
+extern "C" int i9100_als_provider_bridge_boot(IOService *platform);
 #endif
 #if BOARD_CONFIG_ARMPBA8
 extern void ios7lab_register_display(IOService *platform);
@@ -107,6 +108,7 @@ bool AppleARMPE::start(IOService * provider)
     ios7leo_register_hid_touch(this);
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     ios7i9100_register_mali(this);
+    (void)i9100_als_provider_bridge_boot(this);
 #endif
 #endif
     return true;
