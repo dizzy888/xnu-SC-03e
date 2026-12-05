@@ -184,3 +184,17 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_mmio.cpp optional 
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_native.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_platform_owner.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_camera_provider_bridge.cpp optional iokitcpp
+
+# GT-I9100 MFCv5.1 + Audio C++ IOKit stacks (Wave 20 Stage 20E, default OFF, boot-arg i9100audio=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_native.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_board_native.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mfc_worker.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_pl330_ring_mmio.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_pl330_ring_native.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_native.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_board_native.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_gated.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_worker.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_platform_owner.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_provider_bridge.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS6I9100AudioPCM.cpp optional iokitcpp
