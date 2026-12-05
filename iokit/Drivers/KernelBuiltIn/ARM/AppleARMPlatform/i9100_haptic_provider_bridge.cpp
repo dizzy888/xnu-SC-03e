@@ -31,6 +31,28 @@ static volatile struct i9100_haptic_provider_bridge_registration *bridge_registr
 static volatile uint32_t admission_holds;
 static volatile uint32_t operation_active;
 
+struct i9100_haptic_live_diag {
+ uint32_t magic;
+ uint32_t version;
+ uint32_t boot_calls;
+ int32_t  boot_rc;
+ uint32_t bridge_phase;
+ uint32_t owner_phase;
+ uint32_t parent_borrowed;
+ uint32_t power_published;
+ uint32_t worker_state;
+ uint32_t pwm_ready;
+ uint32_t rail_ready;
+ uint32_t period_ns;
+ int32_t  last_error;
+ int32_t  owner_error;
+ int32_t  worker_error;
+};
+extern "C" volatile struct i9100_haptic_live_diag i9100_haptic_live_diag = {
+ 0x314C4148U, 1U, 0U, 0, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0, 0, 0
+};
+typedef char i9100_haptic_live_diag_size_check[sizeof(struct i9100_haptic_live_diag) == 60U ? 1 : -1];
+
 static int admission_begin(void)
 {
  __sync_add_and_fetch(&admission_holds,1U);
@@ -351,27 +373,127 @@ int i9100_haptic_provider_bridge_unregister(struct i9100_haptic_provider_registr
  return 0;
 }
 
+static void haptic_live_diag_snapshot(struct i9100_haptic_provider_bridge_registration *r,
+ int rc)
+{
+ i9100_haptic_live_diag.magic = 0x314C4148U;
+ i9100_haptic_live_diag.version = 1U;
+ i9100_haptic_live_diag.boot_rc = (int32_t)rc;
+ i9100_haptic_live_diag.bridge_phase = __sync_fetch_and_add(&bridge_state, 0);
+ i9100_haptic_live_diag.power_published = (i9100_power_shared_enabled() == 1) ? 1U : 0U;
+ if (r && r->owner_handle.owned) {
+  struct i9100_haptic_platform_owner_status os;
+  if (!i9100_haptic_platform_owner_status(&r->owner_handle, &os)) {
+   i9100_haptic_live_diag.owner_phase = os.phase;
+   i9100_haptic_live_diag.parent_borrowed = os.parent_borrowed;
+   i9100_haptic_live_diag.worker_state =
+    os.fault ? 3U : (os.active ? 2U : (os.worker_ready ? 1U : 0U));
+   i9100_haptic_live_diag.pwm_ready = os.pwm_prepared;
+   i9100_haptic_live_diag.rail_ready = (os.power_owned && os.power_held) ? 1U : 0U;
+   i9100_haptic_live_diag.period_ns = os.period_ns;
+   i9100_haptic_live_diag.owner_error = os.error;
+   i9100_haptic_live_diag.worker_error = os.worker_error;
+   if (os.worker_error) i9100_haptic_live_diag.last_error = os.worker_error;
+   else if (os.error) i9100_haptic_live_diag.last_error = os.error;
+   else if (r->last_error) i9100_haptic_live_diag.last_error = r->last_error;
+   else if (rc) i9100_haptic_live_diag.last_error = (int32_t)rc;
+   return;
+  }
+ }
+ if (r && r->last_error) i9100_haptic_live_diag.last_error = r->last_error;
+ else if (rc && rc != I9100_HAPTIC_BRIDGE_DISABLED) i9100_haptic_live_diag.last_error = (int32_t)rc;
+}
+
+#if defined(KERNEL) && !defined(I9100_HAPTIC_OWNER_MODEL_HOOK)
+static struct i9100_haptic_provider_registration u1_builtin_reg;
+static uint32_t u1_builtin_cookie = 0x55314841U; /* "U1HA" */
+
+static const struct i9100_haptic_worker_profile u1_builtin_profile = {
+ 100000000U,
+ 1U
+};
+
+static const uint32_t u1_builtin_evidence[5] = {
+ 0x48U, 0x02U, 0x66U, 0x48U, 40U
+};
+
+static int u1_provider_retain(void *cookie)
+{return cookie == &u1_builtin_cookie ? 0 : -1;}
+static int u1_evidence_pin(void *cookie)
+{return cookie == &u1_builtin_cookie ? 0 : -1;}
+static int u1_evidence_check(void *cookie, const struct i9100_haptic_worker_profile *p)
+{
+ if (cookie != &u1_builtin_cookie || !p) return -1;
+ if (p->board_and_clock_verified != 1U || p->pclk_hz != 100000000U) return -1;
+ if (i9100_power_shared_enabled() != 1) return -1;
+ return 0;
+}
+static int u1_evidence_release(void *cookie)
+{return cookie == &u1_builtin_cookie ? 0 : -1;}
+static int u1_provider_release(void *cookie)
+{return cookie == &u1_builtin_cookie ? 0 : -1;}
+
+static const struct i9100_haptic_provider_descriptor u1_builtin_desc = {
+ I9100_HAPTIC_PROVIDER_BRIDGE_ABI,
+ sizeof(struct i9100_haptic_provider_descriptor),
+ I9100_HAPTIC_PROVIDER_CONTRACT_RETAINED_PIN,
+ 1U,
+ &u1_builtin_profile,
+ u1_builtin_evidence,
+ 5U,
+ &u1_builtin_cookie,
+ u1_provider_retain,
+ u1_evidence_pin,
+ u1_evidence_check,
+ u1_evidence_release,
+ u1_provider_release
+};
+#endif
+
 int i9100_haptic_provider_bridge_boot(IOService *platform)
 {
+ __sync_add_and_fetch(&i9100_haptic_live_diag.boot_calls, 1U);
  uint32_t enabled=0;
- if(!PE_parse_boot_argn("i9100haptic",&enabled,sizeof(enabled))||enabled==0)
+ if(!PE_parse_boot_argn("i9100haptic",&enabled,sizeof(enabled))||enabled==0){
+  i9100_haptic_live_diag.boot_rc=I9100_HAPTIC_BRIDGE_DISABLED;
+  i9100_haptic_live_diag.bridge_phase=0U;
   return I9100_HAPTIC_BRIDGE_DISABLED;
- if(enabled!=1)return I9100_HAPTIC_BRIDGE_BOOT_MALFORMED;
- if(!platform)return I9100_HAPTIC_BRIDGE_ARGUMENT;
+ }
+ if(enabled!=1){
+  i9100_haptic_live_diag.boot_rc=I9100_HAPTIC_BRIDGE_BOOT_MALFORMED;
+  i9100_haptic_live_diag.last_error=I9100_HAPTIC_BRIDGE_BOOT_MALFORMED;
+  return I9100_HAPTIC_BRIDGE_BOOT_MALFORMED;
+ }
+ if(!platform){
+  i9100_haptic_live_diag.boot_rc=I9100_HAPTIC_BRIDGE_ARGUMENT;
+  i9100_haptic_live_diag.last_error=I9100_HAPTIC_BRIDGE_ARGUMENT;
+  return I9100_HAPTIC_BRIDGE_ARGUMENT;
+ }
+#if defined(KERNEL) && !defined(I9100_HAPTIC_OWNER_MODEL_HOOK)
+ if(!__sync_fetch_and_add(&bridge_registration,0)){
+  int rrc=i9100_haptic_provider_bridge_register(1,&u1_builtin_desc,&u1_builtin_reg);
+  if(rrc&&rrc!=I9100_HAPTIC_BRIDGE_BUSY){
+   haptic_live_diag_snapshot(0,rrc);
+   return rrc;
+  }
+ }
+#endif
  /* Enter the operation domain before touching bridge_registration or
   * bridge_generation: a concurrent unregister frees the registration, and
   * reading both fields unprotected was a use-after-free race. Holding the
   * domain also makes the registration/generation pair consistent. */
  int rc=operation_enter();
- if(rc)return rc;
+ if(rc){haptic_live_diag_snapshot(0,rc);return rc;}
  struct i9100_haptic_provider_bridge_registration *r=
   (struct i9100_haptic_provider_bridge_registration *)__sync_fetch_and_add(&bridge_registration,0);
- if(!r){operation_exit();return I9100_HAPTIC_BRIDGE_NO_PROVIDER;}
+ if(!r){operation_exit();haptic_live_diag_snapshot(0,I9100_HAPTIC_BRIDGE_NO_PROVIDER);return I9100_HAPTIC_BRIDGE_NO_PROVIDER;}
  /* no implicit install: boot can only start an already registered provider;
   * an already live bridge is the success end state, not contention. */
  if(__sync_fetch_and_add(&bridge_state,0)==I9100_HAPTIC_BRIDGE_PHASE_LIVE){
+  haptic_live_diag_snapshot(r,0);
   operation_exit();return 0;}
  rc=start_locked(r,platform);
+ haptic_live_diag_snapshot(r,rc);
  operation_exit();
  return rc;
 }
