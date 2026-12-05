@@ -9,6 +9,7 @@
 #pragma push_macro("main")
 #undef main
 #define main radio_native_reference_main
+#define I9100_NATIVE_MODEL_NO_BOOTARG_STUB 1
 #include "i9100_radio_native_test.cpp"
 #undef main
 #pragma pop_macro("main")

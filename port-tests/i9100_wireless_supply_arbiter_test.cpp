@@ -28,14 +28,14 @@ void i9100_model_event_free(void *p){if(p){assert(active_allocations);active_all
 /* ---- parent borrow/release adapters over the real native hold pairing ---- */
 static i9100_peripheral_native *shared_parent;
 static unsigned borrow_count,release_count,hold_live;
-extern "C" int i9100_peripheral_parent_borrow(struct i9100_native_parent_hold *h)
+extern "C" int __wrap_i9100_peripheral_parent_borrow(struct i9100_native_parent_hold *h)
 {
  if(!h||!shared_parent)return -1;
  int rc=i9100_peripheral_native_hold_get(shared_parent,h);
  if(!rc){borrow_count++;hold_live++;}
  return rc;
 }
-extern "C" int i9100_peripheral_parent_release(struct i9100_native_parent_hold *h)
+extern "C" int __wrap_i9100_peripheral_parent_release(struct i9100_native_parent_hold *h)
 {
  int rc=i9100_peripheral_native_hold_put(h);
  if(!rc){release_count++;hold_live--;}
@@ -54,8 +54,11 @@ static bool interrupts_state=true;
 extern "C" int ml_get_interrupts_enabled(){return interrupts_state;}
 extern "C" int ml_at_interrupt_context(){return 0;}
 extern "C" int ml_set_interrupts_enabled(int e){int s=interrupts_state;interrupts_state=e;return s;}
+extern "C" void *current_thread(void){return (void *)(uintptr_t)1;}
+extern "C" int PE_parse_boot_argn(const char *,void *,int){return 0;}
 extern "C" uint64_t mach_absolute_time(){static uint64_t ns;ns+=1000U;return ns;}
 extern "C" void absolutetime_to_nanoseconds(uint64_t value,uint64_t *out){*out=value;}
+void OSMemoryBarrier(){__sync_synchronize();}
 void OSSynchronizeIO(){}
 void IODelay(unsigned){}
 struct IOLockShim{bool held;};

@@ -9,6 +9,7 @@
 #pragma push_macro("main")
 #undef main
 #define main wifi_owner_reference_main
+#define I9100_NATIVE_MODEL_NO_BOOTARG_STUB 1
 #include "i9100_wifi_platform_owner_test.cpp"
 #undef main
 #pragma pop_macro("main")

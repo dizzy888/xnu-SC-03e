@@ -198,3 +198,18 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_worker.cpp optional
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_platform_owner.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_provider_bridge.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS6I9100AudioPCM.cpp optional iokitcpp
+
+# GT-I9100 BT/Radio C++ IOKit stack (Wave 20 Stage 20F, default OFF, boot-arg i9100bt=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_radio_native.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_radio_share.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_wireless_supply_arbiter.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bt_control.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bt_worker.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bt_platform_owner.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bt_provider_bridge.cpp optional iokitcpp
+
+# GT-I9100 Wi-Fi BCM4330 C++ IOKit stack (Wave 20 Stage 20F, default OFF, boot-arg i9100wifi=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_irq.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_worker.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_wifi_platform_owner.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_wifi_provider_bridge.cpp optional iokitcpp

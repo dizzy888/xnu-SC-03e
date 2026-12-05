@@ -24,7 +24,7 @@ sources = ["i9100_gpio_broker.c", "i9100_clock_gates.c",
            "i9100_irq_registry.c", "i9100_peripheral_board.c",
            "i9100_i2c_samsung.c", "i9100_uart_bluetooth.c",
            "i9100_sdio.c", "i9100_irq_cascade.c"]
-cpp_sources = ["i9100_peripheral_native.cpp", "i9100_wireless_supply_arbiter.cpp"]
+cpp_sources = ["i9100_gpio2_shared.cpp", "i9100_peripheral_native.cpp", "i9100_wireless_supply_arbiter.cpp"]
 e = Evidence("wsa-offline")
 
 runs = []
@@ -41,6 +41,7 @@ def captured(command, *args, **kwargs):
 ob.subprocess.run = captured
 try:
     e.model_cpp("i9100_wireless_supply_arbiter_test.cpp", sources, cpp_sources,
+                wrapped_functions=["i9100_peripheral_parent_borrow", "i9100_peripheral_parent_release"],
                 extra_defines=["I9100_WSA_MODEL_HOOK=1"])
 finally:
     ob.subprocess.run = orig_sub

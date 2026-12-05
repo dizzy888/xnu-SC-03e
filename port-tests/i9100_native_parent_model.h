@@ -4,9 +4,15 @@
 #include <stdio.h>
 #include <map>
 #include <vector>
+#include "../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_peripheral_native.h"
+#include "../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_peripheral_parent.h"
 /* Compile the actual native implementation in this TU: private fields are
  * visible only to fault/generation injection, no production test hook added. */
+#define i9100_peripheral_parent_borrow i9100_native_model_unused_parent_borrow
+#define i9100_peripheral_parent_release i9100_native_model_unused_parent_release
 #include "../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_peripheral_native.cpp"
+#undef i9100_peripheral_parent_release
+#undef i9100_peripheral_parent_borrow
 #include "../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_gpio2_shared.cpp"
 static std::map<uint32_t,std::vector<uint32_t> > memory;
 static unsigned allocations,active_allocations,fail_alloc,barriers,drop_sdio_release;
@@ -28,10 +34,10 @@ extern "C" int ml_get_interrupts_enabled(){return interrupts;}
 extern "C" int ml_set_interrupts_enabled(int value){int saved=interrupts;interrupts=value!=0;return saved;}
 extern "C" int ml_at_interrupt_context(void){return 0;}
 extern "C" thread_t current_thread(void){return (thread_t)1;}
-#ifndef main
-void OSMemoryBarrier(){__sync_synchronize();}
-#endif
+__attribute__((weak)) void OSMemoryBarrier(){__sync_synchronize();}
+#ifndef I9100_NATIVE_MODEL_NO_BOOTARG_STUB
 extern "C" __attribute__((weak)) int PE_parse_boot_argn(const char *,void *,int){return 0;}
+#endif
 extern "C" uint64_t mach_absolute_time(){return ns;}
 extern "C" void absolutetime_to_nanoseconds(uint64_t value,uint64_t *out){*out=value;}
 void (*i9100_iodelay_pump)(unsigned)=0;
