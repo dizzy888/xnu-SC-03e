@@ -96,3 +96,16 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensors.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensor_hid_wire.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensor_hid_queue.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sensors_boot.c standard
+
+# GT-I9100 Audio pure-C core stack (Wave 18 Stage 18A-1, default OFF, boot-arg i9100audio=1)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_dma_guard.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_power.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audss.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_i2s.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_pl330.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_pl330_ring.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mc1n2.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_pcm_ring.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_pcm_stream.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_user_session.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_audio_boot.c standard
