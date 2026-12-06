@@ -48,6 +48,7 @@ struct i9100_sd_card {
 	uint32_t read_errors;
 	uint32_t clock_div, calibrating, speed_fallbacks;
 	uint32_t identity_check_pending;
+	uint32_t multi_reads, multi_fallbacks;
 	void (*read_fifo512)(void *, uint8_t out[512]);
 };
 

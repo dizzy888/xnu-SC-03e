@@ -52,6 +52,11 @@
 #define R1_STATE(x) (((x) >> 9) & 15U)
 #define RESET_ALL 1U
 #define RESET_LINES 6U
+#define XFER_BLKCNT_EN (1U << 1)
+#define XFER_ACMD12    (1U << 2)
+#define XFER_READ      (1U << 4)
+#define XFER_MULTI     (1U << 5)
+#define I9100_SD_MULTI_MAX_SECTORS 64U
 
 static uint32_t r32(struct i9100_sd_card *c, unsigned r)
 { return c->io.read32(c->io.cookie, r); }
@@ -200,9 +205,25 @@ static int recover(struct i9100_sd_card *c)
 	return I9100_SD_TIMEOUT;
 }
 
+static void read_fifo_sector(struct i9100_sd_card *c, uint8_t *out)
+{
+	if (c->read_fifo512) {
+		c->read_fifo512(c->io.cookie, out);
+		return;
+	}
+	for (unsigned w = 0; w < 128; w++) {
+		uint32_t word = r32(c, R_BUF);
+		/* Caller may supply a byte-aligned buffer. */
+		out[w * 4] = (uint8_t)word;
+		out[w * 4 + 1] = (uint8_t)(word >> 8);
+		out[w * 4 + 2] = (uint8_t)(word >> 16);
+		out[w * 4 + 3] = (uint8_t)(word >> 24);
+	}
+}
+
 static int read_block(struct i9100_sd_card *c, uint64_t lba, uint8_t *out)
 {
-	unsigned attempt, w;
+	unsigned attempt;
 	unsigned attempts = c->clock_div && c->clock_div < 128U && !c->calibrating ? 4U : 3U;
 	uint32_t r[4];
 	int rc = I9100_SD_IOERR;
@@ -211,25 +232,14 @@ static int read_block(struct i9100_sd_card *c, uint64_t lba, uint8_t *out)
 		if (!rc) {
 			w16(c, R_BLKSIZE, 512U);
 			w16(c, R_BLKCNT, 1U);
-			w16(c, R_XFER, (1U << 4) | (1U << 1));
+			w16(c, R_XFER, XFER_READ | XFER_BLKCNT_EN);
 			rc = command_r1(c, 17, c->sdhc ? (uint32_t)lba : (uint32_t)(lba << 9),
 			                R1_FLAGS | CMD_DATA, r);
 		}
 		if (!rc) rc = wait_irq(c, I_READ_READY);
 		if (!rc) {
 			w32(c, R_INTSTS, I_READ_READY);
-			if (c->read_fifo512) {
-				c->read_fifo512(c->io.cookie, out);
-			} else {
-				for (w = 0; w < 128; w++) {
-					uint32_t word = r32(c, R_BUF);
-					/* Caller may supply a byte-aligned buffer. */
-					out[w * 4] = (uint8_t)word;
-					out[w * 4 + 1] = (uint8_t)(word >> 8);
-					out[w * 4 + 2] = (uint8_t)(word >> 16);
-					out[w * 4 + 3] = (uint8_t)(word >> 24);
-				}
-			}
+			read_fifo_sector(c, out);
 			rc = wait_irq(c, I_XFER_DONE);
 		}
 		if (!rc) rc = wait_idle(c, P_DAT_INHIBIT | P_DAT_ACTIVE);
@@ -253,6 +263,32 @@ static int read_block(struct i9100_sd_card *c, uint64_t lba, uint8_t *out)
 	return rc;
 }
 
+/* Wave 30B: CMD18 multi-block PIO read with Auto-CMD12.
+ * Zero DMA / cache coherency risk; any error triggers DAT/CMD reset + CMD12
+ * recovery and transparent sector-by-sector CMD17 fallback in caller. */
+static int read_blocks_cmd18(struct i9100_sd_card *c, uint64_t lba, uint8_t *out, uint32_t chunk)
+{
+	uint32_t r[4], i;
+	int rc = wait_idle(c, P_DAT_INHIBIT | P_DAT_ACTIVE);
+	if (rc) return rc;
+	w16(c, R_BLKSIZE, 512U | (7U << 12));
+	w16(c, R_BLKCNT, (uint16_t)chunk);
+	w16(c, R_XFER, XFER_READ | XFER_MULTI | XFER_BLKCNT_EN | XFER_ACMD12);
+	rc = command_r1(c, 18, c->sdhc ? (uint32_t)lba : (uint32_t)(lba << 9),
+	                R1_FLAGS | CMD_DATA, r);
+	if (rc) return rc;
+	for (i = 0; i < chunk; i++) {
+		rc = wait_irq(c, I_READ_READY);
+		if (rc) return rc;
+		w32(c, R_INTSTS, I_READ_READY);
+		read_fifo_sector(c, out + (uint64_t)i * 512U);
+	}
+	rc = wait_irq(c, I_XFER_DONE);
+	if (!rc) rc = wait_idle(c, P_DAT_INHIBIT | P_DAT_ACTIVE);
+	if (!rc) w32(c, R_INTSTS, I_XFER_DONE);
+	return rc;
+}
+
 /* A failed request is not replayed by the file mapper. Before a subsequent
  * request, verify that the retained physical card is still the original CID.
  * Never probe a replacement or silently select a different root image. */
@@ -271,17 +307,42 @@ static int revalidate_card(struct i9100_sd_card *c)
 
 int i9100_sd_read_multi(struct i9100_sd_card *c, uint64_t lba, uint8_t *out, uint32_t count)
 {
-	uint32_t i;
+	uint32_t rem = count, done = 0;
 	if (!c || !out || !count || count > UINT32_MAX / 512U) return I9100_SD_ARG;
 	if (!c->ready) return I9100_SD_NODEV;
 	if (lba >= c->sectors || count > c->sectors - lba ||
 	    lba > 0xffffffffULL || count - 1ULL > 0xffffffffULL - lba ||
 	    (!c->sdhc && lba + count > 0x800000ULL)) return I9100_SD_ARG;
 	if(c->identity_check_pending){int rc=revalidate_card(c);if(rc)return rc;}
-	/* CMD17 isolates every sector; no inherited Auto CMD12/streaming state. */
-	for (i = 0; i < count; i++) {
-		int rc = read_block(c, lba + i, out + (uint64_t)i * 512U);
-		if (rc) return rc;
+	while (rem > 0) {
+		uint32_t chunk = rem > I9100_SD_MULTI_MAX_SECTORS ? I9100_SD_MULTI_MAX_SECTORS : rem;
+		uint8_t *dst = out + (uint64_t)done * 512U;
+		int rc;
+		if (chunk == 1U) {
+			rc = read_block(c, lba + done, dst);
+			if (rc) return rc;
+		} else {
+			rc = read_blocks_cmd18(c, lba + done, dst, chunk);
+			if (!rc) {
+				c->multi_reads++;
+			} else {
+				c->multi_fallbacks++;
+				if (++c->read_errors <= 12U)
+					kprintf("i9100 SD: CMD18 lba=%llu n=%u rc=%d int=%08x state=%08x -> CMD17\n",
+					        (unsigned long long)(lba + done), chunk, rc,
+					        r32(c, R_INTSTS), r32(c, R_PRESENT));
+				if (recover(c)) {
+					c->identity_check_pending = 1;
+					return rc;
+				}
+				for (uint32_t j = 0; j < chunk; j++) {
+					rc = read_block(c, lba + done + j, dst + (uint64_t)j * 512U);
+					if (rc) return rc;
+				}
+			}
+		}
+		done += chunk;
+		rem -= chunk;
 	}
 	return I9100_SD_OK;
 }

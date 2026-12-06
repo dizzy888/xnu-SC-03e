@@ -39,6 +39,8 @@ class IOS7I9100SDMMC : public IOBlockStorageDevice {
 	IOLock *mutex;
 	struct i9100_sd_card card;
 	UInt8 sectorBuf[512] __attribute__((aligned(4)));
+	UInt8 *multiBuf;
+	static const uint32_t kMultiMaxSectors = 64U;
 	bool initialized;
 
 	static uint32_t readMMIO32(void *, unsigned);
@@ -163,7 +165,7 @@ int IOS7I9100SDMMC::delayUS(void *, uint32_t us)
 
 bool IOS7I9100SDMMC::init(OSDictionary *p)
 {
-	mmio = 0; map = 0; regs = 0; mutex = 0; initialized = false;
+	mmio = 0; map = 0; regs = 0; mutex = 0; multiBuf = 0; initialized = false;
 	struct i9100_sd_io io = {
 		this,
 		readMMIO32, writeMMIO32,
@@ -385,10 +387,11 @@ bool IOS7I9100SDMMC::start(IOService *provider)
   return false;
  }
  initialized = true;
+ multiBuf = (UInt8 *)IOMalloc(kMultiMaxSectors * 512U);
  i9100_perf_sd_div = card.clock_div;
- IOLog("i9100 SD: ready, sectors=%llu capacity=%llu MB divider=%u fallbacks=%u\n",
+ IOLog("i9100 SD: ready, sectors=%llu capacity=%llu MB divider=%u fallbacks=%u multi_buf=%u\n",
        (unsigned long long)card.sectors, (unsigned long long)(card.sectors / 2048ULL),
-       card.clock_div, card.speed_fallbacks);
+       card.clock_div, card.speed_fallbacks, multiBuf ? kMultiMaxSectors : 1U);
  OSObject *dec = OSUnserializeXML(ios7labStoragePersonalities);
  OSArray *drivers = OSDynamicCast(OSArray, dec);
  bool added = drivers && gIOCatalogue->addDrivers(drivers, false);
@@ -398,6 +401,7 @@ bool IOS7I9100SDMMC::start(IOService *provider)
 
 void IOS7I9100SDMMC::free()
 {
+	if (multiBuf) IOFree(multiBuf, kMultiMaxSectors * 512U);
 	if (mutex) IOLockFree(mutex);
 	if (map) map->release();
 	if (mmio) mmio->release();
@@ -484,14 +488,24 @@ IOReturn IOS7I9100SDMMC::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
  IOReturn result = kIOReturnSuccess;
  IOLockLock(mutex);
  uint64_t readStart = mach_absolute_time();
- for (UInt64 i = 0; i < count; i++) {
-  if (i9100_sd_read512(&card, block + i, sectorBuf) != I9100_SD_OK) {
+ uint32_t maxChunk = multiBuf ? kMultiMaxSectors : 1U;
+ UInt64 curBlock = block, rem = count;
+ while (rem > 0) {
+  uint32_t chunk = (rem > maxChunk) ? maxChunk : (uint32_t)rem;
+  UInt8 *dst = (chunk > 1U) ? multiBuf : sectorBuf;
+  uint32_t chunkBytes = chunk * 512U;
+  int sdrc = (chunk > 1U)
+      ? i9100_sd_read_multi(&card, curBlock, dst, chunk)
+      : i9100_sd_read512(&card, curBlock, dst);
+  if (sdrc != I9100_SD_OK) {
    result = kIOReturnIOError; break;
   }
-  if (buffer->writeBytes(completed, sectorBuf, 512) != 512) {
+  if (buffer->writeBytes(completed, dst, chunkBytes) != chunkBytes) {
    result = kIOReturnUnderrun; break;
   }
-  completed += 512;
+  completed += chunkBytes;
+  curBlock += chunk;
+  rem -= chunk;
  }
  /* Include buffer delivery in elapsed read-path time, exclude lock wait. */
  static uint64_t totalReadBytes, totalReadNS;

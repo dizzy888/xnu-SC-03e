@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host unit test for Wave 29B passd/atc respawn storm guard."""
+"""Host unit test for Wave 29B/30B passd/atc/voiced respawn storm guard."""
 import os, sys, subprocess, tempfile
 from pathlib import Path
 
@@ -42,10 +42,11 @@ static void check(int ok, const char *msg) {
 }
 static void reset(void) {
     memset((void *)i9100_respawn_guard_diag, 0, sizeof(i9100_respawn_guard_diag));
-    i9100_respawn_guard_diag[0] = 1;
+    i9100_respawn_guard_diag[0] = 2;
     i9100_respawn_guard_diag[8] = 1;
     i9100_respawn_guard_seen[0] = 0;
     i9100_respawn_guard_seen[1] = 0;
+    i9100_respawn_guard_seen[2] = 0;
     guard_enabled = 1;
 }
 int main(void) {
@@ -57,11 +58,13 @@ int main(void) {
     check(i9100_respawn_guard_check(&p, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") == 0, "SpringBoard untouched");
     check(i9100_respawn_guard_check(&p, "/usr/libexec/backboardd") == 0, "backboardd untouched");
     check(i9100_respawn_guard_check(&p, "/usr/libexec/passd_helper") == 0, "prefix mismatch untouched");
+    check(i9100_respawn_guard_check(&p, "/System/Library/PrivateFrameworks/VoiceServices.framework/voiced_helper") == 0, "voiced prefix mismatch untouched");
     check(i9100_respawn_guard_diag[1] == 0, "untouched daemons skip boot-arg check");
 
     guard_enabled = 0;
     check(i9100_respawn_guard_check(&p, "/usr/libexec/passd") == 0, "disabled passd");
     check(i9100_respawn_guard_check(&p, "/usr/libexec/atc") == 0, "disabled atc");
+    check(i9100_respawn_guard_check(&p, "/System/Library/PrivateFrameworks/VoiceServices.framework/Support/voiced") == 0, "disabled voiced");
     check(i9100_respawn_guard_diag[1] == 0, "disabled does not count");
 
     reset();
@@ -80,8 +83,17 @@ int main(void) {
     check(i9100_respawn_guard_check(&p, "/usr/libexec/atc") == ENOENT, "second atc blocked");
     check(i9100_respawn_guard_diag[4] == 1 && i9100_respawn_guard_diag[5] == 1, "atc counters");
     check(i9100_respawn_guard_diag[6] == 202 && i9100_respawn_guard_diag[7] == 2, "atc last diag");
-    check(i9100_respawn_guard_diag[1] == 5, "total checked");
-    puts("PASS i9100_respawn_guard: disabled/normal/passd/atc 1st-allow + ENOENT respawn curb");
+
+    p.p_pid = 301;
+    check(i9100_respawn_guard_check(&p, "/System/Library/PrivateFrameworks/VoiceServices.framework/Support/voiced") == 0, "first voiced allowed");
+    p.p_pid = 302;
+    check(i9100_respawn_guard_check(&p, "/System/Library/PrivateFrameworks/VoiceServices.framework/Support/voiced") == ENOENT, "second voiced blocked");
+    p.p_pid = 303;
+    check(i9100_respawn_guard_check(&p, "voiced") == ENOENT, "bare voiced blocked");
+    check(i9100_respawn_guard_diag[9] == 1 && i9100_respawn_guard_diag[10] == 2, "voiced counters");
+    check(i9100_respawn_guard_diag[6] == 303 && i9100_respawn_guard_diag[7] == 3, "voiced last diag");
+    check(i9100_respawn_guard_diag[1] == 8, "total checked");
+    puts("PASS i9100_respawn_guard: disabled/normal/passd/atc/voiced 1st-allow + ENOENT respawn curb");
     return 0;
 }
 """

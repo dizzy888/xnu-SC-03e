@@ -197,6 +197,10 @@ volatile uint32_t i9100_media_lifecycle_diag[1+8*10];
 /* Notes exits correlate original status with requests by pid/idversion/task.
  * Record foreign termination as foreign; do not borrow its exception data. */
 volatile uint32_t i9100_notes_exit_diag[1+8*12];
+/* Wave 30B: lightweight single-slot exit diagnostic for Preferences / assetsd.
+ * Layout: [0]=seq, [1]=pid, [2]=xstat, [3]=sig, [4]=pc, [5]=lr,
+ *         [6]=is_assetsd, [7]=reserved(uu_exception). Zero serial, zero locks. */
+volatile uint32_t i9100_pref_exit_diag[8];
 extern void ios7i9100_process_exit(unsigned, unsigned, unsigned, unsigned,
     unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 /* A remote termination (for example jetsam) must never attribute the killing
@@ -206,6 +210,24 @@ static void i9100_springboard_exit_note(proc_t p, int rv, thread_t self,
                                       struct uthread *ut)
 {
     i9100_early_exit_note(p,rv,self,ut);
+    if (p) {
+        unsigned is_pref = !strcmp(p->p_comm, "Preferences");
+        unsigned is_assetsd = !is_pref && !strcmp(p->p_comm, "assetsd");
+        if (is_pref || is_assetsd) {
+            unsigned own = p->task && get_threadtask(self) == p->task;
+            arm_saved_state_t *st = own ? (arm_saved_state_t *)find_user_regs(self) : NULL;
+            unsigned user_ok = st && ((st->cpsr & 31U) == 16U);
+            i9100_pref_exit_diag[1] = (uint32_t)p->p_pid;
+            i9100_pref_exit_diag[2] = (uint32_t)rv;
+            i9100_pref_exit_diag[3] = WIFSIGNALED(rv) ? (uint32_t)WTERMSIG(rv) : 0U;
+            i9100_pref_exit_diag[4] = user_ok ? st->pc : 0U;
+            i9100_pref_exit_diag[5] = user_ok ? st->lr : 0U;
+            i9100_pref_exit_diag[6] = is_assetsd ? 1U : 0U;
+            i9100_pref_exit_diag[7] = (own && ut) ? (uint32_t)ut->uu_exception : 0U;
+            OSMemoryBarrier();
+            OSIncrementAtomic((volatile SInt32 *)&i9100_pref_exit_diag[0]);
+        }
+    }
     int notes_enabled=0;
     if(!strcmp(p->p_comm,"MobileNotes") &&
        PE_parse_boot_argn("i9100xpcdiag",&notes_enabled,sizeof(notes_enabled)) && notes_enabled==1){
