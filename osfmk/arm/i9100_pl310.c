@@ -37,7 +37,8 @@ volatile struct i9100_pl310_diag i9100_pl310_diag = {
 	0U, 0U, 0U, 0U,
 	0U, 0U, 0U, 0U,
 	0U, 0U,
-	0U, 0U, 0U
+	0U, 0U, 0U,
+	0U, 0U
 };
 
 static uintptr_t i9100_pl310_base = 0U;
@@ -167,6 +168,7 @@ void i9100_pl310_init(void)
 	uint32_t enable_arg = 0U;
 	uintptr_t base;
 	uint32_t cache_id, ctrl_before, aux_before, ctrl_after, aux_after;
+	uint32_t tag_lat_after = 0U, data_lat_after = 0U;
 
 	i9100_pl310_enabled = 0U;
 	i9100_pl310_base = 0U;
@@ -180,6 +182,8 @@ void i9100_pl310_init(void)
 	i9100_pl310_diag.l1_cleaned = 0U;
 	i9100_pl310_diag.clean_inv_all_calls = 0U;
 	i9100_pl310_diag.va_to_pa_fail = 0U;
+	i9100_pl310_diag.tag_lat_after = 0U;
+	i9100_pl310_diag.data_lat_after = 0U;
 
 #if defined(I9100_PL310_HOST_TEST)
 	if (!i9100_pl310_mock_parse_boot_arg("i9100l2cache", &enable_arg) || !enable_arg)
@@ -212,10 +216,19 @@ void i9100_pl310_init(void)
 		uint32_t cpsr = pl310_irq_save();
 		int inv_ok, sync_ok;
 
-		/* Wave 36A-1: Clean all dirty L1 D-cache lines to DRAM while IRQs are
-		 * masked and BEFORE INV_WAY/CTRL=1; preserve AUX_CTRL unchanged
-		 * (no Prefetch bits 28/29) to eliminate prefetcher interference. */
+		/* Wave 36E-1: Clean all dirty L1 D-cache lines to DRAM while IRQs are
+		 * masked, then program Exynos 4210 1200 MHz SRAM latencies (<2 2 1>,
+		 * 0x110) and AUX_CTRL bit 22 (Shared Attribute Override) while keeping
+		 * Data/Inst Prefetch bits 28/29 clear, BEFORE INV_WAY=0xFFFF & CTRL=1. */
 		pl310_clean_l1_dcache_all();
+		pl310_dsb();
+
+		pl310_w32(base, I9100_PL310_REG_TAG_LATENCY, 0x00000110U);
+		pl310_w32(base, I9100_PL310_REG_DATA_LATENCY, 0x00000110U);
+		pl310_w32(base, I9100_PL310_REG_AUX_CTRL,
+		          (aux_before & ~(I9100_PL310_AUX_DATA_PREFETCH |
+		                          I9100_PL310_AUX_INST_PREFETCH)) |
+		          I9100_PL310_AUX_SHARED_OVERRIDE);
 		pl310_dsb();
 
 		pl310_w32(base, I9100_PL310_REG_INV_WAY, I9100_PL310_INV_WAY_ALL);
@@ -224,11 +237,15 @@ void i9100_pl310_init(void)
 		if (!inv_ok) {
 			ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
 			aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+			tag_lat_after  = pl310_r32(base, I9100_PL310_REG_TAG_LATENCY);
+			data_lat_after = pl310_r32(base, I9100_PL310_REG_DATA_LATENCY);
 			pl310_irq_restore(cpsr);
 			i9100_pl310_diag.l1_cleaned = 1U;
 			i9100_pl310_diag.inv_way_timeout++;
 			i9100_pl310_diag.ctrl_after = ctrl_after;
 			i9100_pl310_diag.aux_after = aux_after;
+			i9100_pl310_diag.tag_lat_after = tag_lat_after;
+			i9100_pl310_diag.data_lat_after = data_lat_after;
 			pl310_kprintf("i9100 PL310: INV_WAY timeout; L2 stays OFF\n");
 			return;
 		}
@@ -237,10 +254,14 @@ void i9100_pl310_init(void)
 		if (!sync_ok) {
 			ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
 			aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+			tag_lat_after  = pl310_r32(base, I9100_PL310_REG_TAG_LATENCY);
+			data_lat_after = pl310_r32(base, I9100_PL310_REG_DATA_LATENCY);
 			pl310_irq_restore(cpsr);
 			i9100_pl310_diag.l1_cleaned = 1U;
 			i9100_pl310_diag.ctrl_after = ctrl_after;
 			i9100_pl310_diag.aux_after = aux_after;
+			i9100_pl310_diag.tag_lat_after = tag_lat_after;
+			i9100_pl310_diag.data_lat_after = data_lat_after;
 			pl310_kprintf("i9100 PL310: CACHE_SYNC timeout; L2 stays OFF\n");
 			return;
 		}
@@ -250,16 +271,22 @@ void i9100_pl310_init(void)
 
 		ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
 		aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+		tag_lat_after  = pl310_r32(base, I9100_PL310_REG_TAG_LATENCY);
+		data_lat_after = pl310_r32(base, I9100_PL310_REG_DATA_LATENCY);
 		pl310_irq_restore(cpsr);
 		i9100_pl310_diag.l1_cleaned = 1U;
 	} else {
 		ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
 		aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+		tag_lat_after  = pl310_r32(base, I9100_PL310_REG_TAG_LATENCY);
+		data_lat_after = pl310_r32(base, I9100_PL310_REG_DATA_LATENCY);
 	}
 
 	/* TrustZone safety probe: verify CTRL bit 0 actually latched. */
 	i9100_pl310_diag.ctrl_after = ctrl_after;
 	i9100_pl310_diag.aux_after = aux_after;
+	i9100_pl310_diag.tag_lat_after = tag_lat_after;
+	i9100_pl310_diag.data_lat_after = data_lat_after;
 
 	if ((ctrl_after & 1U) == 0U) {
 		i9100_pl310_diag.tz_blocked = 1U;
@@ -271,8 +298,8 @@ void i9100_pl310_init(void)
 
 	pl310_dsb();
 	i9100_pl310_enabled = 1U;
-	pl310_kprintf("i9100 PL310: 1 MiB L2 enabled (id=%08x ctrl=%08x->%08x aux=%08x->%08x)\n",
-	              cache_id, ctrl_before, ctrl_after, aux_before, aux_after);
+	pl310_kprintf("i9100 PL310: 1 MiB L2 enabled (id=%08x ctrl=%08x->%08x aux=%08x->%08x tag=%08x data=%08x)\n",
+	              cache_id, ctrl_before, ctrl_after, aux_before, aux_after, tag_lat_after, data_lat_after);
 }
 
 void i9100_pl310_sync(void)

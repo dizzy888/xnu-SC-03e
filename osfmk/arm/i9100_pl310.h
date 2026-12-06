@@ -21,6 +21,8 @@ extern "C" {
 #define I9100_PL310_REG_CACHE_ID     0x000U
 #define I9100_PL310_REG_CTRL         0x100U
 #define I9100_PL310_REG_AUX_CTRL     0x104U
+#define I9100_PL310_REG_TAG_LATENCY  0x108U
+#define I9100_PL310_REG_DATA_LATENCY 0x10CU
 #define I9100_PL310_REG_CACHE_SYNC   0x730U
 #define I9100_PL310_REG_INV_PA       0x770U
 #define I9100_PL310_REG_INV_WAY      0x77CU
@@ -28,6 +30,7 @@ extern "C" {
 #define I9100_PL310_REG_CLEAN_INV_PA 0x7F0U
 #define I9100_PL310_REG_CLEAN_INV_WAY 0x7FCU
 
+#define I9100_PL310_AUX_SHARED_OVERRIDE (1U << 22)
 #define I9100_PL310_AUX_DATA_PREFETCH (1U << 28)
 #define I9100_PL310_AUX_INST_PREFETCH (1U << 29)
 #define I9100_PL310_INV_WAY_ALL       0x0000FFFFU
@@ -56,6 +59,8 @@ struct i9100_pl310_diag {
 	uint32_t l1_cleaned;
 	uint32_t clean_inv_all_calls;
 	uint32_t va_to_pa_fail;
+	uint32_t tag_lat_after;
+	uint32_t data_lat_after;
 };
 
 extern volatile uint32_t i9100_pl310_enabled;

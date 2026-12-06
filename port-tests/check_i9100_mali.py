@@ -252,7 +252,7 @@ static void barrier(void *cookie){m.barriers++;}
 static void initialize(unsigned mode,int on){
  memset(&m,0,sizeof(m));m.mode=mode;
  m.cmu[0xc22c/4]=0x12345511;m.cmu[0xc52c/4]=0x1357900a;m.cmu[0xc92c/4]=0xabcdef20|(on?1:0);
- m.cmu[0x14108/4]=0xa0000000|(200U<<16)|(3U<<8)|1;m.cmu[0x14200/4]=1U<<8;
+ m.cmu[0x14108/4]=0xa0640301U;m.cmu[0x14200/4]=1U<<8;
  if(mode==BAD_PLL)m.cmu[0x14108/4]=0;
  m.pmu[0x3c60/4]=m.pmu[0x3c64/4]=0x12340000|(on?7:0);
  m.pmic[0x2a]=on?1:0;m.pmic[0x2b]=on?7:0;

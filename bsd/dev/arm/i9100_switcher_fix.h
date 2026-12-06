@@ -23,9 +23,12 @@
  *
  * Minimal verified per-task COW patch (single page 0x16000 + sb_slide + 1 RX trampoline page):
  *   - Site A (0x16da8 + sb_slide, 8B): jump to trampoline that replays prologue, eagerly clears
- *     self->_switcherAnimationInProgress = 0, calls [showcase setRevealMode:revealMode], and
- *     calls [lockAssertion release] (without zeroing [block+32] so dispose_helper still drops
- *     the final block-capture retain), then resumes at 0x16db1 + sb_slide.
+ *     self->_switcherAnimationInProgress = 0, calls [showcase setRevealMode:revealMode], clears
+ *     [block+32] = 0 (making later dispose_helper a safe no-op), calls [lockAssertion release]
+ *     once (balancing alloc/init), and if BLOCK_NEEDS_FREE (0x01000000) is set in block->flags
+ *     ([block+4]), calls [lockAssertion release] a second time (balancing copy_helper) so
+ *     retainCount drops 2->1->0 immediately and unlocks SBWorkspaceEventQueue._lockCount = 0;
+ *     then resumes at 0x16db1 + sb_slide.
  *   - Site B (0x16ede + sb_slide, 4B): replace `b.w 0x1b067c` ([lockAssertion release] tail call)
  *     with `bx lr; nop` (70 47 00 bf) to prevent double-release on normal completion.
  */
@@ -38,7 +41,7 @@
 #define I9100_SWITCHER_SEL_SETRM    0x0024f420U
 #define I9100_SWITCHER_SEL_RELEASE  0x0024e82cU
 #define I9100_SWITCHER_MSGSEND_STUB 0x00213e24U
-#define I9100_SWITCHER_TRAMP_SIZE   96U
+#define I9100_SWITCHER_TRAMP_SIZE   120U
 
 static const uint8_t i9100_switcher_sb_uuid[16] = {
     0xbd,0x1d,0x77,0xd1,0x54,0xef,0x3d,0xff,
@@ -63,28 +66,32 @@ static inline void i9100_switcher_put32(uint8_t *buf, unsigned off, uint32_t v)
 static inline void i9100_switcher_fix_build_trampoline(uint8_t out[I9100_SWITCHER_TRAMP_SIZE],
                                                        uint32_t sb_slide)
 {
-    /* Assembled with clang -target armv7-linux-gnueabihf -mthumb and verified with llvm-objdump. */
+    /* Wave 36E-1: 120B Thumb-2 trampoline assembled with
+     * clang -target armv7-linux-gnueabihf -mthumb and verified with llvm-objdump. */
     static const uint8_t tmpl[I9100_SWITCHER_TRAMP_SIZE] = {
         0xf0,0xb5,0x03,0xaf, 0x4d,0xf8,0x04,0x8d, /* push {r4-r7,lr}; add r7,sp,#12; str r8,[sp,#-4]! */
         0x04,0x46,0x0d,0x46, 0x60,0x69,0x18,0xb1, /* mov r4,r0; mov r5,r1; ldr r0,[r4,#20]; cbz +6 */
-        0x0e,0x49,0x09,0x68, 0x00,0x22,0x42,0x54, /* ldr r1,[pc,#56]; ldr r1,[r1]; movs r2,#0; strb r2,[r0,r1] */
-        0x60,0x69,0x48,0xb1, 0x0c,0x4a,0x12,0x68, /* ldr r0,[r4,#20]; cbz +18; ldr r2,[pc,#48]; ldr r2,[r2] */
-        0x80,0x58,0x28,0xb1, 0x0b,0x49,0x09,0x68, /* ldr r0,[r0,r2]; cbz +10; ldr r1,[pc,#44]; ldr r1,[r1] */
-        0xa2,0x69,0xdf,0xf8, 0x30,0xc0,0xe0,0x47, /* ldr r2,[r4,#24]; ldr.w r12,[pc,#48]; blx r12 */
-        0x20,0x6a,0x20,0xb1, 0x08,0x49,0x09,0x68, /* ldr r0,[r4,#32]; cbz +8; ldr r1,[pc,#32]; ldr r1,[r1] */
-        0xdf,0xf8,0x20,0xc0, 0xe0,0x47,0x20,0x46, /* ldr.w r12,[pc,#32]; blx r12; mov r0,r4 */
-        0x29,0x46,0x00,0xbf, 0xdf,0xf8,0x00,0xf0, /* mov r1,r5; nop; ldr.w pc,[pc,#0] */
-        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, /* +0x48 ret_addr, +0x4c sw_ivar */
-        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, /* +0x50 sc_ivar,  +0x54 sel_setrm */
-        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, /* +0x58 sel_rel,  +0x5c msgsend */
+        0x14,0x49,0x09,0x68, 0x00,0x22,0x42,0x54, /* ldr r1,[pc,#80]; ldr r1,[r1]; movs r2,#0; strb r2,[r0,r1] */
+        0x60,0x69,0x48,0xb1, 0x12,0x4a,0x12,0x68, /* ldr r0,[r4,#20]; cbz +18; ldr r2,[pc,#72]; ldr r2,[r2] */
+        0x80,0x58,0x28,0xb1, 0x11,0x49,0x09,0x68, /* ldr r0,[r0,r2]; cbz +10; ldr r1,[pc,#68]; ldr r1,[r1] */
+        0xa2,0x69,0xdf,0xf8, 0x48,0xc0,0xe0,0x47, /* ldr r2,[r4,#24]; ldr.w r12,[pc,#72]; blx r12 */
+        0x26,0x6a,0x8e,0xb1, 0x00,0x22,0x22,0x62, /* ldr r6,[r4,#32]; cbz +34; movs r2,#0; str r2,[r4,#32] */
+        0x30,0x46,0x0d,0x49, 0x09,0x68,0xdf,0xf8, /* mov r0,r6; ldr r1,[pc,#52]; ldr r1,[r1]; ldr.w r12,[pc,#52].. */
+        0x34,0xc0,0xe0,0x47, 0x62,0x68,0x12,0xf0, /* ..; blx r12; ldr r2,[r4,#4]; tst.w r2,#0x01000000.. */
+        0x80,0x7f,0x05,0xd0, 0x30,0x46,0x08,0x49, /* ..; beq +10; mov r0,r6; ldr r1,[pc,#32] */
+        0x09,0x68,0xdf,0xf8, 0x20,0xc0,0xe0,0x47, /* ldr r1,[r1]; ldr.w r12,[pc,#32]; blx r12 */
+        0x20,0x46,0x29,0x46, 0xdf,0xf8,0x00,0xf0, /* mov r0,r4; mov r1,r5; ldr.w pc,[pc,#0] */
+        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, /* +0x60 ret_addr, +0x64 sw_ivar */
+        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, /* +0x68 sc_ivar,  +0x6c sel_setrm */
+        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, /* +0x70 sel_rel,  +0x74 msgsend */
     };
     memcpy(out, tmpl, I9100_SWITCHER_TRAMP_SIZE);
-    i9100_switcher_put32(out, 0x48U, (I9100_SWITCHER_RESUME_OFF + sb_slide) | 1U);
-    i9100_switcher_put32(out, 0x4cU, I9100_SWITCHER_IVAR_SW_OFF + sb_slide);
-    i9100_switcher_put32(out, 0x50U, I9100_SWITCHER_IVAR_SC_OFF + sb_slide);
-    i9100_switcher_put32(out, 0x54U, I9100_SWITCHER_SEL_SETRM + sb_slide);
-    i9100_switcher_put32(out, 0x58U, I9100_SWITCHER_SEL_RELEASE + sb_slide);
-    i9100_switcher_put32(out, 0x5cU, I9100_SWITCHER_MSGSEND_STUB + sb_slide);
+    i9100_switcher_put32(out, 0x60U, (I9100_SWITCHER_RESUME_OFF + sb_slide) | 1U);
+    i9100_switcher_put32(out, 0x64U, I9100_SWITCHER_IVAR_SW_OFF + sb_slide);
+    i9100_switcher_put32(out, 0x68U, I9100_SWITCHER_IVAR_SC_OFF + sb_slide);
+    i9100_switcher_put32(out, 0x6cU, I9100_SWITCHER_SEL_SETRM + sb_slide);
+    i9100_switcher_put32(out, 0x70U, I9100_SWITCHER_SEL_RELEASE + sb_slide);
+    i9100_switcher_put32(out, 0x74U, I9100_SWITCHER_MSGSEND_STUB + sb_slide);
 }
 
 struct i9100_switcher_patch_io {

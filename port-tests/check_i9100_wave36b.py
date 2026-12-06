@@ -276,13 +276,29 @@ int main(void) {
     const uint32_t tramp_va = 0x01234000U;
     uint8_t tramp[I9100_SWITCHER_TRAMP_SIZE];
     i9100_switcher_fix_build_trampoline(tramp, slide);
-    assert(rd32(tramp, 0x48) == ((I9100_SWITCHER_RESUME_OFF + slide) | 1U));
-    assert(rd32(tramp, 0x4c) == (I9100_SWITCHER_IVAR_SW_OFF + slide));
-    assert(rd32(tramp, 0x50) == (I9100_SWITCHER_IVAR_SC_OFF + slide));
-    assert(rd32(tramp, 0x54) == (I9100_SWITCHER_SEL_SETRM + slide));
-    assert(rd32(tramp, 0x58) == (I9100_SWITCHER_SEL_RELEASE + slide));
-    assert(rd32(tramp, 0x5c) == (I9100_SWITCHER_MSGSEND_STUB + slide));
+    assert(I9100_SWITCHER_TRAMP_SIZE == 120U);
+    assert(rd32(tramp, 0x60) == ((I9100_SWITCHER_RESUME_OFF + slide) | 1U));
+    assert(rd32(tramp, 0x64) == (I9100_SWITCHER_IVAR_SW_OFF + slide));
+    assert(rd32(tramp, 0x68) == (I9100_SWITCHER_IVAR_SC_OFF + slide));
+    assert(rd32(tramp, 0x6c) == (I9100_SWITCHER_SEL_SETRM + slide));
+    assert(rd32(tramp, 0x70) == (I9100_SWITCHER_SEL_RELEASE + slide));
+    assert(rd32(tramp, 0x74) == (I9100_SWITCHER_MSGSEND_STUB + slide));
     assert(memcmp(tramp, i9100_switcher_orig_a, 8) == 0);
+    /* Wave 36E-1: verify lockAssertion immediate 2->1->0 release + BLOCK_NEEDS_FREE dual branch */
+    static const uint8_t expect_rel[40] = {
+        0x26,0x6a, 0x8e,0xb1, /* ldr r6,[r4,#32]; cbz r6,L_after_rel(+34) */
+        0x00,0x22, 0x22,0x62, /* movs r2,#0; str r2,[r4,#32] */
+        0x30,0x46, 0x0d,0x49, /* mov r0,r6; ldr r1,[pc,#52] (L_sel_rel) */
+        0x09,0x68, 0xdf,0xf8, /* ldr r1,[r1]; ldr.w r12,[pc,#52] (L_msgsend).. */
+        0x34,0xc0, 0xe0,0x47, /* ..; blx r12 (1st release: alloc/init) */
+        0x62,0x68, 0x12,0xf0, /* ldr r2,[r4,#4]; tst.w r2,#0x01000000 (BLOCK_NEEDS_FREE).. */
+        0x80,0x7f, 0x05,0xd0, /* ..; beq L_after_rel(+10) */
+        0x30,0x46, 0x08,0x49, /* mov r0,r6; ldr r1,[pc,#32] (L_sel_rel) */
+        0x09,0x68, 0xdf,0xf8, /* ldr r1,[r1]; ldr.w r12,[pc,#32] (L_msgsend).. */
+        0x20,0xc0, 0xe0,0x47, /* ..; blx r12 (2nd release: copy_helper 2->1->0) */
+    };
+    assert(memcmp(tramp + 0x30, expect_rel, sizeof(expect_rel)) == 0);
+    assert(rd32(tramp, 0x5c) == 0xf000f8dfU); /* ldr.w pc,[pc,#0] */
 
     struct mock_mem mm;
     memset(&mm, 0, sizeof(mm));
@@ -314,7 +330,7 @@ int main(void) {
 
     /* 4. Re-apply is idempotent (returns 2) */
     assert(i9100_switcher_fix_verify_and_apply(slide, tramp_va, &io) == 2);
-    printf("PASS switcher_fix (trampoline=96B, sig_check, rollback, apply, idempotent)\n");
+    printf("PASS switcher_fix (trampoline=120B, lockAssertion 2->1->0 + BLOCK_NEEDS_FREE, sig_check, rollback, apply, idempotent)\n");
     return 0;
 }
 '''

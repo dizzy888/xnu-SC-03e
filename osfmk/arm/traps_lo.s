@@ -283,8 +283,26 @@ icache_inv_trap:
 
 dcache_inv_trap:
 #if BOARD_CONFIG_EXYNOS4210_I9100
-    /* sys_dcache_flush must write dirty lines back before invalidating,
-     * including PL310 L2 when i9100l2cache=1 is active. */
+    /* Wave 36E-1: Read user (r0=addr, r1=len) from USS (r8).
+     * For bounded ranges (0 < len <= 0x10000, <= 64 KiB, non-wrapping),
+     * flush only the requested range without holding IRQs disabled across
+     * a whole-cache sweep so high-frequency sys_dcache_flush cannot starve
+     * the WDT kicker. Fall back to whole-cache wbinv only when len == 0 or
+     * len > 0x10000 (or address wraparound). */
+    ldr     r0, [r8, #0]
+    ldr     r1, [r8, #4]
+    cmp     r1, #0
+    beq     2f
+    cmp     r1, #0x10000
+    bhi     2f
+    adds    r2, r0, r1
+    bcs     2f
+    push    {r4, lr}
+    bl      _cleanflush_dcache_region
+    pop     {r4, lr}
+    b       3f
+2:
+    push    {r4, lr}
     mrs     r4, cpsr
     cpsid   if
     bl      _arm_dcache_wbinv_all
@@ -296,6 +314,8 @@ dcache_inv_trap:
     bl      _arm_dcache_wbinv_all
 1:
     msr     cpsr_c, r4
+    pop     {r4, lr}
+3:
 #else
     bl      _arm_dcache_inv_all
 #endif

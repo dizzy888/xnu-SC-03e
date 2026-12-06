@@ -379,7 +379,7 @@ static int mali_execute(const struct i9100_mali_io *io,volatile uint32_t *b,
  if(rd(io,CMU,0x14200)&(1U<<8)) {
   unsigned m=(pll>>16)&1023,p=(pll>>8)&63,shift=pll&7;
   if((pll&0xa0000000U)!=0xa0000000U || !m || !p)return s->error=-4;
-  uint64_t hz=24000000ULL*m/((uint64_t)p<<shift);
+  uint64_t hz=24000000ULL*m/((uint64_t)p<<(shift?shift-1U:0U));
   if(hz<100000000 || hz>1600000000)return s->error=-4;
   parent=(uint32_t)hz;
  }
