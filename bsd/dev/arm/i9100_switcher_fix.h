@@ -4,94 +4,36 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Wave 36B-1: Root-cause fix for SpringBoard App Switcher double-Home freeze.
+/* Wave 37C-1: Ultimate 4-byte single-site COW root-cause fix for SpringBoard
+ * App Switcher double-Home freeze (0 trampoline pages).
  *
- * Wave 36A-6 live RAM forensics + offline Thumb-2 disassembly of SpringBoard
- * -[SBUIController _revealShowcaseCore:revealMode:duration:fromSystemGesture:revealSetupBlock:]
- * completion block (0x00016da8..0x00016ee2) proved:
- *   1. Completion block enters and executes [showcase setAnimating:NO] (0x16dd6),
- *      [self _resumeEventsIfNecessary] (0x16de8), [self _releaseTransitionOrientationLock] (0x16dfa),
- *      and enters [showcase didAppear] -> -[SBAppSwitcherController viewDidAppear] (0x0f9d80),
- *      where SBNowPlayingBar is allocated (0x1e9136c0).
- *   2. Inside didAppear (SBNowPlayingBar views/warmup), an exception/abort unwinds out of
- *      the completion block BEFORE 0x16ebc (self->_switcherAnimationInProgress = 0) and
- *      0x16ede ([lockAssertion release], balancing alloc retain 2->1 while block dispose_helper
- *      0x16f14 drops 1->0 -> dealloc -> _bumpLockAssertionCount:-1).
- *   3. Consequently _switcherAnimationInProgress stays 1 forever and SBWorkspaceEventQueue
- *      stays permanently locked; every subsequent Home press or backdrop tap enqueues
- *      "DismissShowcase" onto the locked queue and silently drops.
- *
- * Minimal verified per-task COW patch (single page 0x16000 + sb_slide + 1 RX trampoline page):
- *   - Site A (0x16da8 + sb_slide, 8B): jump to trampoline that replays prologue, eagerly clears
- *     self->_switcherAnimationInProgress = 0, calls [showcase setRevealMode:revealMode], clears
- *     [block+32] = 0 (making later dispose_helper a safe no-op), calls [lockAssertion release]
- *     once (balancing alloc/init), and if BLOCK_NEEDS_FREE (0x01000000) is set in block->flags
- *     ([block+4]), calls [lockAssertion release] a second time (balancing copy_helper) so
- *     retainCount drops 2->1->0 immediately and unlocks SBWorkspaceEventQueue._lockCount = 0;
- *     then resumes at 0x16db1 + sb_slide.
- *   - Site B (0x16ede + sb_slide, 4B): replace `b.w 0x1b067c` ([lockAssertion release] tail call)
- *     with `bx lr; nop` (70 47 00 bf) to prevent double-release on normal completion.
+ * Wave 36F-1 live verification + offline Thumb-2 disassembly of SpringBoard
+ * (LC_UUID BD1D77D1-54EF-3DFF-BB53-D89337C8A08F) proved that bypassing
+ * -[SBAppSwitcherController viewDidAppear] at offset 0x000f9d80 prevents the
+ * SBNowPlayingBar abort/freeze cleanly with zero trampoline overhead:
+ *   - Page:   0x000f9000 + sb_slide (single 4 KB COW page)
+ *   - Offset: 0x000f9d80 + sb_slide (4 bytes)
+ *   - Orig:   f0 b5 03 af  (Thumb-2: push {r4-r7, lr}; add r7, sp, #12)
+ *   - Patch:  70 47 00 bf  (Thumb-2: bx lr; nop)
  */
 
-#define I9100_SWITCHER_SITE_A_OFF   0x00016da8U
-#define I9100_SWITCHER_RESUME_OFF   0x00016db0U
-#define I9100_SWITCHER_SITE_B_OFF   0x00016edeU
-#define I9100_SWITCHER_IVAR_SW_OFF  0x0026d998U
-#define I9100_SWITCHER_IVAR_SC_OFF  0x0026d950U
-#define I9100_SWITCHER_SEL_SETRM    0x0024f420U
-#define I9100_SWITCHER_SEL_RELEASE  0x0024e82cU
-#define I9100_SWITCHER_MSGSEND_STUB 0x00213e24U
-#define I9100_SWITCHER_TRAMP_SIZE   120U
+#define I9100_SWITCHER_VIEWDIDAPPEAR_OFF 0x000f9d80U
 
 static const uint8_t i9100_switcher_sb_uuid[16] = {
     0xbd,0x1d,0x77,0xd1,0x54,0xef,0x3d,0xff,
     0xbb,0x53,0xd8,0x93,0x37,0xc8,0xa0,0x8f
 };
 
-static const uint8_t i9100_switcher_orig_a[8] = {
-    0xf0,0xb5,0x03,0xaf,0x4d,0xf8,0x04,0x8d
+static const uint8_t i9100_switcher_orig_bytes[4] = {
+    0xf0,0xb5,0x03,0xaf /* push {r4-r7, lr}; add r7, sp, #12 */
 };
-static const uint8_t i9100_switcher_orig_b[4] = {
-    0x99,0xf1,0xcd,0xbb
-};
-static const uint8_t i9100_switcher_patch_b[4] = {
+static const uint8_t i9100_switcher_patch_bytes[4] = {
     0x70,0x47,0x00,0xbf /* bx lr; nop */
 };
 
-static inline void i9100_switcher_put32(uint8_t *buf, unsigned off, uint32_t v)
+static inline int i9100_switcher_fix_gate_enabled(int has_swfix_arg, int swfix_val)
 {
-    memcpy(buf + off, &v, 4);
-}
-
-static inline void i9100_switcher_fix_build_trampoline(uint8_t out[I9100_SWITCHER_TRAMP_SIZE],
-                                                       uint32_t sb_slide)
-{
-    /* Wave 36E-1: 120B Thumb-2 trampoline assembled with
-     * clang -target armv7-linux-gnueabihf -mthumb and verified with llvm-objdump. */
-    static const uint8_t tmpl[I9100_SWITCHER_TRAMP_SIZE] = {
-        0xf0,0xb5,0x03,0xaf, 0x4d,0xf8,0x04,0x8d, /* push {r4-r7,lr}; add r7,sp,#12; str r8,[sp,#-4]! */
-        0x04,0x46,0x0d,0x46, 0x60,0x69,0x18,0xb1, /* mov r4,r0; mov r5,r1; ldr r0,[r4,#20]; cbz +6 */
-        0x14,0x49,0x09,0x68, 0x00,0x22,0x42,0x54, /* ldr r1,[pc,#80]; ldr r1,[r1]; movs r2,#0; strb r2,[r0,r1] */
-        0x60,0x69,0x48,0xb1, 0x12,0x4a,0x12,0x68, /* ldr r0,[r4,#20]; cbz +18; ldr r2,[pc,#72]; ldr r2,[r2] */
-        0x80,0x58,0x28,0xb1, 0x11,0x49,0x09,0x68, /* ldr r0,[r0,r2]; cbz +10; ldr r1,[pc,#68]; ldr r1,[r1] */
-        0xa2,0x69,0xdf,0xf8, 0x48,0xc0,0xe0,0x47, /* ldr r2,[r4,#24]; ldr.w r12,[pc,#72]; blx r12 */
-        0x26,0x6a,0x8e,0xb1, 0x00,0x22,0x22,0x62, /* ldr r6,[r4,#32]; cbz +34; movs r2,#0; str r2,[r4,#32] */
-        0x30,0x46,0x0d,0x49, 0x09,0x68,0xdf,0xf8, /* mov r0,r6; ldr r1,[pc,#52]; ldr r1,[r1]; ldr.w r12,[pc,#52].. */
-        0x34,0xc0,0xe0,0x47, 0x62,0x68,0x12,0xf0, /* ..; blx r12; ldr r2,[r4,#4]; tst.w r2,#0x01000000.. */
-        0x80,0x7f,0x05,0xd0, 0x30,0x46,0x08,0x49, /* ..; beq +10; mov r0,r6; ldr r1,[pc,#32] */
-        0x09,0x68,0xdf,0xf8, 0x20,0xc0,0xe0,0x47, /* ldr r1,[r1]; ldr.w r12,[pc,#32]; blx r12 */
-        0x20,0x46,0x29,0x46, 0xdf,0xf8,0x00,0xf0, /* mov r0,r4; mov r1,r5; ldr.w pc,[pc,#0] */
-        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, /* +0x60 ret_addr, +0x64 sw_ivar */
-        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, /* +0x68 sc_ivar,  +0x6c sel_setrm */
-        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, /* +0x70 sel_rel,  +0x74 msgsend */
-    };
-    memcpy(out, tmpl, I9100_SWITCHER_TRAMP_SIZE);
-    i9100_switcher_put32(out, 0x60U, (I9100_SWITCHER_RESUME_OFF + sb_slide) | 1U);
-    i9100_switcher_put32(out, 0x64U, I9100_SWITCHER_IVAR_SW_OFF + sb_slide);
-    i9100_switcher_put32(out, 0x68U, I9100_SWITCHER_IVAR_SC_OFF + sb_slide);
-    i9100_switcher_put32(out, 0x6cU, I9100_SWITCHER_SEL_SETRM + sb_slide);
-    i9100_switcher_put32(out, 0x70U, I9100_SWITCHER_SEL_RELEASE + sb_slide);
-    i9100_switcher_put32(out, 0x74U, I9100_SWITCHER_MSGSEND_STUB + sb_slide);
+    return !(has_swfix_arg && swfix_val == 0);
 }
 
 struct i9100_switcher_patch_io {
@@ -102,40 +44,30 @@ struct i9100_switcher_patch_io {
 
 /* Pure verification/patch logic (host-testable).
  * Returns: 1=patched, 2=already_patched, -1=sig_mismatch, -2=io_error. */
-static int i9100_switcher_fix_verify_and_apply(uint32_t sb_slide, uint32_t tramp_va,
+static int i9100_switcher_fix_verify_and_apply(uint32_t sb_slide,
                                                const struct i9100_switcher_patch_io *io)
 {
-    uint8_t cur_a[8], cur_b[4];
-    uint32_t branch_a[2];
-    uint32_t site_a = I9100_SWITCHER_SITE_A_OFF + sb_slide;
-    uint32_t site_b = I9100_SWITCHER_SITE_B_OFF + sb_slide;
+    uint8_t cur[4];
     if (!io || !io->read || !io->write || (sb_slide & 4095U) ||
-        tramp_va < 4096U || (tramp_va & 3U) || tramp_va > 0x3ffff000U ||
-        site_a < 4096U || site_b > 0x3ffffff8U)
+        sb_slide > 0x3ffffffcU - I9100_SWITCHER_VIEWDIDAPPEAR_OFF)
         return -2;
-    if (io->read(io->cookie, site_a, cur_a, sizeof(cur_a)) ||
-        io->read(io->cookie, site_b, cur_b, sizeof(cur_b)))
+    uint32_t site = I9100_SWITCHER_VIEWDIDAPPEAR_OFF + sb_slide;
+    if (site < 4096U || site > 0x3ffffffcU)
         return -2;
-    branch_a[0] = 0xf000f8dfU; /* ldr.w pc, [pc, #0] */
-    branch_a[1] = tramp_va | 1U;
-    if (cur_a[0] == 0xdf && cur_a[1] == 0xf8 && cur_a[2] == 0x00 && cur_a[3] == 0xf0 &&
-        !memcmp(cur_b, i9100_switcher_patch_b, sizeof(cur_b)))
+    if (io->read(io->cookie, site, cur, sizeof(cur)))
+        return -2;
+    if (!memcmp(cur, i9100_switcher_patch_bytes, sizeof(cur)))
         return 2;
-    if (memcmp(cur_a, i9100_switcher_orig_a, sizeof(cur_a)) ||
-        memcmp(cur_b, i9100_switcher_orig_b, sizeof(cur_b)))
+    if (memcmp(cur, i9100_switcher_orig_bytes, sizeof(cur)))
         return -1;
-    if (io->write(io->cookie, site_a, branch_a, sizeof(branch_a)))
+    if (io->write(io->cookie, site, i9100_switcher_patch_bytes, sizeof(i9100_switcher_patch_bytes)))
         return -2;
-    if (io->write(io->cookie, site_b, i9100_switcher_patch_b, sizeof(i9100_switcher_patch_b))) {
-        (void)io->write(io->cookie, site_a, i9100_switcher_orig_a, sizeof(i9100_switcher_orig_a));
-        return -2;
-    }
     return 1;
 }
 
 #ifdef KERNEL
 /* [0]=schema(1), [1]=state(0=idle,1=installing,2=ok,3=failed), [2]=pid,
- * [3]=task, [4]=idversion, [5]=header, [6]=sb_slide, [7]=tramp_va,
+ * [3]=task, [4]=idversion, [5]=header, [6]=sb_slide, [7]=site_va,
  * [8]=fail_step, [9]=kern_return, [10]=installed, [11]=already, [12]=sig_mismatch */
 volatile uint32_t i9100_switcher_fix_diag[16] = {1};
 static volatile UInt32 i9100_switcher_fix_guard;
@@ -189,7 +121,8 @@ static int i9100_switcher_fix_prepare(proc_t p, unsigned pc, unsigned cpsr)
         !ml_get_interrupts_enabled() || get_preemption_level() != 0 ||
         !PE_parse_boot_argn("i9100hidabi", &abi, 4) || abi != 6)
         return 0;
-    if (PE_parse_boot_argn("i9100switcherfix", &swfix, 4) && swfix == 0)
+    int has_swfix = PE_parse_boot_argn("i9100switcherfix", &swfix, 4);
+    if (!i9100_switcher_fix_gate_enabled(has_swfix, swfix))
         return 0;
     if (!OSCompareAndSwap(0, 1, &i9100_switcher_fix_guard))
         return 0;
@@ -204,12 +137,9 @@ static int i9100_switcher_fix_prepare(proc_t p, unsigned pc, unsigned cpsr)
     d[5] = d[6] = d[7] = d[8] = d[9] = 0;
 
     uint32_t dyld[21], image[3];
-    uint8_t tramp[I9100_SWITCHER_TRAMP_SIZE];
     task_dyld_info_data_t info = {0};
     mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
     vm_map_t map = current_map();
-    vm_map_offset_t address = 4096U;
-    unsigned allocated = 0;
     if (task_info(current_task(), TASK_DYLD_INFO, (task_info_t)&info, &count) != KERN_SUCCESS ||
         count != TASK_DYLD_INFO_COUNT ||
         info.all_image_info_format != TASK_DYLD_ALL_IMAGE_INFO_32 ||
@@ -225,47 +155,33 @@ static int i9100_switcher_fix_prepare(proc_t p, unsigned pc, unsigned cpsr)
     d[5] = header; d[6] = sb_slide;
     if (!i9100_switcher_match_uuid(header)) { d[8] = 3; goto failed; }
 
-    kern_return_t kr = vm_map_enter(map, &address, 4096U, 0, VM_FLAGS_ANYWHERE,
-        VM_OBJECT_NULL, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_ALL, VM_INHERIT_COPY);
-    d[9] = kr;
-    if (kr != KERN_SUCCESS || address < 4096U || address > 0x3ffff000U) { d[8] = 4; goto failed; }
-    allocated = 1; d[7] = (uint32_t)address;
-
-    i9100_switcher_fix_build_trampoline(tramp, sb_slide);
-    if (copyout(tramp, address, sizeof(tramp))) { d[8] = 5; goto failed; }
-    flush_dcache(address, sizeof(tramp), FALSE);
-    invalidate_icache(address, sizeof(tramp), FALSE);
-    kr = vm_map_protect(map, address, address + 4096U, VM_PROT_READ | VM_PROT_EXECUTE, FALSE);
-    d[9] = kr;
-    if (kr != KERN_SUCCESS) { d[8] = 6; goto failed; }
-
-    uint32_t page = (I9100_SWITCHER_SITE_A_OFF + sb_slide) & ~4095U;
-    kr = vm_map_protect(map, page, page + 4096U,
+    if (sb_slide > 0x3ffffffcU - I9100_SWITCHER_VIEWDIDAPPEAR_OFF) { d[8] = 4; goto failed; }
+    uint32_t site = I9100_SWITCHER_VIEWDIDAPPEAR_OFF + sb_slide;
+    uint32_t page = site & ~4095U;
+    d[7] = site;
+    kern_return_t kr = vm_map_protect(map, page, page + 4096U,
         VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY, FALSE);
     d[9] = kr;
-    if (kr != KERN_SUCCESS) { d[8] = 7; goto failed; }
+    if (kr != KERN_SUCCESS) { d[8] = 4; goto failed; }
 
     const struct i9100_switcher_patch_io io = { map, i9100_switcher_kread, i9100_switcher_kwrite };
-    int rc = i9100_switcher_fix_verify_and_apply(sb_slide, (uint32_t)address, &io);
+    int rc = i9100_switcher_fix_verify_and_apply(sb_slide, &io);
     kern_return_t kr2 = vm_map_protect(map, page, page + 4096U,
         VM_PROT_READ | VM_PROT_EXECUTE, FALSE);
     if (rc == 1) {
         d[10]++;
     } else if (rc == 2) {
         d[11]++;
-        vm_map_remove(map, address, address + 4096U, 0);
-        allocated = 0;
     } else {
         if (rc == -1) d[12]++;
-        d[8] = 8; d[9] = kr2; goto failed;
+        d[8] = 5; d[9] = kr2; goto failed;
     }
-    if (kr2 != KERN_SUCCESS) { d[8] = 9; d[9] = kr2; goto failed; }
+    if (kr2 != KERN_SUCCESS) { d[8] = 6; d[9] = kr2; goto failed; }
     OSMemoryBarrier();
     d[1] = 2;
     i9100_switcher_fix_guard = 0;
     return 0;
 failed:
-    if (allocated) vm_map_remove(map, address, address + 4096U, 0);
     OSMemoryBarrier();
     d[1] = 3;
     i9100_switcher_fix_guard = 0;

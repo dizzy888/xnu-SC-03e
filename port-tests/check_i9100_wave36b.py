@@ -4,8 +4,9 @@
    and 640x1066 -> 480x800 (4:3, 267 groups) — math <= 1 LSB vs float reference,
    boundary/stride/overlap guards, dirty-group skip, and i9100_setup_native_canvas_ok.
 2. SpringBoard App Switcher freeze fix (bsd/dev/arm/i9100_switcher_fix.h):
-   96B Thumb-2 trampoline relocation, 8B+4B exact signature verify/apply,
-   idempotent already-patched, signature mismatch rejection, atomic rollback.
+   Wave 37C-1 single-site 4B COW patch at 0x000f9d80 (f0 b5 03 af -> 70 47 00 bf,
+   0 trampoline pages): exact signature verify/apply, idempotent already-patched,
+   signature mismatch rejection, and i9100switcherfix=0 boot-arg gate.
 3. DWC2 USB CDC TX 512B/64B exact-MPS ZLP fix (pexpert/arm/i9100_usbcdc.c):
    512B, 1024B (0x400), 513B, 511B, FS 64B, and reset/cancel clearing.
 """
@@ -245,12 +246,101 @@ TEST_SWITCHER_C = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+/* Minimal KERNEL mocks to also exercise i9100_switcher_fix_prepare() and i9100switcherfix=0 gate */
+#define KERNEL 1
+#define KERN_SUCCESS 0
+#define TASK_DYLD_INFO 17
+#define TASK_DYLD_INFO_COUNT 3
+#define TASK_DYLD_ALL_IMAGE_INFO_32 0
+#define VM_PROT_READ 1
+#define VM_PROT_WRITE 2
+#define VM_PROT_EXECUTE 4
+#define VM_PROT_COPY 8
+#define FALSE 0
+typedef uint32_t UInt32;
+typedef int kern_return_t;
+typedef uint32_t user_addr_t;
+typedef uint32_t mach_msg_type_number_t;
+typedef void *vm_map_t;
+typedef void *task_t;
+typedef void *task_info_t;
+typedef struct { uint32_t all_image_info_addr; uint32_t all_image_info_size; uint32_t all_image_info_format; } task_dyld_info_data_t;
+struct mock_proc { task_t task; char p_comm[32]; uint8_t p_uuid[16]; int p_pid; uint32_t p_idversion; };
+typedef struct mock_proc *proc_t;
+
+static int g_swfix_has = 0, g_swfix_val = 1;
+static int g_hidabi = 6;
+static int g_protect_calls = 0;
+static uint32_t g_last_page = 0;
+static task_t g_cur_task = (task_t)0x1234;
+static vm_map_t g_cur_map = (vm_map_t)0x5678;
+static uint32_t g_dyld_addr = 0x00200000U;
+static uint32_t g_img_arr_addr = 0x00201000U;
+static uint32_t g_sb_header = 0x000ea000U; /* slide = 0x000e9000 */
+static uint8_t g_kpage[4096];
+static uint32_t g_kpage_base = 0;
+static uint8_t g_hdr_buf[64];
+
+static int OSCompareAndSwap(UInt32 o, UInt32 n, volatile UInt32 *p) { if (*p == o) { *p = n; return 1; } return 0; }
+static void OSMemoryBarrier(void) {}
+static task_t current_task(void) { return g_cur_task; }
+static vm_map_t current_map(void) { return g_cur_map; }
+static vm_map_t get_task_map(task_t t) { (void)t; return g_cur_map; }
+static int get_task_numacts(task_t t) { (void)t; return 1; }
+static int ml_at_interrupt_context(void) { return 0; }
+static int ml_get_interrupts_enabled(void) { return 1; }
+static int get_preemption_level(void) { return 0; }
+static int PE_parse_boot_argn(const char *k, void *dst, int sz) {
+    (void)sz;
+    if (!strcmp(k, "i9100hidabi")) { *(int *)dst = g_hidabi; return 1; }
+    if (!strcmp(k, "i9100switcherfix")) { if (!g_swfix_has) return 0; *(int *)dst = g_swfix_val; return 1; }
+    return 0;
+}
+static kern_return_t task_info(task_t t, int flavor, task_info_t out, mach_msg_type_number_t *cnt) {
+    (void)t; (void)flavor;
+    task_dyld_info_data_t *di = (task_dyld_info_data_t *)out;
+    di->all_image_info_addr = g_dyld_addr;
+    di->all_image_info_size = 84;
+    di->all_image_info_format = TASK_DYLD_ALL_IMAGE_INFO_32;
+    *cnt = TASK_DYLD_INFO_COUNT;
+    return KERN_SUCCESS;
+}
+static int copyin(user_addr_t src, void *dst, size_t n) {
+    if (src == g_dyld_addr && n == 84) {
+        uint32_t dyld[21] = {0}; dyld[0] = 12; dyld[1] = 1; dyld[2] = g_img_arr_addr;
+        memcpy(dst, dyld, 84); return 0;
+    }
+    if (src == g_img_arr_addr && n == 12) {
+        uint32_t img[3] = { g_sb_header, 0, 0 };
+        memcpy(dst, img, 12); return 0;
+    }
+    if (src >= g_sb_header && src + n <= g_sb_header + sizeof(g_hdr_buf)) {
+        memcpy(dst, g_hdr_buf + (src - g_sb_header), n); return 0;
+    }
+    if (src >= g_kpage_base && src + n <= g_kpage_base + sizeof(g_kpage)) {
+        memcpy(dst, g_kpage + (src - g_kpage_base), n); return 0;
+    }
+    return -1;
+}
+static int copyout(const void *src, user_addr_t dst, size_t n) {
+    if (dst >= g_kpage_base && dst + n <= g_kpage_base + sizeof(g_kpage)) {
+        memcpy(g_kpage + (dst - g_kpage_base), src, n); return 0;
+    }
+    return -1;
+}
+static void flush_dcache(uint32_t a, unsigned n, int p) { (void)a; (void)n; (void)p; }
+static void invalidate_icache(uint32_t a, unsigned n, int p) { (void)a; (void)n; (void)p; }
+static kern_return_t vm_map_protect(vm_map_t m, uint32_t s, uint32_t e, int prot, int set_max) {
+    (void)m; (void)e; (void)prot; (void)set_max;
+    g_protect_calls++; g_last_page = s; return KERN_SUCCESS;
+}
+
 #include "i9100_switcher_fix.h"
 
 struct mock_mem {
     uint32_t base;
     uint8_t buf[4096];
-    int fail_write_n;
     int write_calls;
 };
 static int mock_read(void *c, uint32_t addr, void *out, unsigned n) {
@@ -262,75 +352,92 @@ static int mock_read(void *c, uint32_t addr, void *out, unsigned n) {
 static int mock_write(void *c, uint32_t addr, const void *in, unsigned n) {
     struct mock_mem *m = (struct mock_mem *)c;
     m->write_calls++;
-    if (m->fail_write_n && m->write_calls == m->fail_write_n) return -1;
     if (addr < m->base || addr + n > m->base + sizeof(m->buf)) return -1;
     memcpy(m->buf + (addr - m->base), in, n);
     return 0;
 }
-static uint32_t rd32(const uint8_t *p, unsigned off) {
-    uint32_t v; memcpy(&v, p + off, 4); return v;
-}
 
 int main(void) {
     const uint32_t slide = 0x000e9000U;
-    const uint32_t tramp_va = 0x01234000U;
-    uint8_t tramp[I9100_SWITCHER_TRAMP_SIZE];
-    i9100_switcher_fix_build_trampoline(tramp, slide);
-    assert(I9100_SWITCHER_TRAMP_SIZE == 120U);
-    assert(rd32(tramp, 0x60) == ((I9100_SWITCHER_RESUME_OFF + slide) | 1U));
-    assert(rd32(tramp, 0x64) == (I9100_SWITCHER_IVAR_SW_OFF + slide));
-    assert(rd32(tramp, 0x68) == (I9100_SWITCHER_IVAR_SC_OFF + slide));
-    assert(rd32(tramp, 0x6c) == (I9100_SWITCHER_SEL_SETRM + slide));
-    assert(rd32(tramp, 0x70) == (I9100_SWITCHER_SEL_RELEASE + slide));
-    assert(rd32(tramp, 0x74) == (I9100_SWITCHER_MSGSEND_STUB + slide));
-    assert(memcmp(tramp, i9100_switcher_orig_a, 8) == 0);
-    /* Wave 36E-1: verify lockAssertion immediate 2->1->0 release + BLOCK_NEEDS_FREE dual branch */
-    static const uint8_t expect_rel[40] = {
-        0x26,0x6a, 0x8e,0xb1, /* ldr r6,[r4,#32]; cbz r6,L_after_rel(+34) */
-        0x00,0x22, 0x22,0x62, /* movs r2,#0; str r2,[r4,#32] */
-        0x30,0x46, 0x0d,0x49, /* mov r0,r6; ldr r1,[pc,#52] (L_sel_rel) */
-        0x09,0x68, 0xdf,0xf8, /* ldr r1,[r1]; ldr.w r12,[pc,#52] (L_msgsend).. */
-        0x34,0xc0, 0xe0,0x47, /* ..; blx r12 (1st release: alloc/init) */
-        0x62,0x68, 0x12,0xf0, /* ldr r2,[r4,#4]; tst.w r2,#0x01000000 (BLOCK_NEEDS_FREE).. */
-        0x80,0x7f, 0x05,0xd0, /* ..; beq L_after_rel(+10) */
-        0x30,0x46, 0x08,0x49, /* mov r0,r6; ldr r1,[pc,#32] (L_sel_rel) */
-        0x09,0x68, 0xdf,0xf8, /* ldr r1,[r1]; ldr.w r12,[pc,#32] (L_msgsend).. */
-        0x20,0xc0, 0xe0,0x47, /* ..; blx r12 (2nd release: copy_helper 2->1->0) */
-    };
-    assert(memcmp(tramp + 0x30, expect_rel, sizeof(expect_rel)) == 0);
-    assert(rd32(tramp, 0x5c) == 0xf000f8dfU); /* ldr.w pc,[pc,#0] */
+    assert(I9100_SWITCHER_VIEWDIDAPPEAR_OFF == 0x000f9d80U);
+    assert(i9100_switcher_fix_gate_enabled(0, 0) == 1);
+    assert(i9100_switcher_fix_gate_enabled(1, 1) == 1);
+    assert(i9100_switcher_fix_gate_enabled(1, 0) == 0);
 
     struct mock_mem mm;
     memset(&mm, 0, sizeof(mm));
-    mm.base = (I9100_SWITCHER_SITE_A_OFF + slide) & ~4095U;
-    uint32_t off_a = (I9100_SWITCHER_SITE_A_OFF + slide) - mm.base;
-    uint32_t off_b = (I9100_SWITCHER_SITE_B_OFF + slide) - mm.base;
-    memcpy(mm.buf + off_a, i9100_switcher_orig_a, 8);
-    memcpy(mm.buf + off_b, i9100_switcher_orig_b, 4);
+    mm.base = (I9100_SWITCHER_VIEWDIDAPPEAR_OFF + slide) & ~4095U;
+    assert(mm.base == 0x000f9000U + slide);
+    uint32_t off = (I9100_SWITCHER_VIEWDIDAPPEAR_OFF + slide) - mm.base;
+    assert(off == 0xd80U);
+    memcpy(mm.buf + off, i9100_switcher_orig_bytes, 4);
     struct i9100_switcher_patch_io io = { &mm, mock_read, mock_write };
 
     /* 1. Signature mismatch rejected without touching memory */
-    mm.buf[off_b] ^= 0x01;
-    assert(i9100_switcher_fix_verify_and_apply(slide, tramp_va, &io) == -1);
-    assert(memcmp(mm.buf + off_a, i9100_switcher_orig_a, 8) == 0);
-    mm.buf[off_b] ^= 0x01;
+    mm.buf[off + 3] ^= 0x01;
+    assert(i9100_switcher_fix_verify_and_apply(slide, &io) == -1);
+    assert(mm.write_calls == 0);
+    mm.buf[off + 3] ^= 0x01;
 
-    /* 2. Partial write failure on Site B rolls back Site A */
-    mm.fail_write_n = 2; mm.write_calls = 0;
-    assert(i9100_switcher_fix_verify_and_apply(slide, tramp_va, &io) == -2);
-    assert(memcmp(mm.buf + off_a, i9100_switcher_orig_a, 8) == 0);
-    assert(memcmp(mm.buf + off_b, i9100_switcher_orig_b, 4) == 0);
-    mm.fail_write_n = 0;
+    /* 2. Clean 4-byte apply (f0 b5 03 af -> 70 47 00 bf) */
+    assert(i9100_switcher_fix_verify_and_apply(slide, &io) == 1);
+    assert(mm.write_calls == 1);
+    assert(memcmp(mm.buf + off, i9100_switcher_patch_bytes, 4) == 0);
 
-    /* 3. Clean apply patches both sites */
-    assert(i9100_switcher_fix_verify_and_apply(slide, tramp_va, &io) == 1);
-    assert(rd32(mm.buf, off_a) == 0xf000f8dfU);
-    assert(rd32(mm.buf, off_a + 4) == (tramp_va | 1U));
-    assert(memcmp(mm.buf + off_b, i9100_switcher_patch_b, 4) == 0);
+    /* 3. Re-apply is idempotent (returns 2, 0 writes) */
+    assert(i9100_switcher_fix_verify_and_apply(slide, &io) == 2);
+    assert(mm.write_calls == 1);
 
-    /* 4. Re-apply is idempotent (returns 2) */
-    assert(i9100_switcher_fix_verify_and_apply(slide, tramp_va, &io) == 2);
-    printf("PASS switcher_fix (trampoline=120B, lockAssertion 2->1->0 + BLOCK_NEEDS_FREE, sig_check, rollback, apply, idempotent)\n");
+    /* 4. End-to-end prepare() check: i9100switcherfix=0 gate disables patch */
+    struct mock_proc sb;
+    memset(&sb, 0, sizeof(sb));
+    sb.task = g_cur_task;
+    strcpy(sb.p_comm, "SpringBoard");
+    memcpy(sb.p_uuid, i9100_switcher_sb_uuid, 16);
+    sb.p_pid = 42; sb.p_idversion = 7;
+    uint32_t mh[7] = { 0xfeedfaceU, 12, 9, 2, 1, 24, 0 };
+    uint32_t lc[2] = { 27, 24 };
+    memcpy(g_hdr_buf, mh, 28);
+    memcpy(g_hdr_buf + 28, lc, 8);
+    memcpy(g_hdr_buf + 36, i9100_switcher_sb_uuid, 16);
+    g_kpage_base = 0x000f9000U + slide;
+    memcpy(g_kpage + 0xd80U, i9100_switcher_orig_bytes, 4);
+
+    g_swfix_has = 1; g_swfix_val = 0;
+    assert(i9100_switcher_fix_prepare(&sb, 0x00010000U, 0x10U) == 0);
+    assert(i9100_switcher_fix_diag[1] == 0);
+    assert(i9100_switcher_fix_diag[10] == 0);
+    assert(g_protect_calls == 0);
+    assert(memcmp(g_kpage + 0xd80U, i9100_switcher_orig_bytes, 4) == 0);
+
+    /* 5. Enabled prepare(): patches 4B, sets state=2 ok, installed=1, sig_mismatch=0 */
+    g_swfix_has = 0; g_swfix_val = 1;
+    assert(i9100_switcher_fix_prepare(&sb, 0x00010000U, 0x10U) == 0);
+    assert(i9100_switcher_fix_diag[1] == 2);
+    assert(i9100_switcher_fix_diag[6] == slide);
+    assert(i9100_switcher_fix_diag[7] == I9100_SWITCHER_VIEWDIDAPPEAR_OFF + slide);
+    assert(i9100_switcher_fix_diag[10] == 1);
+    assert(i9100_switcher_fix_diag[11] == 0);
+    assert(i9100_switcher_fix_diag[12] == 0);
+    assert(g_last_page == 0x000f9000U + slide);
+    assert(memcmp(g_kpage + 0xd80U, i9100_switcher_patch_bytes, 4) == 0);
+
+    /* 6. New SpringBoard respawn with already-patched page counts already=1 */
+    sb.p_pid = 43; sb.p_idversion = 8;
+    assert(i9100_switcher_fix_prepare(&sb, 0x00010000U, 0x10U) == 0);
+    assert(i9100_switcher_fix_diag[1] == 2);
+    assert(i9100_switcher_fix_diag[11] == 1);
+
+    /* 7. Mismatch on respawn increments sig_mismatch=1 and refuses write */
+    sb.p_pid = 44; sb.p_idversion = 9;
+    uint8_t bad[4] = { 0xde, 0xad, 0xbe, 0xef };
+    memcpy(g_kpage + 0xd80U, bad, 4);
+    assert(i9100_switcher_fix_prepare(&sb, 0x00010000U, 0x10U) == 0);
+    assert(i9100_switcher_fix_diag[1] == 3);
+    assert(i9100_switcher_fix_diag[12] == 1);
+    assert(memcmp(g_kpage + 0xd80U, bad, 4) == 0);
+
+    printf("PASS switcher_fix (4B single-site 0x000f9d80, 0-trampoline, orig_match, idempotent_already, sig_mismatch_reject, i9100switcherfix=0_gate)\n");
     return 0;
 }
 '''
