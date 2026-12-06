@@ -26,6 +26,7 @@
 #include "i9100_previous_charge_usb.h"
 #include "i9100_previous_charge_clock.h"
 #include "i9100_boot_source.h"
+#include "i9100_cpu_hw_diag.h"
 #include "../../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_charge_epoch.h"
 #include <kern/debug.h>
 #include <kern/clock.h>
@@ -157,7 +158,62 @@ int ios7leo_display_power(uint32_t state)
  __sync_synchronize();i9100_display_power_diag[1]++;
  __sync_synchronize();i9100_display_power_guard=0;return result;
 }
-static unsigned int i9100_fb_physical;
+unsigned int i9100_fb_physical;
+volatile struct I9100CpuHwDiag i9100_cpu_hw_diag = {
+    I9100_CPU_HW_DIAG_MAGIC, I9100_CPU_HW_DIAG_VERSION,
+    0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
+};
+static void i9100_cpu_hw_diag_sample(vm_offset_t pmu_base)
+{
+    uint32_t err = 0U, valid = 0U;
+    vm_offset_t cmu_cpu = ml_io_map(0x10044000U, 0x1000U);
+    if (cmu_cpu) {
+        __asm__ volatile("dsb sy" ::: "memory");
+        uint32_t apll = *(volatile uint32_t *)(cmu_cpu + 0x100U);
+        uint32_t src  = *(volatile uint32_t *)(cmu_cpu + 0x200U);
+        uint32_t div0 = *(volatile uint32_t *)(cmu_cpu + 0x500U);
+        uint32_t apll_mhz = 0U, armclk_mhz = 0U;
+        i9100_cpu_hw_calc_clocks(apll, src, div0, &apll_mhz, &armclk_mhz);
+        i9100_cpu_hw_diag.apll_con0 = apll;
+        i9100_cpu_hw_diag.clk_src_cpu = src;
+        i9100_cpu_hw_diag.clk_div_cpu0 = div0;
+        i9100_cpu_hw_diag.apll_fout_mhz = apll_mhz;
+        i9100_cpu_hw_diag.armclk_mhz = armclk_mhz;
+        valid |= I9100_CPU_HW_OK_CMU;
+    } else {
+        err |= I9100_CPU_HW_ERR_CMU_MAP;
+    }
+    if (pmu_base) {
+        __asm__ volatile("dsb sy" ::: "memory");
+        i9100_cpu_hw_diag.arm_core1_status = *(volatile uint32_t *)(pmu_base + 0x2084U);
+        valid |= I9100_CPU_HW_OK_PMU;
+    } else {
+        err |= I9100_CPU_HW_ERR_PMU_MAP;
+    }
+    vm_offset_t scu = ml_io_map(0x10500000U, 0x1000U);
+    if (scu) {
+        __asm__ volatile("dsb sy" ::: "memory");
+        i9100_cpu_hw_diag.scu_ctrl = *(volatile uint32_t *)(scu + 0x000U);
+        i9100_cpu_hw_diag.scu_config = *(volatile uint32_t *)(scu + 0x004U);
+        valid |= I9100_CPU_HW_OK_SCU;
+    } else {
+        err |= I9100_CPU_HW_ERR_SCU_MAP;
+    }
+    vm_offset_t pl310 = ml_io_map(0x10502000U, 0x1000U);
+    if (pl310) {
+        __asm__ volatile("dsb sy" ::: "memory");
+        i9100_cpu_hw_diag.pl310_cache_id = *(volatile uint32_t *)(pl310 + 0x000U);
+        i9100_cpu_hw_diag.pl310_ctrl = *(volatile uint32_t *)(pl310 + 0x100U);
+        i9100_cpu_hw_diag.pl310_aux_ctrl = *(volatile uint32_t *)(pl310 + 0x104U);
+        valid |= I9100_CPU_HW_OK_PL310;
+    } else {
+        err |= I9100_CPU_HW_ERR_PL310_MAP;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    i9100_cpu_hw_diag.error_mask = err;
+    i9100_cpu_hw_diag.valid_mask = valid;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
 /* Opt-in zero-copy scanout state (display_zc=0 by default: 100% legacy bcopy). */
 static unsigned int i9100_display_zc_enabled;
 static unsigned int i9100_scanout_pa;
@@ -1126,6 +1182,7 @@ void PE_init_SocSupport_stub(void)
     i9100_previous_charge_usb_capture(i9100_previous_charge_usb_diag,
         (const volatile uint32_t *)i9100_trace_cell);
     i9100_capture_charge_clock_boot();
+    i9100_cpu_hw_diag_sample(i9100_trace_pmu);
     int panic_recovery = 0;
     i9100_panic_recovery_enabled =
         PE_parse_boot_argn("i9100panicrecovery", &panic_recovery,

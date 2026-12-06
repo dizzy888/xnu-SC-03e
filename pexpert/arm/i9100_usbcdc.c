@@ -14,6 +14,7 @@
 #include "i9100_root_wait.h"
 #include "i9100_usb_stats.h"
 #include "i9100_panic_log.h"
+#include "i9100_frame2_rle16.h"
 
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100) && !defined(I9100_USB_SIM)
 /* Thread/proc walk lives in kern_exit.c where MACH_KERNEL_PRIVATE struct
@@ -21,6 +22,9 @@
 extern unsigned i9ctl_thread_dump(char *buf, unsigned cap, const char *want);
 extern unsigned i9ctl_ports_dump(char *buf, unsigned cap, const char *want);
 extern unsigned i9ctl_fault_log_dump(char *buf, unsigned cap);
+extern unsigned i9ctl_stackshot_dump(char *buf, unsigned cap, const char *want);
+extern unsigned i9ctl_ipc_wait_dump(char *buf, unsigned cap, const char *want);
+extern unsigned int i9100_fb_physical;
 extern unsigned i9100_hid_swipe(unsigned x0,unsigned y0,unsigned x1,unsigned y1,unsigned ms);
 extern unsigned i9100_hid_home(unsigned ms);
 extern unsigned i9100_hid_power(unsigned ms);
@@ -245,6 +249,19 @@ static unsigned int uctl_hex(const char **pp)
 	return n ? v : 0;
 }
 
+static int uctl_dec(const char **pp, unsigned int *out)
+{
+	unsigned int v = 0, n = 0;
+	while (n < 8) {
+		unsigned int c = (unsigned char)**pp;
+		if (c < '0' || c > '9') break;
+		v = v * 10U + (c - '0'); n++; (*pp)++;
+	}
+	if (!n) return 0;
+	*out = v;
+	return 1;
+}
+
 static void uctl_hex8(char *out, unsigned int v)
 {
 	unsigned int i, c;
@@ -460,6 +477,94 @@ static void uctl_command(void)
 				unsigned used = 0;
 #else
 				unsigned used = i9ctl_fault_log_dump((char *)uctl_data, sizeof(uctl_data));
+#endif
+				static char hdr[26];
+				uctl_doff = 0; uctl_dlen = used;
+				memcpy(hdr, "OK DATA ", 8);
+				uctl_hex8(hdr + 8, 0);
+				hdr[16] = ' ';
+				uctl_hex8(hdr + 17, used);
+				hdr[25] = '\0';
+				answer = hdr;
+			}
+		} else if (!strcmp(verb, "frame2") || !strncmp(verb, "frame2 ", 7)) {
+			/* frame2 [scale] [y0]: read-only RGB565LE + PackBits RLE16 band capture. */
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+				unsigned int scale = 1U, y0 = 0U;
+				int valid = 1;
+				const char *p = verb + 6;
+				while (*p == ' ') p++;
+				if (*p) {
+					if (!uctl_dec(&p, &scale)) valid = 0;
+					while (*p == ' ') p++;
+					if (valid && *p) {
+						if (!uctl_dec(&p, &y0)) valid = 0;
+						while (*p == ' ') p++;
+					}
+					if (*p) valid = 0;
+				}
+				if (!valid || (scale != 1U && scale != 2U) ||
+				    y0 >= (I9100_FRM2_FB_H / scale)) {
+					answer = "ERR frame-args";
+				} else {
+#ifdef I9100_USB_SIM
+					answer = "ERR no-fb";
+#else
+					unsigned int fb_bytes = I9100_FRM2_FB_W * I9100_FRM2_FB_H * 4U;
+					if (!i9100_fb_physical || i9100_fb_physical < i9100_ram_start ||
+					    fb_bytes > i9100_ram_bytes ||
+					    i9100_fb_physical - i9100_ram_start > i9100_ram_bytes - fb_bytes) {
+						answer = "ERR no-fb";
+					} else {
+						unsigned int rows = 0U;
+						unsigned int total = i9100_frame2_encode_band(
+							(const uint32_t *)phystokv(i9100_fb_physical),
+							I9100_FRM2_FB_W, I9100_FRM2_FB_H,
+							scale, y0, uctl_data, sizeof(uctl_data), &rows);
+						static char hdr[26];
+						uctl_doff = 0; uctl_dlen = total;
+						memcpy(hdr, "OK DATA ", 8);
+						uctl_hex8(hdr + 8, 0);
+						hdr[16] = ' ';
+						uctl_hex8(hdr + 17, total);
+						hdr[25] = '\0';
+						answer = hdr;
+					}
+#endif
+				}
+			}
+		} else if (!strcmp(verb, "stackshot") || !strncmp(verb, "stackshot ", 10)) {
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+				const char *want = verb + 9;
+				while (*want == ' ') want++;
+#ifdef I9100_USB_SIM
+				unsigned used = 0;
+#else
+				unsigned used = i9ctl_stackshot_dump((char *)uctl_data, sizeof(uctl_data), want);
+#endif
+				static char hdr[26];
+				uctl_doff = 0; uctl_dlen = used;
+				memcpy(hdr, "OK DATA ", 8);
+				uctl_hex8(hdr + 8, 0);
+				hdr[16] = ' ';
+				uctl_hex8(hdr + 17, used);
+				hdr[25] = '\0';
+				answer = hdr;
+			}
+		} else if (!strcmp(verb, "ipc-wait") || !strncmp(verb, "ipc-wait ", 9)) {
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+				const char *want = verb + 8;
+				while (*want == ' ') want++;
+#ifdef I9100_USB_SIM
+				unsigned used = 0;
+#else
+				unsigned used = i9ctl_ipc_wait_dump((char *)uctl_data, sizeof(uctl_data), want);
 #endif
 				static char hdr[26];
 				uctl_doff = 0; uctl_dlen = used;

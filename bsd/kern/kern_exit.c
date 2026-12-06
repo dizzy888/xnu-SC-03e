@@ -151,6 +151,11 @@ extern void dtrace_lazy_dofs_destroy(proc_t);
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
 extern unsigned i9ctl_thread_winfo(thread_t th, uint32_t *out, unsigned n);
 extern unsigned i9ctl_task_ports(task_t task, char *buf, unsigned cap);
+extern unsigned i9ctl_thread_stackshot(task_t task, thread_t th, uint32_t *hdr_out,
+                                       uint32_t *frames_out, unsigned max_frames);
+extern int i9ctl_resolve_port_name(task_t task, uint32_t port_name, void *fallback_obj,
+                                   void **out_obj, uint32_t *out_bits,
+                                   void **out_rsp, task_t *out_rtsk, int *out_is_kernel);
 #endif
 
 #if BOARD_CONFIG_ARMPBA8
@@ -2392,3 +2397,155 @@ unsigned i9ctl_ports_dump(char *buf, unsigned cap, const char *want)
     }
     return used;
 }
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+static int i9ctl_is_default_ui_proc(const char *comm)
+{
+    return i9ctl_contains(comm, "SpringBoard") ||
+           i9ctl_contains(comm, "backboardd") ||
+           i9ctl_contains(comm, "Preferences");
+}
+
+static int i9ctl_find_proc_by_task(task_t target, int *out_pid, char *out_comm, unsigned comm_cap)
+{
+    struct proc *p = allproc.lh_first;
+    if (!target) return 0;
+    for (unsigned np = 0; p && np < 256U; np++) {
+        struct i9ctl_proc_snapshot proc;
+        if (!i9ctl_proc_read(p, &proc)) break;
+        p = proc.next;
+        if (proc.task == target) {
+            if (out_pid) *out_pid = proc.pid;
+            if (out_comm && comm_cap) {
+                unsigned i = 0;
+                for (; i + 1U < comm_cap && proc.comm[i]; i++) out_comm[i] = proc.comm[i];
+                out_comm[i] = '\0';
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+unsigned i9ctl_stackshot_dump(char *buf, unsigned cap, const char *want)
+{
+    unsigned used = 0;
+    struct proc *p = allproc.lh_first;
+    if (!buf || cap < 2U) return 0;
+    buf[0] = '\0';
+    for (unsigned np = 0; p && np < 256U && used + 128U < cap; np++) {
+        struct i9ctl_proc_snapshot proc;
+        if (!i9ctl_proc_read(p, &proc)) break;
+        p = proc.next;
+        if (want && *want) {
+            if (!i9ctl_contains(proc.comm, want)) continue;
+        } else {
+            if (!i9ctl_is_default_ui_proc(proc.comm)) continue;
+        }
+        int n = snprintf(buf + used, cap - used, "proc %3d %-16s task=%p\n",
+                         proc.pid, proc.comm, proc.task);
+        if (n > 0) used += ((unsigned)n < cap - used) ? (unsigned)n : (cap - used - 1U);
+        struct uthread *uth = proc.first;
+        for (unsigned nt = 0; uth && nt < 64U && used + 192U < cap; nt++) {
+            struct uthread *next = NULL;
+            thread_t thread = NULL;
+            if (!i9100_irq_snapshot_read(&uth->uu_list.tqe_next, &next, sizeof(next)) ||
+                !i9100_irq_snapshot_read(&uth->uu_thread, &thread, sizeof(thread))) break;
+            uint32_t hdr[8];
+            uint32_t frames[12];
+            unsigned nf = i9ctl_thread_stackshot(proc.task, thread, hdr, frames, 12U);
+            if (nf != 0xFFFFFFFFU) {
+                uint64_t tid = ((uint64_t)hdr[1] << 32) | hdr[0];
+                n = snprintf(buf + used, cap - used,
+                             "  tid=%llu st=%x rs=%d pc=0x%08x lr=0x%08x r7=0x%08x bt=",
+                             (unsigned long long)tid, hdr[2], i9ctl_raw_run_state(hdr[2]),
+                             hdr[3], hdr[4], hdr[5]);
+                if (n > 0) used += ((unsigned)n < cap - used) ? (unsigned)n : (cap - used - 1U);
+                if (nf == 0U) {
+                    n = snprintf(buf + used, cap - used, "none\n");
+                    if (n > 0) used += ((unsigned)n < cap - used) ? (unsigned)n : (cap - used - 1U);
+                } else {
+                    for (unsigned k = 0; k < nf && used + 16U < cap; k++) {
+                        n = snprintf(buf + used, cap - used, "%s0x%08x", k ? "," : "", frames[k]);
+                        if (n > 0) used += ((unsigned)n < cap - used) ? (unsigned)n : (cap - used - 1U);
+                    }
+                    if (used + 1U < cap) buf[used++] = '\n';
+                    buf[used] = '\0';
+                }
+            }
+            if (next == uth) break;
+            uth = next;
+        }
+    }
+    return used;
+}
+
+static const char *i9ctl_port_right_str(uint32_t bits)
+{
+    if (bits & 0x00040000U) return "pset";
+    if (bits & 0x00080000U) return "dead";
+    if (bits & 0x00020000U) return "recv";
+    if (bits & 0x00010000U) return "send";
+    if (bits & 0x00100000U) return "sonce";
+    return "?";
+}
+
+unsigned i9ctl_ipc_wait_dump(char *buf, unsigned cap, const char *want)
+{
+    unsigned used = 0;
+    struct proc *p = allproc.lh_first;
+    if (!buf || cap < 2U) return 0;
+    buf[0] = '\0';
+    for (unsigned np = 0; p && np < 256U && used + 192U < cap; np++) {
+        struct i9ctl_proc_snapshot proc;
+        if (!i9ctl_proc_read(p, &proc)) break;
+        p = proc.next;
+        if (want && *want && !i9ctl_contains(proc.comm, want)) continue;
+        int printed_hdr = 0;
+        struct uthread *uth = proc.first;
+        for (unsigned nt = 0; uth && nt < 64U && used + 224U < cap; nt++) {
+            struct uthread *next = NULL;
+            thread_t thread = NULL;
+            void *channel = NULL;
+            uint32_t wi[10];
+            if (!i9100_irq_snapshot_read(&uth->uu_list.tqe_next, &next, sizeof(next)) ||
+                !i9100_irq_snapshot_read(&uth->uu_thread, &thread, sizeof(thread)) ||
+                !i9100_irq_snapshot_read(&uth->uu_wchan, &channel, sizeof(channel))) break;
+            unsigned known = i9ctl_thread_winfo(thread, wi, 10U);
+            if (known == 10U) {
+                uint32_t rnam = wi[5];
+                void *iobj = (void *)(uintptr_t)wi[4];
+                if (rnam != 0U || iobj != NULL || (want && *want && channel != NULL)) {
+                    void *obj = NULL, *rsp = NULL;
+                    uint32_t bits = 0U;
+                    task_t rtsk = NULL;
+                    int is_kern = 0;
+                    int rpid = -1;
+                    char rcomm[MAXCOMLEN + 1];
+                    rcomm[0] = '?'; rcomm[1] = '\0';
+                    (void)i9ctl_resolve_port_name(proc.task, rnam, iobj, &obj, &bits, &rsp, &rtsk, &is_kern);
+                    if (is_kern) {
+                        rpid = 0;
+                        snprintf(rcomm, sizeof(rcomm), "kernel_task");
+                    } else if (rtsk) {
+                        (void)i9ctl_find_proc_by_task(rtsk, &rpid, rcomm, sizeof(rcomm));
+                    }
+                    if (!printed_hdr) {
+                        int hn = snprintf(buf + used, cap - used, "proc %3d %-16s task=%p\n",
+                                          proc.pid, proc.comm, proc.task);
+                        if (hn > 0) used += ((unsigned)hn < cap - used) ? (unsigned)hn : (cap - used - 1U);
+                        printed_hdr = 1;
+                    }
+                    int ln = snprintf(buf + used, cap - used,
+                                      "  thr=%p rs=%d wchan=%p rnam=%x rt=%s obj=%p rtsk=%p -> rpid=%d rcomm=%s\n",
+                                      thread, i9ctl_raw_run_state(wi[0]), channel, rnam,
+                                      i9ctl_port_right_str(bits), obj, rtsk, rpid, rcomm);
+                    if (ln > 0) used += ((unsigned)ln < cap - used) ? (unsigned)ln : (cap - used - 1U);
+                }
+            }
+            if (next == uth) break;
+            uth = next;
+        }
+    }
+    return used;
+}
+#endif

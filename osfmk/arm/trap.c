@@ -1254,6 +1254,7 @@ void sleh_undef(arm_saved_state_t * state)
 #include <ipc/ipc_entry.h>
 #include <ipc/ipc_port.h>
 #include <mach/port.h>
+#include <vm/vm_map.h>
 #include "../../pexpert/arm/i9100_irq_snapshot.h"
 #include "i9100_media_threads_snapshot.h"
 #include "../../pexpert/arm/i9100_panic_context.h"
@@ -1328,6 +1329,164 @@ unsigned i9ctl_task_ports(task_t task, char *buf, unsigned cap)
         used += snprintf(buf+used, cap-used, "\n");
     }
     return used;
+}
+
+/* Wave 32A-1 (Elden P4): Lock-free user VA -> PA word read via task->map->pmap
+ * ARMv7 L1/L2 page tables using ONLY i9100_irq_snapshot_read (ATS1CPR-checked). */
+static int i9ctl_task_read_u32(pmap_t pmap, uint32_t uva, uint32_t *out_val)
+{
+    vaddr_t l1_virt;
+    uint32_t tte = 0U, pte = 0U;
+    if (!pmap || !out_val || (uva & 3U) != 0U || uva < 0x1000U || uva >= 0x40000000U)
+        return 0;
+    if (!I9READ(pmap->pm_l1_virt, l1_virt) || !l1_virt)
+        return 0;
+    uint32_t l1_idx = uva >> 20;
+    if (!i9100_irq_snapshot_read((const void *)(uintptr_t)(l1_virt + l1_idx * 4U), &tte, 4U))
+        return 0;
+    uint32_t pa = 0U;
+    if ((tte & 3U) == 1U) {
+        /* Coarse L2 page table */
+        uint32_t l2_pa = tte & 0xfffffc00U;
+        if (l2_pa < 0x40000000U || l2_pa >= 0x80000000U)
+            return 0;
+        uint32_t l2_idx = (uva >> 12) & 0xffU;
+        const void *pte_va = (const void *)(uintptr_t)(phystokv(l2_pa) + l2_idx * 4U);
+        if (!i9100_irq_snapshot_read(pte_va, &pte, 4U))
+            return 0;
+        if ((pte & 2U) == 0U)
+            return 0;
+        uint32_t page_pa = pte & 0xfffff000U;
+        if (page_pa < 0x40000000U || page_pa >= 0x80000000U)
+            return 0;
+        pa = page_pa + (uva & 0xfffU);
+    } else if ((tte & 3U) == 2U) {
+        /* 1 MiB section */
+        pa = (tte & 0xfff00000U) | (uva & 0x000fffffU);
+        if (pa < 0x40000000U || pa >= 0x80000000U)
+            return 0;
+    } else {
+        return 0;
+    }
+    return i9100_irq_snapshot_read((const void *)(uintptr_t)phystokv(pa), out_val, 4U);
+}
+
+/* Lock-free thread register + up to 12-frame ARMv7 r7 FP backtrace.
+ * hdr_out[0..7] = {tid_lo, tid_hi, state, pc, lr, r7, sp, cpsr}.
+ * Returns frame count (0..max_frames), or 0xFFFFFFFFU if thread unreadable. */
+unsigned i9ctl_thread_stackshot(task_t task, thread_t th, uint32_t *hdr_out,
+                                uint32_t *frames_out, unsigned max_frames)
+{
+    uint64_t tid = 0ULL;
+    uint32_t state = 0U;
+    arm_saved_state_t *ss = NULL;
+    arm_saved_state_t regs;
+    if (!th || !hdr_out)
+        return 0xFFFFFFFFU;
+    if (!I9READ(th->thread_id, tid) || !I9READ(th->state, state))
+        return 0xFFFFFFFFU;
+    if (!I9READ(th->machine.uss, ss) || !ss) {
+        if (!I9READ(th->machine.iss, ss))
+            ss = NULL;
+    }
+    memset(&regs, 0, sizeof(regs));
+    if (ss && !i9100_irq_snapshot_read(ss, &regs, sizeof(regs)))
+        memset(&regs, 0, sizeof(regs));
+    hdr_out[0] = (uint32_t)tid;
+    hdr_out[1] = (uint32_t)(tid >> 32);
+    hdr_out[2] = state;
+    hdr_out[3] = regs.pc;
+    hdr_out[4] = regs.lr;
+    hdr_out[5] = regs.r[7];
+    hdr_out[6] = regs.sp;
+    hdr_out[7] = regs.cpsr;
+
+    if (!frames_out || !max_frames)
+        return 0U;
+    if (max_frames > 12U)
+        max_frames = 12U;
+
+    pmap_t pmap = NULL;
+    if (task) {
+        vm_map_t map = NULL;
+        if (I9READ(task->map, map) && map)
+            (void)I9READ(map->pmap, pmap);
+    }
+
+    uint32_t fp = regs.r[7];
+    unsigned nf = 0U;
+    while (nf < max_frames) {
+        uint32_t pair[2] = {0U, 0U};
+        if (fp >= 0x80000000U && fp < 0xf0000000U && (fp & 3U) == 0U) {
+            if (!i9100_irq_snapshot_read((const void *)(uintptr_t)fp, pair, sizeof(pair)))
+                break;
+            frames_out[nf++] = pair[1];
+            if (pair[0] <= fp || pair[0] - fp > 0x40000U || pair[0] >= 0xf0000000U || (pair[0] & 3U) != 0U)
+                break;
+            fp = pair[0];
+        } else if (pmap && fp >= 0x1000U && fp <= 0x3ffffff8U && (fp & 3U) == 0U) {
+            if (!i9ctl_task_read_u32(pmap, fp, &pair[0]) ||
+                !i9ctl_task_read_u32(pmap, fp + 4U, &pair[1]))
+                break;
+            frames_out[nf++] = pair[1];
+            if (pair[0] <= fp || pair[0] - fp > 0x100000U || pair[0] > 0x3ffffff8U || (pair[0] & 3U) != 0U)
+                break;
+            fp = pair[0];
+        } else {
+            break;
+        }
+    }
+    return nf;
+}
+
+/* Lock-free port name / object -> receiver task resolution for ipc-wait. */
+int i9ctl_resolve_port_name(task_t task, uint32_t port_name, void *fallback_obj,
+                            void **out_obj, uint32_t *out_bits,
+                            void **out_rsp, task_t *out_rtsk, int *out_is_kernel)
+{
+    ipc_object_t object = NULL;
+    ipc_entry_bits_t bits = 0U;
+    if (out_obj) *out_obj = NULL;
+    if (out_bits) *out_bits = 0U;
+    if (out_rsp) *out_rsp = NULL;
+    if (out_rtsk) *out_rtsk = NULL;
+    if (out_is_kernel) *out_is_kernel = 0;
+
+    if (task && port_name != MACH_PORT_NULL && port_name != MACH_PORT_DEAD) {
+        ipc_space_t space = NULL;
+        ipc_entry_t table = NULL;
+        ipc_entry_num_t size = 0U;
+        uint32_t idx = MACH_PORT_INDEX(port_name);
+        if (I9READ(task->itk_space, space) && space &&
+            I9READ(space->is_table, table) && table &&
+            I9READ(space->is_table_size, size) && size <= 8192U && idx < size) {
+            struct ipc_entry entry;
+            if (i9100_irq_snapshot_read(table + idx, &entry, sizeof(entry)) && entry.ie_object) {
+                object = entry.ie_object;
+                bits = entry.ie_bits;
+            }
+        }
+    }
+    if (!object && fallback_obj)
+        object = (ipc_object_t)fallback_obj;
+    if (!object)
+        return 0;
+    if (out_obj) *out_obj = (void *)object;
+    if (out_bits) *out_bits = (uint32_t)bits;
+
+    ipc_object_bits_t object_bits = 0U;
+    ipc_space_t receiver = NULL;
+    task_t receiver_task = NULL;
+    if (I9READ(object->io_bits, object_bits) &&
+        ((object_bits & IO_BITS_OTYPE) >> 16) == IOT_PORT &&
+        I9READ(((ipc_port_t)object)->ip_receiver, receiver) && receiver) {
+        if (out_rsp) *out_rsp = (void *)receiver;
+        if (I9READ(receiver->is_task, receiver_task)) {
+            if (out_rtsk) *out_rtsk = receiver_task;
+            if (out_is_kernel && receiver_task == kernel_task) *out_is_kernel = 1;
+        }
+    }
+    return 1;
 }
 #undef I9READ
 #endif
