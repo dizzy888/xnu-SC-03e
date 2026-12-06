@@ -88,7 +88,7 @@ static int masked_irq(void *p,uint32_t)
  uint32_t gate=read32(b,MP_CMU,0xc928);
  uint32_t config=read32(b,MP_PMU,0x3c40);
  uint32_t status=read32(b,MP_PMU,0x3c44);
- bool dead=!b->regs[MP_MFC]||gate==0xffffffffU||config==0xffffffffU||status==0xffffffffU||
+ bool dead=!b->regs[MP_MFC]||!b->regs[MP_CMU]||!b->regs[MP_PMU]||config==0xffffffffU||status==0xffffffffU||
   (gate&7U)!=7U||(config&7U)!=7U||(status&7U)!=7U;
  if(!dead&&!(read32(b,MP_MFC,8)&1U)){b->irq_spurious++;return 0;}
  if(dead){
@@ -143,8 +143,9 @@ static int irq_owned(void *p)
  return t&&t->self==(uintptr_t)t&&t->board==(uintptr_t)b&&t->owned==1U?1:0;}
 static int stop_state(i9100_mfc_board *b)
 {
+ if(!b->regs[MP_CMU]||!b->regs[MP_PMU])return I9100_MP_OWNER;
  uint32_t gate=read32(b,MP_CMU,0xc928),config=read32(b,MP_PMU,0x3c40),status=read32(b,MP_PMU,0x3c44);
- if(gate==0xffffffffU||config==0xffffffffU||status==0xffffffffU||(gate&7U)!=7U||(config&7U)!=7U||(status&7U)!=7U)return I9100_MP_OWNER;
+ if(config==0xffffffffU||status==0xffffffffU||(gate&7U)!=7U||(config&7U)!=7U||(status&7U)!=7U)return I9100_MP_OWNER;
  uint32_t reset=read32(b,MP_MFC,0),mc=read32(b,MP_MFC,0x510);
  if(reset==0xffffffffU||mc==0xffffffffU)return I9100_MP_IO;
  if(reset&1U||mc&3U||read32(b,MP_MFC,0x30)||read32(b,MP_MFC,0x44)||read32(b,MP_MFC,8))return I9100_MP_BUSY;
@@ -283,10 +284,10 @@ int i9100_mfc_board_irq_unmask(i9100_mfc_board *b,const i9100_mfc_board_irq_toke
   * consults, so a dead domain keeps the mask instead of feeding the
   * handler faulting MMIO. CMU/PMU are read inline under this lock — the
   * supply validate would retake the same lifecycle gate. */
- uint32_t gate=b->regs[MP_CMU]?read32(b,MP_CMU,0xc928):0xffffffffU;
+ uint32_t gate=b->regs[MP_CMU]?read32(b,MP_CMU,0xc928):0U;
  uint32_t config=b->regs[MP_PMU]?read32(b,MP_PMU,0x3c40):0xffffffffU;
  uint32_t status=b->regs[MP_PMU]?read32(b,MP_PMU,0x3c44):0xffffffffU;
- if(gate==0xffffffffU||config==0xffffffffU||status==0xffffffffU||
+ if(!b->regs[MP_CMU]||!b->regs[MP_PMU]||config==0xffffffffU||status==0xffffffffU||
     (gate&7U)!=7U||(config&7U)!=7U||(status&7U)!=7U)e=I9100_MP_OWNER;
  else e=i9100_irq_unmask(&b->irq);
  IOLockUnlock(b->lifecycle);return e;
@@ -310,11 +311,11 @@ int i9100_mfc_board_irq_ack(i9100_mfc_board *b,const i9100_mfc_board_irq_token *
   * would itself fault, so the domain proof refuses with the real ownership
   * error instead of touching MMIO. CMU/PMU are read inline under this lock:
   * the supply validate would retake the same lifecycle gate. */
- uint32_t gate=b->regs[MP_CMU]?read32(b,MP_CMU,0xc928):0xffffffffU;
+ uint32_t gate=b->regs[MP_CMU]?read32(b,MP_CMU,0xc928):0U;
  uint32_t config=b->regs[MP_PMU]?read32(b,MP_PMU,0x3c40):0xffffffffU;
  uint32_t status=b->regs[MP_PMU]?read32(b,MP_PMU,0x3c44):0xffffffffU;
  int raised=0;
- if(gate==0xffffffffU||config==0xffffffffU||status==0xffffffffU||
+ if(!b->regs[MP_CMU]||!b->regs[MP_PMU]||config==0xffffffffU||status==0xffffffffU||
     (gate&7U)!=7U||(config&7U)!=7U||(status&7U)!=7U)e=I9100_MP_OWNER;
  else{raised=(int)(read32(b,MP_MFC,8)&1U);if(raised)write32(b,MP_MFC,8,0);}
  IOLockUnlock(b->lifecycle);return e?e:raised;

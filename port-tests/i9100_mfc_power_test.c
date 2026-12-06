@@ -69,6 +69,18 @@ static void cold_warm(void)
   assert(m.regs[MP_PMU][0x3c40/4]==(0x900U|(warm?7:0))&&m.regs[MP_CMU][0xc928/4]==(0x80000000U|warm));
   assert(m.regs[MP_CMU][0xc228/4]==0x8101U&&m.regs[MP_CMU][0xc528/4]==0x3007U);
  }
+ /* Wave 26D silicon regression: Exynos 4210 Rev 1.1 before[12] with
+  * CLK_GATE_IP_MFC=0xffffffff and MFC_STATUS=0x000f0000. */
+ setup(0);
+ m.regs[MP_CHIP][0]=0x43210211U;m.regs[MP_CMU][0x14200/4]=0x00000101U;
+ m.regs[MP_CMU][0x14108/4]=0xa0c80601U;m.regs[MP_CMU][0x1410c/4]=0x0000001cU;
+ m.regs[MP_CMU][0xc228/4]=0x00000000U;m.regs[MP_CMU][0xc528/4]=0x00000007U;
+ m.regs[MP_CMU][0xc628/4]=0x00000000U;m.regs[MP_CMU][0xc928/4]=0xffffffffU;
+ m.regs[MP_PMU][0x3c40/4]=0x00000000U;m.regs[MP_PMU][0x3c44/4]=0x000f0000U;
+ assert(!i9100_mfc_power_acquire(&p)&&p.ready&&p.parent_hz==800000000U&&p.divider==4U&&p.clock_hz==200000000U);
+ assert((m.regs[MP_PMU][0x3c40/4]&7U)==7U&&m.regs[MP_PMU][0x3c44/4]==0x000f0007U&&(m.regs[MP_CMU][0xc528/4]&15U)==3U);
+ assert(!i9100_mfc_power_validate(&p));done();
+ assert(m.regs[MP_CMU][0xc928/4]==0xffffffffU&&m.regs[MP_PMU][0x3c40/4]==0U&&m.regs[MP_PMU][0x3c44/4]==0x000f0000U&&m.regs[MP_CMU][0xc528/4]==7U);
 }
 static void failures(void)
 {

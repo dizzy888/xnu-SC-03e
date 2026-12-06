@@ -11,12 +11,16 @@ static uint32_t rd(struct i9100_mfc_power *p,unsigned region,unsigned off){retur
 static int valid(struct i9100_mfc_power *p){return !p||!p->initialized?I9100_MP_ARGUMENT:p->self!=(uintptr_t)p?I9100_MP_OWNER:0;}
 static int enter(struct i9100_mfc_power *p){int e=valid(p);return e?e:p->io.lock(p->io.cookie)?I9100_MP_BUSY:0;}
 static int error(struct i9100_mfc_power *p,int e){if(!p->error)p->error=e;p->fault=1;return e;}
+/* Exynos 4210 CLK_GATE_IP_MFC (CMU+0xc928) resets to 0xffffffff (all local
+ * gates unmasked and reserved bits 1), so UINT32_MAX is a valid read there. */
+static int bad_read(unsigned region,unsigned off,uint32_t v)
+{return v==UINT32_MAX&&!(region==MP_CMU&&off==GATE);}
 static int exact_field(struct i9100_mfc_power *p,unsigned region,unsigned off,uint32_t mask,uint32_t value)
 {
- uint32_t old=rd(p,region,off);if(old==UINT32_MAX)return I9100_MP_IO;
+ uint32_t old=rd(p,region,off);if(bad_read(region,off,old))return I9100_MP_IO;
  p->io.write32(p->io.cookie,region,off,(old&~mask)|(value&mask));p->io.barrier(p->io.cookie);
  uint32_t readback=rd(p,region,off);
- return readback!=UINT32_MAX&&(readback&mask)==(value&mask)?0:I9100_MP_IO;
+ return !bad_read(region,off,readback)&&(readback&mask)==(value&mask)?0:I9100_MP_IO;
 }
 static int wait_field(struct i9100_mfc_power *p,unsigned region,unsigned off,uint32_t mask,uint32_t value)
 {
@@ -46,7 +50,7 @@ int i9100_mfc_power_parent(uint32_t xtal,uint32_t source,uint32_t con0,uint32_t 
 static int snapshot(struct i9100_mfc_power *p,uint32_t out[MP_FIELD_COUNT])
 {
  for(unsigned f=0;f<MP_FIELD_COUNT;f++)out[f]=rd(p,regions[f],offsets[f]);
- for(unsigned f=0;f<MP_FIELD_COUNT;f++)if(out[f]==UINT32_MAX)return I9100_MP_IO;
+ for(unsigned f=0;f<MP_FIELD_COUNT;f++)if(bad_read(regions[f],offsets[f],out[f]))return I9100_MP_IO;
  return 0;
 }
 static int roots(struct i9100_mfc_power *p)
@@ -65,7 +69,7 @@ static int roots(struct i9100_mfc_power *p)
 static int powered(struct i9100_mfc_power *p)
 {
  uint32_t gate=rd(p,MP_CMU,GATE),config=rd(p,MP_PMU,POWER),status=rd(p,MP_PMU,STATUS);
- if(gate==UINT32_MAX||config==UINT32_MAX||status==UINT32_MAX)return I9100_MP_IO;
+ if(bad_read(MP_CMU,GATE,gate)||config==UINT32_MAX||status==UINT32_MAX)return I9100_MP_IO;
  return (gate&LOCAL)==LOCAL&&(config&LOCAL)==LOCAL&&(status&LOCAL)==LOCAL?0:I9100_MP_OWNER;
 }
 static int engine_idle(struct i9100_mfc_power *p)
@@ -156,7 +160,7 @@ int i9100_mfc_power_validate(struct i9100_mfc_power *p)
 }
 static int restore(struct i9100_mfc_power *p,unsigned region,unsigned off,uint32_t mask,uint32_t saved,uint32_t own)
 {
- uint32_t v=rd(p,region,off);if(v==UINT32_MAX)return I9100_MP_IO;v&=mask;
+ uint32_t v=rd(p,region,off);if(bad_read(region,off,v))return I9100_MP_IO;v&=mask;
  if(v!=saved&&v!=own)return I9100_MP_OWNER;return v==saved?0:exact_field(p,region,off,mask,saved);
 }
 int i9100_mfc_power_release(struct i9100_mfc_power *p)
@@ -168,7 +172,7 @@ int i9100_mfc_power_release(struct i9100_mfc_power *p)
  p->closing=1;
  uint32_t config=rd(p,MP_PMU,POWER),status=rd(p,MP_PMU,STATUS);
  if(config==UINT32_MAX||status==UINT32_MAX){e=I9100_MP_IO;goto fail;}
- uint32_t gate=rd(p,MP_CMU,GATE);if(gate==UINT32_MAX){e=I9100_MP_IO;goto fail;}
+ uint32_t gate=rd(p,MP_CMU,GATE);if(bad_read(MP_CMU,GATE,gate)){e=I9100_MP_IO;goto fail;}
  if((gate&LOCAL)==p->saved_gate&&p->saved_gate!=LOCAL&&!p->power_written&&!p->source_written&&!p->divider_written&&
     (config&LOCAL)==p->saved_power&&(status&LOCAL)==p->saved_power){
   /* Dropped acquisition left an inherited gated state unchanged. Nothing

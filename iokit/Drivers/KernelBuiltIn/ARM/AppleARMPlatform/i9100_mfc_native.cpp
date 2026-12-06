@@ -64,7 +64,7 @@ static int resources(i9100_mfc_native *n)
  }
  uint32_t gate=rd(n,MN_CMU,0xc928),power=rd(n,MN_PMU,0x3c40),status=rd(n,MN_PMU,0x3c44);
  uint32_t source=rd(n,MN_CMU,0xc228),divider=rd(n,MN_CMU,0xc528),irq=rd(n,MN_GIC,0x10c);
- if(gate==0xffffffffU||power==0xffffffffU||status==0xffffffffU||source==0xffffffffU||divider==0xffffffffU||irq==0xffffffffU||
+ if(!n->regs[MN_CMU]||power==0xffffffffU||status==0xffffffffU||source==0xffffffffU||divider==0xffffffffU||irq==0xffffffffU||
     (gate&7U)!=7U||(power&7U)!=7U||(status&7U)!=7U||((irq&(1U<<30))&&!n->ctl.bound))return I9100_MFC_OWNER;
  if(n->phase!=I9100_MFC_N_BUILDING&&((source&0x111U)!=(n->source&0x111U)||(divider&15U)!=(n->divider&15U)))return I9100_MFC_OWNER;
  for(unsigned unit=MN_MMU_L;unit<=MN_MMU_R;unit++)if(rd(n,unit,0)||rd(n,unit,0x18))return I9100_MFC_OWNER;
