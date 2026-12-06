@@ -152,6 +152,7 @@
 #include <arm/cpufunc.h>
 #if BOARD_CONFIG_EXYNOS4210_I9100
 #include "i9100_cache_policy.h"
+#include "i9100_pl310.h"
 #endif
 #include "proc_reg.h"
 
@@ -1375,6 +1376,8 @@ static inline void pte_sync(const volatile void *va)
 #if BOARD_CONFIG_EXYNOS4210_I9100
     __asm__ __volatile__("mcr p15, 0, %0, c7, c10, 1\n\tdsb sy"
                          :: "r"(va) : "memory");
+    if (__builtin_expect(i9100_pl310_enabled != 0U, 0))
+        i9100_pl310_clean_va_range((uintptr_t)va, 4U);
 #else
     __asm__ __volatile__("mcr p15, 0, %0, c7, c10, 1" :: "r"(va));
 #endif
@@ -1386,6 +1389,8 @@ static void i9100_sync_executable(ppnum_t pn)
     /* Clean via the PIPT data cache, invalidate every VIPT instruction alias.
      * A kernel-VA-only I-cache invalidation can miss the userspace color. */
     arm_dcache_wb_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
+    if (__builtin_expect(i9100_pl310_enabled != 0U, 0))
+        i9100_pl310_clean_range((uint32_t)pn << PAGE_SHIFT, PAGE_SIZE);
     uint32_t zero = 0;
     __asm__ volatile("dsb sy\n\tmcr p15, 0, %0, c7, c5, 0\n\t"
                      "mcr p15, 0, %0, c7, c5, 6\n\tdsb sy\n\tisb sy"
@@ -1563,7 +1568,13 @@ void pmap_set_cache_attributes(ppnum_t pn, unsigned int cacheattr)
     if (pmap_get_cache_attributes(pn) != attributes) {
         /* A9 L1 is physically tagged/non-aliasing. Drain dirty data before
          * changing any alias, including the untracked bootstrap mapping. */
-        arm_dcache_wbinv_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
+        if (__builtin_expect(i9100_pl310_enabled != 0U, 0)) {
+            arm_dcache_wb_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
+            i9100_pl310_clean_inv_range((uint32_t)pn << PAGE_SHIFT, PAGE_SIZE);
+            arm_dcache_wbinv_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
+        } else {
+            arm_dcache_wbinv_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
+        }
         pmap_update_cache_attributes_locked(pn, attributes);
     }
     if (attributes == I9100_L2_NORMAL_NC)
@@ -3049,6 +3060,8 @@ vm_page_t pmap_grab_page(pmap_t pmap)
     bzero((void *)phys_to_virt(page->phys_page << PAGE_SHIFT), PAGE_SIZE);
 #if BOARD_CONFIG_EXYNOS4210_I9100
     arm_dcache_wb_range(phys_to_virt(page->phys_page << PAGE_SHIFT), PAGE_SIZE);
+    if (__builtin_expect(i9100_pl310_enabled != 0U, 0))
+        i9100_pl310_clean_range((uint32_t)(page->phys_page << PAGE_SHIFT), PAGE_SIZE);
 #endif
     vm_page_insert(page, pmap->pm_obj, ctr);
 
@@ -3367,6 +3380,8 @@ void pmap_expand_ttb(pmap_t map, vm_offset_t expansion_size)
             bcopy((void *) map->pm_l1_virt, (void *) phys_to_virt(pages->phys_page << PAGE_SHIFT), map->pm_l1_size);
 #if BOARD_CONFIG_EXYNOS4210_I9100
             arm_dcache_wb_range(phys_to_virt(pages->phys_page << PAGE_SHIFT), expansion_size);
+            if (__builtin_expect(i9100_pl310_enabled != 0U, 0))
+                i9100_pl310_clean_range((uint32_t)(pages->phys_page << PAGE_SHIFT), (uint32_t)expansion_size);
 #endif
 #if 1
             kprintf("pmap_expand_ttb: 0x%x => 0x%x\n", map->pm_l1_virt, phys_to_virt(pages->phys_page << PAGE_SHIFT));
@@ -4353,6 +4368,8 @@ pmap_t pmap_create(ledger_t ledger, vm_map_size_t size, __unused boolean_t is_64
     bzero((void *)phys_to_virt(new_l1->phys_page << PAGE_SHIFT), PAGE_SIZE);
 #if BOARD_CONFIG_EXYNOS4210_I9100
     arm_dcache_wb_range(our_pmap->pm_l1_virt, PAGE_SIZE);
+    if (__builtin_expect(i9100_pl310_enabled != 0U, 0))
+        i9100_pl310_clean_range((uint32_t)our_pmap->pm_l1_phys, PAGE_SIZE);
 #endif
 
     /*

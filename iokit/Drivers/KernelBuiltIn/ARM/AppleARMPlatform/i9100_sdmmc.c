@@ -58,6 +58,8 @@
 #define XFER_MULTI     (1U << 5)
 #define I9100_SD_MULTI_MAX_SECTORS 64U
 #define HOST_DATA_WIDTH_4BIT (1U << 1)
+#define HOST_HIGH_SPEED_EN   (1U << 2)
+#define SD_SWITCH_HS_ARG     0x80FFFFF1U
 #define SD_FAST_SPIN_ITERS   512U
 
 static inline void sd_cpu_relax(void)
@@ -103,7 +105,7 @@ static int set_clock(struct i9100_sd_card *c, uint32_t divider)
 }
 
 static uint32_t slower_clock(uint32_t divider)
-{ return divider < 4U ? 4U : divider < 8U ? 8U : 128U; }
+{ return divider < 2U ? 2U : divider < 4U ? 4U : divider < 8U ? 8U : 128U; }
 
 static int status_error(uint32_t status)
 {
@@ -292,6 +294,10 @@ static int read_block(struct i9100_sd_card *c, uint64_t lba, uint8_t *out)
 		if (recover(c)) break;
 		if (!c->calibrating && c->clock_div && c->clock_div < 128U) {
 			uint32_t divider = slower_clock(c->clock_div);
+			if (divider > 1U && c->hs_mode) {
+				w8(c, R_HOST, r8(c, R_HOST) & (uint8_t)~HOST_HIGH_SPEED_EN);
+				c->hs_mode = 0U;
+			}
 			if (set_clock(c, divider)) break;
 			c->speed_fallbacks++;
 			kprintf("i9100 SD: retry at slower divider=%u\n", divider);
@@ -410,10 +416,46 @@ static void fallback_bus_width_1bit(struct i9100_sd_card *c)
 	uint8_t host;
 	(void)recover(c);
 	(void)set_bus_width(c, 1U);
-	host = r8(c, R_HOST) & (uint8_t)~HOST_DATA_WIDTH_4BIT;
+	host = r8(c, R_HOST) & (uint8_t)~(HOST_DATA_WIDTH_4BIT | HOST_HIGH_SPEED_EN);
 	w8(c, R_HOST, host);
 	c->bus_width = 1U;
+	c->hs_mode = 0U;
 	c->identity_check_pending = 0;
+}
+
+/* Wave 34A-1: SD CMD6 Mode 1 Switch Function (Group 1 = Function 1 High-Speed).
+ * Reads 64-byte switch status block and confirms HS support & selection. */
+static int switch_high_speed(struct i9100_sd_card *c)
+{
+	uint32_t r[4], w;
+	uint8_t status[64];
+	int rc = wait_idle(c, P_DAT_INHIBIT | P_DAT_ACTIVE);
+	if (rc) return rc;
+	w16(c, R_BLKSIZE, 64U);
+	w16(c, R_BLKCNT, 1U);
+	w16(c, R_XFER, XFER_READ | XFER_BLKCNT_EN);
+	rc = command_r1(c, 6, SD_SWITCH_HS_ARG, R1_FLAGS | CMD_DATA, r);
+	if (!rc) rc = wait_irq(c, I_READ_READY);
+	if (!rc) {
+		w32(c, R_INTSTS, I_READ_READY);
+		for (w = 0; w < 16U; w++) {
+			uint32_t v = r32(c, R_BUF);
+			status[w * 4U + 0U] = (uint8_t)v;
+			status[w * 4U + 1U] = (uint8_t)(v >> 8);
+			status[w * 4U + 2U] = (uint8_t)(v >> 16);
+			status[w * 4U + 3U] = (uint8_t)(v >> 24);
+		}
+		rc = wait_irq(c, I_XFER_DONE);
+	}
+	if (!rc) rc = wait_idle(c, P_DAT_INHIBIT | P_DAT_ACTIVE);
+	if (!rc) {
+		w32(c, R_INTSTS, I_XFER_DONE);
+		if (!(status[13] & 0x02U) || (status[16] & 0x0fU) != 1U)
+			return I9100_SD_IOERR;
+		return I9100_SD_OK;
+	}
+	(void)recover(c);
+	return rc;
 }
 
 static int verify_raw_references(struct i9100_sd_card *c,
@@ -448,6 +490,7 @@ int i9100_sd_probe(struct i9100_sd_card *c)
 	c->ready = 0;
 	c->sectors = 0;
 	c->bus_width = 1U;
+	c->hs_mode = 0U;
 	rc = reset_host(c, RESET_ALL);
 	if (rc) return rc;
 	w16(c, R_CLK, 0);
@@ -566,18 +609,43 @@ int i9100_sd_probe(struct i9100_sd_card *c)
 	} else {
 		kprintf("i9100 SD: 4-bit bus verified 3/3 MBR%s\n", volume_lba ? " + FAT VBR" : "");
 	}
+	/* Wave 34A-1: Try SD CMD6 High-Speed (50 MHz, div=1) after 4-bit verify;
+	 * automatically clear R_HOST bit 2 and fall back to div=2 (25 MHz) on any failure. */
+	if (c->bus_width == 4U) {
+		rc = switch_high_speed(c);
+		if (!rc) {
+			w8(c, R_HOST, r8(c, R_HOST) | HOST_HIGH_SPEED_EN);
+			c->hs_mode = 1U;
+			kprintf("i9100 SD: CMD6 High-Speed enabled (R_HOST=%02x)\n", r8(c, R_HOST));
+		} else {
+			w8(c, R_HOST, r8(c, R_HOST) & (uint8_t)~HOST_HIGH_SPEED_EN);
+			c->hs_mode = 0U;
+			c->identity_check_pending = 0;
+			kprintf("i9100 SD: CMD6 High-Speed unavailable rc=%d; staying at default speed\n", rc);
+		}
+	}
 	{
-		static const uint32_t dividers[] = { 2U, 4U, 8U, 128U };
+		static const uint32_t dividers[] = { 1U, 2U, 4U, 8U, 128U };
 		unsigned width_try, choice;
 		for (width_try = 0; width_try < 2U; width_try++) {
 			for (choice = 0; choice < sizeof(dividers) / sizeof(dividers[0]); choice++) {
+				unsigned rounds;
+				if (dividers[choice] == 1U && !c->hs_mode)
+					continue;
+				rounds = (dividers[choice] == 1U) ? 3U : 2U;
 				rc = set_clock(c, dividers[choice]);
 				if (!rc)
-					rc = verify_raw_references(c, reference, volume_lba, volume_reference, 2U, verify);
+					rc = verify_raw_references(c, reference, volume_lba, volume_reference, rounds, verify);
 				if (!rc) break;
 				c->identity_check_pending = 0;
-				kprintf("i9100 SD: transfer clock verification failed width=%u divider=%u rc=%d\n",
-				        c->bus_width, dividers[choice], rc);
+				if (dividers[choice] == 1U) {
+					w8(c, R_HOST, r8(c, R_HOST) & (uint8_t)~HOST_HIGH_SPEED_EN);
+					c->hs_mode = 0U;
+					kprintf("i9100 SD: HS div=1 verify failed rc=%d; cleared HS_EN, falling back to div=2\n", rc);
+				} else {
+					kprintf("i9100 SD: transfer clock verification failed width=%u hs_mode=%u divider=%u rc=%d\n",
+					        c->bus_width, c->hs_mode, dividers[choice], rc);
+				}
 			}
 			if (!rc || c->bus_width == 1U) break;
 			kprintf("i9100 SD: 4-bit transfer calibration failed; falling back to 1-bit\n");
@@ -586,8 +654,8 @@ int i9100_sd_probe(struct i9100_sd_card *c)
 	}
 	c->calibrating = 0;
 	if (rc) goto fail;
-	kprintf("i9100 SD: transfer width=%u-bit divider=%u nominal=%u kHz, raw references verified\n",
-	        c->bus_width, c->clock_div, 50000U / (2U * c->clock_div));
+	kprintf("i9100 SD: transfer width=%u-bit hs_mode=%u divider=%u nominal=%u kHz, raw references verified\n",
+	        c->bus_width, c->hs_mode, c->clock_div, 50000U / c->clock_div);
 	return I9100_SD_OK;
 fail:
 	c->calibrating = 0;

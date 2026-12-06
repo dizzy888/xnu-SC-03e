@@ -75,6 +75,7 @@ extern unsigned int ios7leo_read_mvfr0(void);
 #endif
 #ifdef BOARD_CONFIG_EXYNOS4210_I9100
 #include <pexpert/arm/i9100_entry.h>
+#include "i9100_pl310.h"
 #endif
 void arm_init(boot_args * args)
 {
@@ -227,6 +228,9 @@ void arm_init(boot_args * args)
         kprintf("cache: initializing i+dcache ... ");
         cache_initialize();
         kprintf("done\n");
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        i9100_pl310_init();
+#endif
     }
 
     /*

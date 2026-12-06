@@ -48,7 +48,22 @@ EnterARM(invalidate_dcache)
  * Invalidate an ARM data-cache region.
  */
 EnterARM(invalidate_dcache_region)
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    LoadConstantToReg(_i9100_pl310_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     _arm_dcache_inv_range
+    push    {r4, r5, r6, lr}
+    mov     r4, r0
+    mov     r5, r1
+    bl      _i9100_pl310_inv_va_range
+    mov     r0, r4
+    mov     r1, r5
+    bl      _arm_dcache_inv_range
+    pop     {r4, r5, r6, pc}
+#else
     b _arm_dcache_inv_range
+#endif
 
 /**
  * dcache_incoherent_io_store64
@@ -65,7 +80,22 @@ EnterARM(dcache_incoherent_io_store64)
  * Clean an ARM data-cache region.
  */
 EnterARM_NoAlign(clean_dcache_region)
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    LoadConstantToReg(_i9100_pl310_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     _arm_dcache_wb_range
+    push    {r4, r5, r6, lr}
+    mov     r4, r0
+    mov     r5, r1
+    bl      _arm_dcache_wb_range
+    mov     r0, r4
+    mov     r1, r5
+    bl      _i9100_pl310_clean_va_range
+    pop     {r4, r5, r6, pc}
+#else
     b _arm_dcache_wb_range
+#endif
 
 /**
  * cleanflush_dcache_region
@@ -90,7 +120,25 @@ EnterARM(dcache_incoherent_io_flush64)
  * Clean and flush an ARM data-cache region.
  */
 EnterARM_NoAlign(cleanflush_dcache_region)
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    LoadConstantToReg(_i9100_pl310_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     _arm_dcache_wbinv_range
+    push    {r4, r5, r6, lr}
+    mov     r4, r0
+    mov     r5, r1
+    bl      _arm_dcache_wb_range
+    mov     r0, r4
+    mov     r1, r5
+    bl      _i9100_pl310_clean_inv_va_range
+    mov     r0, r4
+    mov     r1, r5
+    bl      _arm_dcache_wbinv_range
+    pop     {r4, r5, r6, pc}
+#else
     b _arm_dcache_wbinv_range
+#endif
 
 /**
  * flush_dcache64
@@ -138,7 +186,25 @@ EnterARM_NoAlign(invalidate_icache)
  * Invalidate an ARM i-cache region.
  */
 EnterARM(invalidate_icache_region)
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    LoadConstantToReg(_i9100_pl310_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     _arm_icache_sync_range
+    push    {r4, r5, r6, lr}
+    mov     r4, r0
+    mov     r5, r1
+    bl      _arm_dcache_wb_range
+    mov     r0, r4
+    mov     r1, r5
+    bl      _i9100_pl310_clean_va_range
+    mov     r0, r4
+    mov     r1, r5
+    bl      _arm_icache_sync_range
+    pop     {r4, r5, r6, pc}
+#else
     b _arm_icache_sync_range
+#endif
 
 /**
  * invalidate_branch_target_cache
