@@ -55,6 +55,21 @@ void ios7i9100_display_register_fence_hooks(ios7i9100_mali_fence_wait_fn wait_fn
 int ios7i9100_display_set_surface_zc(uint32_t surface_id,uint32_t phys_addr,
                                      uint64_t acquire_fence,uint64_t release_fence,
                                      uint32_t is_non_cacheable);
+int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
+                                           uint32_t mark_scanout_nc,
+                                           uint32_t *out_page_pas,
+                                           uint32_t max_pages,
+                                           uint32_t *out_page_count,
+                                           uint32_t *out_width,
+                                           uint32_t *out_height,
+                                           uint32_t *out_stride,
+                                           uint32_t *out_alloc_bytes,
+                                           uint32_t *out_phys_base,
+                                           void **out_retained_desc);
+#include <vm/pmap.h>
+void pmap_set_cache_attributes(ppnum_t, unsigned int);
+boolean_t PE_parse_boot_argn(const char *, void *, int);
+#include "i9100_mali_v2.h"
 }
 #define ios7leo_display_ready ios7i9100_display_ready
 #define ios7leo_display_present(px,bytes,row,fmt,seq) ios7i9100_display_present((const unsigned char*)(px),(bytes),(row),(fmt),(unsigned long long*)(seq))
@@ -314,6 +329,73 @@ extern "C" int ios7i9100_display_set_surface_zc(uint32_t surface_id,uint32_t phy
             v->releaseFence = release_fence;
             v->scanoutNonCacheable = (is_non_cacheable != 0U);
             ok = 1;
+            break;
+        }
+    }
+    IOLockUnlock(primaryLock);
+    return ok;
+}
+extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
+                                                      uint32_t mark_scanout_nc,
+                                                      uint32_t *out_page_pas,
+                                                      uint32_t max_pages,
+                                                      uint32_t *out_page_count,
+                                                      uint32_t *out_width,
+                                                      uint32_t *out_height,
+                                                      uint32_t *out_stride,
+                                                      uint32_t *out_alloc_bytes,
+                                                      uint32_t *out_phys_base,
+                                                      void **out_retained_desc)
+{
+    if (!primaryLock || !surface_id || !out_page_pas || !max_pages || !out_page_count)
+        return 0;
+    int ok = 0;
+    IOLockLock(primaryLock);
+    for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
+        IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
+        if (v->id == surface_id && v->references && v->pixels && v->allocationSize) {
+            uint32_t allocAligned = (v->allocationSize + 4095U) & ~4095U;
+            uint32_t neededPages = allocAligned >> 12;
+            if (neededPages == 0U || neededPages > max_pages) {
+                break;
+            }
+            uint32_t p = 0;
+            uint32_t firstPa = 0;
+            bool pagesOk = true;
+            while (p < neededPages) {
+                IOByteCount segLen = 0;
+                addr64_t pa = v->pixels->getPhysicalSegment((IOByteCount)(p * 4096U), &segLen);
+                if (!pa || pa > 0xFFFFFFFFULL || (pa & 4095ULL) || segLen < 4096U) {
+                    pagesOk = false;
+                    break;
+                }
+                uint32_t segPages = (uint32_t)(segLen >> 12);
+                if (segPages == 0U) segPages = 1U;
+                for (uint32_t k = 0; k < segPages && p < neededPages; k++, p++) {
+                    uint32_t pagePa = (uint32_t)(pa + (uint64_t)k * 4096ULL);
+                    if (p == 0U) firstPa = pagePa;
+                    if (mark_scanout_nc) {
+                        pmap_set_cache_attributes((ppnum_t)(pagePa >> 12),
+                            VM_MEM_COHERENT | VM_MEM_NOT_CACHEABLE | VM_MEM_GUARDED);
+                    }
+                    out_page_pas[p] = pagePa;
+                }
+            }
+            if (pagesOk && p == neededPages) {
+                if (mark_scanout_nc) {
+                    v->scanoutNonCacheable = true;
+                    if (!v->scanoutPhysical)
+                        v->scanoutPhysical = firstPa;
+                }
+                *out_page_count = neededPages;
+                if (out_width) *out_width = v->width;
+                if (out_height) *out_height = v->height;
+                if (out_stride) *out_stride = v->rowBytes;
+                if (out_alloc_bytes) *out_alloc_bytes = v->allocationSize;
+                if (out_phys_base) *out_phys_base = firstPa;
+                if (out_retained_desc) { v->pixels->retain(); *out_retained_desc = v->pixels; }
+                ok = 1;
+            }
             break;
         }
     }
@@ -2745,8 +2827,22 @@ void ios7leo_register_display(IOService *platform)
              * the iOS6 rootfs ships IMGSGX535GLDriver.bundle only.
              * backboardd queried this property (hit=0) right before
              * abandoning the display object (no vsync arm, no swap). */
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+            unsigned maliGlShim = 0U;
+            PE_parse_boot_argn("mali_gl_shim", &maliGlShim, sizeof(maliGlShim));
+            if (maliGlShim == 1U) {
+                i9100_mali_gl_shim_diag.enabled = 1U;
+                i9100_mali_gl_shim_diag.bundle_switched = 1U;
+                accel->setProperty("IOGLESBundleName", "I9100MaliGLDriver");
+                IOLog("IOS7ACC accelerator attached (mali_gl_shim=1 -> I9100MaliGLDriver)\n");
+            } else {
+                accel->setProperty("IOGLESBundleName", "IMGSGX535GLDriver");
+                IOLog("IOS7ACC accelerator attached\n");
+            }
+#else
             accel->setProperty("IOGLESBundleName", "IMGSGX535GLDriver");
             IOLog("IOS7ACC accelerator attached\n");
+#endif
         } else if (accel) {
             accel->release();
         }

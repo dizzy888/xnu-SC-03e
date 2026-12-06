@@ -95,6 +95,7 @@
 #include <sys/time.h>
 #include <sys/systm.h>
 #include <sys/mman.h>
+#include <sys/fcntl.h>
 
 #include <security/audit/audit.h>
 
@@ -946,6 +947,98 @@ bsd_init(void)
 	(void)vnode_ref(rootvnode);
 	(void)vnode_put(rootvnode);
 	filedesc0.fd_cdir = rootvnode;
+
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+	{
+		extern boolean_t PE_parse_boot_argn(const char *, void *, int);
+		extern const uint8_t *i9100_mali_gl_shim_driver_blob(uint32_t *out_len);
+		extern const char *i9100_mali_gl_shim_info_plist(uint32_t *out_len);
+		struct i9100_mali_gl_shim_diag_shadow {
+			uint32_t enabled;
+			uint32_t bundle_switched;
+			uint32_t cow_hits;
+			uint32_t import_ok;
+			uint32_t submit_ok;
+			uint32_t bind_ok;
+			uint32_t driver_bytes;
+			int32_t  cow_error;
+		};
+		extern volatile struct i9100_mali_gl_shim_diag_shadow i9100_mali_gl_shim_diag;
+		unsigned mali_gl_shim = 0U;
+		if (PE_parse_boot_argn("mali_gl_shim", &mali_gl_shim, sizeof(mali_gl_shim)) &&
+		    mali_gl_shim == 1U) {
+			i9100_mali_gl_shim_diag.enabled = 1U;
+			if (mountlist.tqh_first && !(mountlist.tqh_first->mnt_flag & MNT_RDONLY)) {
+				vnode_t ext_dvp = NULLVP;
+				vnode_t bdl_dvp = NULLVP;
+				int serr = vnode_lookup("/System/Library/Extensions", 0, &ext_dvp, &context);
+				if (serr == 0 && ext_dvp != NULLVP) {
+					char bdl_name[] = "I9100MaliGLDriver.bundle";
+					struct componentname cn;
+					struct vnode_attr va;
+					bzero(&cn, sizeof(cn));
+					cn.cn_nameiop = CREATE;
+					cn.cn_flags = ISLASTCN;
+					cn.cn_context = &context;
+					cn.cn_pnbuf = bdl_name;
+					cn.cn_pnlen = sizeof(bdl_name);
+					cn.cn_nameptr = bdl_name;
+					cn.cn_namelen = (int)(sizeof(bdl_name) - 1U);
+					VATTR_INIT(&va);
+					VATTR_SET(&va, va_uid, 0);
+					VATTR_SET(&va, va_gid, 0);
+					VATTR_SET(&va, va_mode, 0755);
+					VATTR_SET(&va, va_type, VDIR);
+					serr = VNOP_MKDIR(ext_dvp, &bdl_dvp, &cn, &va, &context);
+					if (bdl_dvp != NULLVP)
+						vnode_put(bdl_dvp);
+					vnode_put(ext_dvp);
+					if (serr == EEXIST)
+						serr = 0;
+				}
+				if (serr == 0) {
+					uint32_t drv_len = 0U;
+					const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
+					vnode_t vp = NULLVP;
+					serr = vnode_open("/System/Library/Extensions/I9100MaliGLDriver.bundle/I9100MaliGLDriver",
+					                  (O_CREAT | FWRITE | O_NOFOLLOW), 0755, 0, &vp, &context);
+					if (serr == 0 && vp != NULLVP) {
+						int resid = 0;
+						(void)vnode_setsize(vp, (off_t)0, 0, &context);
+						serr = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)drv, (int)drv_len, (off_t)0,
+						               UIO_SYSSPACE, 0, context.vc_ucred, &resid, kernproc);
+						(void)vnode_close(vp, FWRITE, &context);
+						if (serr == 0 && resid == 0)
+							i9100_mali_gl_shim_diag.cow_hits++;
+					}
+				}
+				if (serr == 0) {
+					uint32_t pl_len = 0U;
+					const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
+					vnode_t vp = NULLVP;
+					serr = vnode_open("/System/Library/Extensions/I9100MaliGLDriver.bundle/Info.plist",
+					                  (O_CREAT | FWRITE | O_NOFOLLOW), 0644, 0, &vp, &context);
+					if (serr == 0 && vp != NULLVP) {
+						int resid = 0;
+						(void)vnode_setsize(vp, (off_t)0, 0, &context);
+						serr = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)pl, (int)pl_len, (off_t)0,
+						               UIO_SYSSPACE, 0, context.vc_ucred, &resid, kernproc);
+						(void)vnode_close(vp, FWRITE, &context);
+						if (serr == 0 && resid == 0)
+							i9100_mali_gl_shim_diag.cow_hits++;
+					}
+				}
+				i9100_mali_gl_shim_diag.cow_error = serr;
+				printf("i9100 mali_gl_shim: leo_cow stage err=%d cow_hits=%u bytes=%u\n",
+				       serr, (unsigned)i9100_mali_gl_shim_diag.cow_hits,
+				       (unsigned)i9100_mali_gl_shim_diag.driver_bytes);
+			} else {
+				i9100_mali_gl_shim_diag.cow_error = EROFS;
+				printf("i9100 mali_gl_shim: rootfs RO, skipped leo_cow stage\n");
+			}
+		}
+	}
+#endif
 
 #if NFSCLIENT
 	if (netboot) {

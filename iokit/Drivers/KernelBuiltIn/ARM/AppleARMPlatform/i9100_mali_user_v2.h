@@ -41,6 +41,8 @@ extern "C" {
 #define I9100_MALI_SELECTOR_BO_OP          1u
 #define I9100_MALI_SELECTOR_SUBMIT_BATCH   2u
 #define I9100_MALI_SELECTOR_QUERY_FENCE    3u
+/* Phase G1 / Wave 37B extension selector */
+#define I9100_MALI_SELECTOR_BIND_SCANOUT   4u
 
 /* =========================================================================
  * Wire Limits & Alignment Constraints
@@ -79,7 +81,8 @@ typedef enum i9100_mali_v2_status {
     I9100_MALI_V2_ERR_QUARANTINED      = -18,
     I9100_MALI_V2_ERR_SUSPENDED        = -19,
     I9100_MALI_V2_ERR_TIMEOUT          = -20,
-    I9100_MALI_V2_ERR_HW_FAIL          = -21
+    I9100_MALI_V2_ERR_HW_FAIL          = -21,
+    I9100_MALI_V2_ERR_BAD_SURFACE_ID   = -22
 } i9100_mali_v2_status_t;
 
 /* =========================================================================
@@ -95,18 +98,23 @@ typedef struct i9100_mali_v2_rect {
 I9100_MALI_V2_STATIC_ASSERT(rect_size, sizeof(i9100_mali_v2_rect_t) == 16u);
 
 /* =========================================================================
- * Selector 1: BO_CREATE / BO_DESTROY
+ * Selector 1: BO_CREATE / BO_DESTROY / BO_IMPORT_IOSURFACE
  * ========================================================================= */
 #define I9100_MALI_BO_OP_CREATE            1u
 #define I9100_MALI_BO_OP_DESTROY           2u
+#define I9100_MALI_BO_OP_IMPORT_IOSURFACE  3u  /* bo_handle carries IOSurfaceID */
 
 #define I9100_MALI_BO_TYPE_LINEAR_BGRA8888 1u
 #define I9100_MALI_BO_TYPE_GENERIC_DATA    2u
 
-#define I9100_MALI_BO_FLAG_CPU_MAPPABLE    (1u << 0)
-#define I9100_MALI_BO_FLAG_STRIDE_64B      (1u << 1)
-#define I9100_MALI_BO_FLAG_VALID_MASK      (I9100_MALI_BO_FLAG_CPU_MAPPABLE | \
-                                            I9100_MALI_BO_FLAG_STRIDE_64B)
+#define I9100_MALI_BO_FLAG_CPU_MAPPABLE       (1u << 0)
+#define I9100_MALI_BO_FLAG_STRIDE_64B         (1u << 1)
+#define I9100_MALI_BO_FLAG_IOSURFACE_SCANOUT  (1u << 2)
+#define I9100_MALI_BO_FLAG_VALID_MASK         (I9100_MALI_BO_FLAG_CPU_MAPPABLE | \
+                                               I9100_MALI_BO_FLAG_STRIDE_64B)
+#define I9100_MALI_BO_FLAG_IMPORT_VALID_MASK  (I9100_MALI_BO_FLAG_CPU_MAPPABLE | \
+                                               I9100_MALI_BO_FLAG_STRIDE_64B | \
+                                               I9100_MALI_BO_FLAG_IOSURFACE_SCANOUT)
 
 typedef struct i9100_mali_v2_bo_req {
     uint32_t version;
@@ -206,6 +214,31 @@ I9100_MALI_V2_STATIC_ASSERT(query_fence_req_size,   sizeof(i9100_mali_v2_query_f
 I9100_MALI_V2_STATIC_ASSERT(query_fence_reply_size, sizeof(i9100_mali_v2_query_fence_reply_t) == 32u);
 
 /* =========================================================================
+ * Selector 4: BIND_SCANOUT (Phase G1 zero-copy display_zc bridge)
+ * ========================================================================= */
+#define I9100_MALI_BIND_SCANOUT_FLAG_NONCACHEABLE  (1u << 0)
+#define I9100_MALI_BIND_SCANOUT_FLAG_VALID_MASK    I9100_MALI_BIND_SCANOUT_FLAG_NONCACHEABLE
+
+typedef struct i9100_mali_v2_bind_scanout_req {
+    uint32_t version;
+    uint32_t flags;
+    uint32_t surface_id;
+    uint32_t dst_bo_handle;
+    uint64_t acquire_fence;
+    uint64_t reserved0;
+} i9100_mali_v2_bind_scanout_req_t;
+
+typedef struct i9100_mali_v2_bind_scanout_reply {
+    uint32_t version;
+    int32_t  status;
+    uint64_t bound_phys;
+    uint64_t reserved0;
+} i9100_mali_v2_bind_scanout_reply_t;
+
+I9100_MALI_V2_STATIC_ASSERT(bind_scanout_req_size,   sizeof(i9100_mali_v2_bind_scanout_req_t)   == 32u);
+I9100_MALI_V2_STATIC_ASSERT(bind_scanout_reply_size, sizeof(i9100_mali_v2_bind_scanout_reply_t) == 24u);
+
+/* =========================================================================
  * Inline Wire Validation Helpers
  * ========================================================================= */
 
@@ -268,6 +301,51 @@ static inline int i9100_mali_v2_validate_bo_req(const i9100_mali_v2_bo_req_t *re
         }
         if (out_resolved_bytes != NULL) {
             *out_resolved_bytes = 0u;
+        }
+        return I9100_MALI_V2_OK;
+    }
+
+    if (req->op == I9100_MALI_BO_OP_IMPORT_IOSURFACE) {
+        uint32_t align;
+        uint32_t min_row_bytes;
+        uint64_t surface_bytes;
+        uint64_t final_bytes;
+
+        if (req->bo_handle == 0u) {
+            return I9100_MALI_V2_ERR_BAD_SURFACE_ID;
+        }
+        if (req->bo_type != I9100_MALI_BO_TYPE_LINEAR_BGRA8888) {
+            return I9100_MALI_V2_ERR_BAD_TYPE;
+        }
+        if ((req->flags & ~I9100_MALI_BO_FLAG_IMPORT_VALID_MASK) != 0u) {
+            return I9100_MALI_V2_ERR_BAD_FLAGS;
+        }
+        if (req->width < I9100_MALI_V2_MIN_DIM || req->width > I9100_MALI_V2_MAX_DIM ||
+            req->height < I9100_MALI_V2_MIN_DIM || req->height > I9100_MALI_V2_MAX_DIM) {
+            return I9100_MALI_V2_ERR_BAD_DIM;
+        }
+        align = ((req->flags & I9100_MALI_BO_FLAG_STRIDE_64B) != 0u)
+                    ? I9100_MALI_V2_STRIDE_ALIGN_64
+                    : I9100_MALI_V2_STRIDE_ALIGN_8;
+        min_row_bytes = req->width * I9100_MALI_V2_BGRA8888_BPP;
+        if (req->stride == 0u || (req->stride & (align - 1u)) != 0u ||
+            req->stride < min_row_bytes) {
+            return I9100_MALI_V2_ERR_BAD_STRIDE;
+        }
+        surface_bytes = (uint64_t)req->stride * (uint64_t)req->height;
+        if (surface_bytes > (uint64_t)I9100_MALI_V2_BO_MAX_BYTES) {
+            return I9100_MALI_V2_ERR_TOO_LARGE;
+        }
+        if (req->size_bytes == 0u) {
+            final_bytes = surface_bytes;
+        } else if (req->size_bytes < surface_bytes ||
+                   req->size_bytes > (uint64_t)I9100_MALI_V2_BO_MAX_BYTES) {
+            return I9100_MALI_V2_ERR_BAD_SIZE;
+        } else {
+            final_bytes = req->size_bytes;
+        }
+        if (out_resolved_bytes != NULL) {
+            *out_resolved_bytes = final_bytes;
         }
         return I9100_MALI_V2_OK;
     }
@@ -452,6 +530,30 @@ static inline int i9100_mali_v2_validate_query_fence_req(
         if (req->timeout_ms != 0u) {
             return I9100_MALI_V2_ERR_BAD_TIMEOUT;
         }
+    }
+    return I9100_MALI_V2_OK;
+}
+
+static inline int i9100_mali_v2_validate_bind_scanout_req(
+    const i9100_mali_v2_bind_scanout_req_t *req)
+{
+    if (req == NULL) {
+        return I9100_MALI_V2_ERR_NULL_PTR;
+    }
+    if (req->version != I9100_MALI_ABI_V2_VERSION) {
+        return I9100_MALI_V2_ERR_BAD_VERSION;
+    }
+    if ((req->flags & ~I9100_MALI_BIND_SCANOUT_FLAG_VALID_MASK) != 0u) {
+        return I9100_MALI_V2_ERR_BAD_FLAGS;
+    }
+    if (req->surface_id == 0u) {
+        return I9100_MALI_V2_ERR_BAD_SURFACE_ID;
+    }
+    if (req->dst_bo_handle == 0u) {
+        return I9100_MALI_V2_ERR_BAD_HANDLE;
+    }
+    if (req->reserved0 != 0u) {
+        return I9100_MALI_V2_ERR_NONZERO_RESERVED;
     }
     return I9100_MALI_V2_OK;
 }

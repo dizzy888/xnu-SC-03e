@@ -6,6 +6,8 @@
  */
 
 #include "i9100_mali_v2.h"
+#include "i9100_mali.h"
+#include "i9100_mali_gl_driver_blob.h"
 
 static const unsigned k_mmu_base[I9100_MALI_MAX_MMU] = {
     0x3000U, 0x4000U, 0x5000U, 0x6000U, 0x7000U
@@ -751,4 +753,353 @@ int i9100_mali_job_complete(struct i9100_mali_bo_table *t, struct i9100_mali_vm 
     if (out_freed_count)
         *out_freed_count = freed;
     return I9100_MALI_OK;
+}
+
+/* ================= 5. Wave 37B-1 GL Shim Blob & Diag ================= */
+
+volatile struct i9100_mali_gl_shim_diag i9100_mali_gl_shim_diag = {
+    0U, 0U, 0U, 0U, 0U, 0U, I9100_MALI_GL_DRIVER_BLOB_SIZE, 0
+};
+
+const uint8_t *i9100_mali_gl_shim_driver_blob(uint32_t *out_len)
+{
+    if (out_len)
+        *out_len = I9100_MALI_GL_DRIVER_BLOB_SIZE;
+    return i9100_mali_gl_driver_blob;
+}
+
+const char *i9100_mali_gl_shim_info_plist(uint32_t *out_len)
+{
+    if (out_len)
+        *out_len = (uint32_t)(sizeof(i9100_mali_gl_driver_info_plist) - 1U);
+    return i9100_mali_gl_driver_info_plist;
+}
+
+/* ================= 6. Wave 37B-1 Real 4-PP Hilbert Exec ============== */
+
+#define V2_GPU     I9100_MALI_GPU
+#define V2_CMU     I9100_MALI_CMU
+#define V2_PMU     I9100_MALI_PMU
+#define V2_SRC     0xC22CU
+#define V2_DIV     0xC52CU
+#define V2_DIVSTAT 0xC62CU
+#define V2_GATE    0xC92CU
+#define V2_DOMAIN  0x3C60U
+#define V2_GP_ERR  ((1U<<2)|(1U<<5)|(1U<<6)|(1U<<9)|(1U<<10)|(1U<<11)|(1U<<13)|(1U<<14)|(7U<<20))
+#define V2_PP_ERR  ((15U<<2)|(15U<<8))
+
+static const unsigned k_v2_pp_base[I9100_MALI_MAX_PP] = {
+    0x8000U, 0xA000U, 0xC000U, 0xE000U
+};
+
+static uint32_t v2_rd(const struct i9100_mali_io *io, unsigned r, unsigned o)
+{
+    return io->read(io->cookie, r, o);
+}
+
+static void v2_wr(const struct i9100_mali_io *io, unsigned r, unsigned o, uint32_t v)
+{
+    io->write(io->cookie, r, o, v);
+}
+
+static void v2_upd(const struct i9100_mali_io *io, unsigned r, unsigned o, uint32_t mask, uint32_t v)
+{
+    v2_wr(io, r, o, (v2_rd(io, r, o) & ~mask) | (v & mask));
+}
+
+static int v2_wait(const struct i9100_mali_io *io, unsigned r, unsigned o,
+                   uint32_t mask, uint32_t val, unsigned attempts)
+{
+    for (unsigned n = 0; n < attempts; n++) {
+        if ((v2_rd(io, r, o) & mask) == val)
+            return 1;
+        io->delay_us(io->cookie, 10U);
+    }
+    return 0;
+}
+
+static int v2_pmic_set(const struct i9100_mali_io *io, unsigned reg, uint8_t value)
+{
+    uint8_t check = 0;
+    return io->pmic_write(io->cookie, reg, value) &&
+           io->pmic_read(io->cookie, reg, &check) &&
+           check == value;
+}
+
+static int v2_reset_cores(const struct i9100_mali_io *io)
+{
+    v2_wr(io, V2_GPU, 0x2CU, 0U);
+    v2_wr(io, V2_GPU, 0x28U, 1U << 19);
+    v2_wr(io, V2_GPU, 0x20U, 1U << 10);
+    if (!v2_wait(io, V2_GPU, 0x24U, 1U << 19, 1U << 19, 100U))
+        return 0;
+    v2_wr(io, V2_GPU, 0x28U, 0x7FFFFFU);
+    for (unsigned i = 0; i < I9100_MALI_MAX_PP; i++) {
+        unsigned base = k_v2_pp_base[i];
+        v2_wr(io, V2_GPU, base + 0x1028U, 0U);
+        v2_wr(io, V2_GPU, base + 0x1020U, 0x1FFFU);
+        v2_wr(io, V2_GPU, base + 0x100CU, 1U << 7);
+        if (!v2_wait(io, V2_GPU, base + 0x1020U, 0x1FFFU, 1U << 12, 100U) ||
+            !v2_wait(io, V2_GPU, base + 0x1008U, 1U, 0U, 100U))
+            return 0;
+        v2_wr(io, V2_GPU, base + 0x1024U, 0x1FFFU);
+    }
+    return 1;
+}
+
+static int v2_stop_bus(const struct i9100_mali_io *io)
+{
+    v2_wr(io, V2_GPU, 0x2CU, 0U);
+    v2_wr(io, V2_GPU, 0x20U, 1U << 9);
+    for (unsigned i = 0; i < I9100_MALI_MAX_PP; i++) {
+        v2_wr(io, V2_GPU, k_v2_pp_base[i] + 0x1028U, 0U);
+        v2_wr(io, V2_GPU, k_v2_pp_base[i] + 0x100CU, 1U);
+    }
+    int ok = v2_wait(io, V2_GPU, 0x68U, 1U << 2, 1U << 2, 100U);
+    for (unsigned i = 0; i < I9100_MALI_MAX_PP; i++) {
+        if (!v2_wait(io, V2_GPU, k_v2_pp_base[i] + 0x1008U, 1U << 4, 1U << 4, 100U))
+            ok = 0;
+    }
+    return ok;
+}
+
+static uint32_t v2_gpu_adapter_read(void *cookie, unsigned off)
+{
+    const struct i9100_mali_io *io = (const struct i9100_mali_io *)cookie;
+    return io->read(io->cookie, V2_GPU, off);
+}
+
+static void v2_gpu_adapter_write(void *cookie, unsigned off, uint32_t val)
+{
+    const struct i9100_mali_io *io = (const struct i9100_mali_io *)cookie;
+    io->write(io->cookie, V2_GPU, off, val);
+}
+
+static void v2_gpu_adapter_delay(void *cookie, unsigned us)
+{
+    const struct i9100_mali_io *io = (const struct i9100_mali_io *)cookie;
+    io->delay_us(io->cookie, us);
+}
+
+static void v2_gpu_adapter_barrier(void *cookie)
+{
+    const struct i9100_mali_io *io = (const struct i9100_mali_io *)cookie;
+    io->barrier(io->cookie);
+}
+
+int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
+                           const struct i9100_mali_v2_exec_params *p,
+                           struct i9100_mali_v2_exec_result *out_res)
+{
+    struct i9100_mali_v2_exec_result res;
+    res.error = 0;
+    res.stop_bus_failed = 0U;
+    res.gp_irq = 0U;
+    res.pp_done_mask = 0U;
+    res.mmu_fault_mask = 0U;
+    res.clock_mhz = 0U;
+
+    if (!io || !io->read || !io->write || !io->pmic_read || !io->pmic_write ||
+        !io->delay_us || !io->barrier || !p || !p->pd_pa || (p->pd_pa & 0xFFFU) ||
+        !p->plbu_start_va || p->plbu_end_va <= p->plbu_start_va ||
+        !p->heap_start_va || p->heap_end_va <= p->heap_start_va ||
+        !p->clear_rsw_va || !p->target_va) {
+        res.error = I9100_MALI_ERR_INVAL;
+        if (out_res) *out_res = res;
+        return res.error;
+    }
+
+    uint8_t control = 0, voltage = 0;
+    if (!io->pmic_read(io->cookie, 0x2AU, &control) || !io->pmic_read(io->cookie, 0x2BU, &voltage)) {
+        res.error = -2;
+        if (out_res) *out_res = res;
+        return res.error;
+    }
+    if (voltage > 63U) {
+        res.error = -3;
+        if (out_res) *out_res = res;
+        return res.error;
+    }
+    unsigned old_domain = v2_rd(io, V2_PMU, V2_DOMAIN) & 7U;
+    unsigned old_status = v2_rd(io, V2_PMU, V2_DOMAIN + 4U) & 7U;
+    if ((old_status != 0U && old_status != 7U) || old_domain != old_status) {
+        res.error = -5;
+        if (out_res) *out_res = res;
+        return res.error;
+    }
+    unsigned old_src = v2_rd(io, V2_CMU, V2_SRC);
+    unsigned old_div = v2_rd(io, V2_CMU, V2_DIV);
+    unsigned old_gate = v2_rd(io, V2_CMU, V2_GATE);
+
+    uint32_t pll = v2_rd(io, V2_CMU, 0x14108U);
+    uint32_t parent = 24000000U;
+    if (v2_rd(io, V2_CMU, 0x14200U) & (1U << 8)) {
+        unsigned m = (pll >> 16) & 1023U;
+        unsigned pd = (pll >> 8) & 63U;
+        unsigned shift = pll & 7U;
+        if ((pll & 0xA0000000U) != 0xA0000000U || !m || !pd) {
+            res.error = -4;
+            if (out_res) *out_res = res;
+            return res.error;
+        }
+        uint64_t hz = (24000000ULL * m) / ((uint64_t)pd << (shift ? shift - 1U : 0U));
+        if (hz < 100000000ULL || hz > 1600000000ULL) {
+            res.error = -4;
+            if (out_res) *out_res = res;
+            return res.error;
+        }
+        parent = (uint32_t)hz;
+    }
+    unsigned divisor = p->use_267_mhz ? ((parent + 266999999U) / 267000000U)
+                                      : ((parent + 159999999U) / 160000000U);
+    if (!divisor || divisor > 16U) {
+        res.error = -4;
+        if (out_res) *out_res = res;
+        return res.error;
+    }
+
+    int error = 0;
+    int owns_hw = 0;
+    if (!(control & 1U) || voltage < 4U || voltage > 9U) {
+        if (!v2_pmic_set(io, 0x2BU, 7U)) { error = -2; goto restore; }
+    }
+    if (!v2_pmic_set(io, 0x2AU, (uint8_t)(control | 1U))) { error = -2; goto restore; }
+    io->delay_us(io->cookie, 1000U);
+
+    v2_upd(io, V2_CMU, V2_GATE, 1U, 0U);
+    v2_upd(io, V2_CMU, V2_DIV, 15U, divisor - 1U);
+    if (!v2_wait(io, V2_CMU, V2_DIVSTAT, 1U, 0U, 100U)) { error = -4; goto restore; }
+    v2_upd(io, V2_CMU, V2_SRC, 0x101U, 0U);
+    io->delay_us(io->cookie, 10U);
+    if ((v2_rd(io, V2_CMU, V2_SRC) & 0x101U) || (v2_rd(io, V2_CMU, V2_DIV) & 15U) != divisor - 1U) {
+        error = -4; goto restore;
+    }
+    v2_upd(io, V2_CMU, V2_GATE, 1U, 1U);
+    res.clock_mhz = (parent / divisor + 500000U) / 1000000U;
+
+    v2_upd(io, V2_PMU, V2_DOMAIN, 7U, 7U);
+    if (!v2_wait(io, V2_PMU, V2_DOMAIN + 4U, 7U, 7U, 1000U)) { error = -5; goto restore; }
+    if ((v2_rd(io, V2_GPU, 0x6CU) >> 16) != 0x0B07U) { error = -6; goto restore; }
+    for (unsigned i = 0; i < I9100_MALI_MAX_PP; i++) {
+        if ((v2_rd(io, V2_GPU, k_v2_pp_base[i] + 0x1000U) >> 16) != 0xCD07U) {
+            error = -6; goto restore;
+        }
+    }
+    owns_hw = 1;
+
+    if (!v2_reset_cores(io)) { error = -8; goto restore; }
+
+    struct i9100_mali_gpu_io gio;
+    gio.cookie = (void *)io;
+    gio.read = v2_gpu_adapter_read;
+    gio.write = v2_gpu_adapter_write;
+    gio.delay_us = v2_gpu_adapter_delay;
+    gio.barrier = v2_gpu_adapter_barrier;
+
+    error = i9100_mali_hw_l2_flush(&gio);
+    if (error != I9100_MALI_OK) goto restore;
+    v2_wr(io, V2_GPU, 0x101CU, 3U);
+    v2_wr(io, V2_GPU, 0x1018U, 0x1CU);
+
+    error = i9100_mali_hw_mmu_init_all(&gio, p->pd_pa);
+    if (error != I9100_MALI_OK) goto restore;
+
+    /* Stage 1: GP (VS + PLBU or PLBU-only clear) */
+    io->barrier(io->cookie);
+    v2_wr(io, V2_GPU, 0x00U, p->has_vs ? p->vs_start_va : 0U);
+    v2_wr(io, V2_GPU, 0x04U, p->has_vs ? p->vs_end_va : 0U);
+    v2_wr(io, V2_GPU, 0x08U, p->plbu_start_va);
+    v2_wr(io, V2_GPU, 0x0CU, p->plbu_end_va);
+    v2_wr(io, V2_GPU, 0x10U, p->heap_start_va);
+    v2_wr(io, V2_GPU, 0x14U, p->heap_end_va);
+    v2_wr(io, V2_GPU, 0x20U, 1U << 4);
+    v2_wr(io, V2_GPU, 0x20U, p->has_vs ? 3U : 2U);
+
+    unsigned done_bits = p->has_vs ? 3U : 2U;
+    unsigned iter;
+    for (iter = 0U; iter < 50000U; iter++) {
+        res.gp_irq = v2_rd(io, V2_GPU, 0x24U);
+        res.mmu_fault_mask = i9100_mali_hw_mmu_fault_mask(&gio, 0);
+        if (res.mmu_fault_mask || (res.gp_irq & V2_GP_ERR)) {
+            error = res.mmu_fault_mask ? I9100_MALI_ERR_MMU_FAULT : -11;
+            goto restore;
+        }
+        if ((res.gp_irq & done_bits) == done_bits && !(v2_rd(io, V2_GPU, 0x68U) & 10U))
+            break;
+        io->delay_us(io->cookie, 10U);
+    }
+    if (iter == 50000U) { error = -11; goto restore; }
+    v2_wr(io, V2_GPU, 0x28U, 0x7FFFFFU);
+    error = i9100_mali_hw_l2_flush(&gio);
+    if (error != I9100_MALI_OK) goto restore;
+
+    /* Stage 2: 4-PP Hilbert Parallel Rasterization */
+    for (unsigned core = 0; core < I9100_MALI_MAX_PP; core++) {
+        uint32_t frame_reg[23];
+        uint32_t wb0_reg[12];
+        unsigned base = k_v2_pp_base[core];
+        error = i9100_mali_pack_pp_frame(&p->fb, p->pp_stream_va[core],
+                                         p->clear_rsw_va, p->pp_stack_va[core],
+                                         p->pp_stack_size, p->clear_bgra,
+                                         p->target_va, frame_reg, wb0_reg);
+        if (error != I9100_MALI_OK) goto restore;
+        for (unsigned n = 0; n < 23U; n++)
+            v2_wr(io, V2_GPU, base + n * 4U, frame_reg[n]);
+        for (unsigned n = 0; n < 12U; n++) {
+            v2_wr(io, V2_GPU, base + 0x100U + n * 4U, wb0_reg[n]);
+            v2_wr(io, V2_GPU, base + 0x200U + n * 4U, 0U);
+            v2_wr(io, V2_GPU, base + 0x300U + n * 4U, 0U);
+        }
+    }
+    io->barrier(io->cookie);
+    for (unsigned core = 0; core < I9100_MALI_MAX_PP; core++)
+        v2_wr(io, V2_GPU, k_v2_pp_base[core] + 0x100CU, 1U << 6);
+
+    for (iter = 0U; iter < 50000U; iter++) {
+        res.mmu_fault_mask = i9100_mali_hw_mmu_fault_mask(&gio, 0);
+        if (res.mmu_fault_mask) { error = I9100_MALI_ERR_MMU_FAULT; goto restore; }
+        for (unsigned core = 0; core < I9100_MALI_MAX_PP; core++) {
+            if (res.pp_done_mask & (1U << core)) continue;
+            unsigned base = k_v2_pp_base[core];
+            uint32_t pp_irq = v2_rd(io, V2_GPU, base + 0x1020U);
+            if (pp_irq & V2_PP_ERR) { error = -12; goto restore; }
+            if ((pp_irq & 1U) && !(v2_rd(io, V2_GPU, base + 0x1008U) & 1U))
+                res.pp_done_mask |= (1U << core);
+        }
+        if (res.pp_done_mask == 0xFU)
+            break;
+        io->delay_us(io->cookie, 10U);
+    }
+    if (res.pp_done_mask != 0xFU) { error = -12; goto restore; }
+
+    for (unsigned core = 0; core < I9100_MALI_MAX_PP; core++)
+        v2_wr(io, V2_GPU, k_v2_pp_base[core] + 0x1024U, 0x1FFFU);
+    error = i9100_mali_hw_l2_flush(&gio);
+    io->barrier(io->cookie);
+
+restore:
+    if (owns_hw && !v2_stop_bus(io)) {
+        res.stop_bus_failed = 1U;
+        if (!error) error = I9100_MALI_ERR_QUARANTINED;
+    } else {
+        v2_upd(io, V2_PMU, V2_DOMAIN, 7U, 0U);
+        if (v2_wait(io, V2_PMU, V2_DOMAIN + 4U, 7U, 0U, 1000U)) {
+            v2_upd(io, V2_CMU, V2_GATE, 1U, 0U);
+            v2_upd(io, V2_CMU, V2_SRC, 0x101U, old_src);
+            v2_upd(io, V2_CMU, V2_DIV, 15U, old_div);
+            (void)v2_wait(io, V2_CMU, V2_DIVSTAT, 1U, 0U, 100U);
+            (void)v2_pmic_set(io, 0x2AU, (uint8_t)(control & ~1U));
+            (void)v2_pmic_set(io, 0x2BU, voltage);
+            (void)v2_pmic_set(io, 0x2AU, control);
+            v2_upd(io, V2_CMU, V2_GATE, 1U, old_gate);
+            v2_upd(io, V2_PMU, V2_DOMAIN, 7U, old_domain);
+            (void)v2_wait(io, V2_PMU, V2_DOMAIN + 4U, 7U, old_status, 1000U);
+        } else {
+            v2_upd(io, V2_CMU, V2_GATE, 1U, 0U);
+        }
+    }
+
+    res.error = error;
+    if (out_res) *out_res = res;
+    return error;
 }

@@ -31,6 +31,17 @@ void ios7i9100_display_register_fence_hooks(ios7i9100_mali_fence_wait_fn wait_fn
 int ios7i9100_display_set_surface_zc(uint32_t surface_id, uint32_t phys_addr,
                                      uint64_t acquire_fence, uint64_t release_fence,
                                      uint32_t is_non_cacheable);
+int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
+                                           uint32_t mark_scanout_nc,
+                                           uint32_t *out_page_pas,
+                                           uint32_t max_pages,
+                                           uint32_t *out_page_count,
+                                           uint32_t *out_width,
+                                           uint32_t *out_height,
+                                           uint32_t *out_stride,
+                                           uint32_t *out_alloc_bytes,
+                                           uint32_t *out_phys_base,
+                                           void **out_retained_desc);
 #endif
 #ifdef __cplusplus
 }

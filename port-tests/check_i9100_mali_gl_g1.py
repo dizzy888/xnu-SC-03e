@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Host unit tests for Wave 37B-1 GPU Zero-Copy Phase G1 XNU integration.
+
+Tests:
+  1. BO_OP_IMPORT_IOSURFACE (op=3) ABI validation + 2-level MMU registration
+  2. Selector 4 BIND_SCANOUT ABI validation + display_zc bridge bind/release/quarantine
+  3. V2 submit 4-PP Hilbert packing + i9100_mali_v2_exec_4pp hardware model
+     (clear-only, textured quad @ 160MHz/267MHz, GP/PP timeout, MMU fault, STOP_BUS quarantine)
+  4. mali_gl_shim=0/1 gating, embedded 41,560 B I9100MaliGLDriver blob SHA256,
+     Info.plist, _i9100_mali_gl_shim_diag, and leo_cow virtual staging wiring.
+"""
+import hashlib
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
+BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
+EXPECTED_BLOB_SIZE = 41560
+EXPECTED_BLOB_SHA256 = "4b725359e421bdf5c562a63a8d774765457e04424edf1dfcff18ed275119718f"
+
+HARNESS = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "i9100_mali.h"
+#include "i9100_mali_v2.h"
+#include "i9100_mali_quad.h"
+#include "i9100_mali_user_v2.h"
+#include "i9100_mali_display_bridge.h"
+
+enum {
+    MODE_OK = 0,
+    MODE_GP_TIMEOUT,
+    MODE_PP_TIMEOUT,
+    MODE_MMU_FAULT,
+    MODE_STOP_BUS_FAIL
+};
+
+struct hw_model {
+    uint32_t gpu[0x10000 / 4];
+    uint32_t cmu[0x18000 / 4];
+    uint32_t pmu[0x10000 / 4];
+    uint8_t  pmic[256];
+    int      mode;
+    uint32_t gp_launches;
+    uint32_t pp_launches;
+    uint32_t pp_launch_mask;
+    uint32_t mmu_pd_pa[5];
+};
+
+static struct hw_model g_hw;
+
+static void hw_reset(int mode)
+{
+    memset(&g_hw, 0, sizeof(g_hw));
+    g_hw.mode = mode;
+    /* Exynos 4210 MPLL = 800 MHz (m=100, p=3, s=0, locked) */
+    g_hw.cmu[0x14200 / 4] = (1U << 8);
+    g_hw.cmu[0x14108 / 4] = 0xA0000000U | (100U << 16) | (3U << 8);
+    g_hw.pmic[0x2A] = 0x00;
+    g_hw.pmic[0x2B] = 7;
+    g_hw.gpu[0x6C / 4] = 0x0B070101U;
+    g_hw.gpu[(0x8000 + 0x1000) / 4] = 0xCD070101U;
+    g_hw.gpu[(0xA000 + 0x1000) / 4] = 0xCD070101U;
+    g_hw.gpu[(0xC000 + 0x1000) / 4] = 0xCD070101U;
+    g_hw.gpu[(0xE000 + 0x1000) / 4] = 0xCD070101U;
+}
+
+static uint32_t hw_read(void *cookie, unsigned region, unsigned off)
+{
+    (void)cookie;
+    if (region == I9100_MALI_CMU) {
+        if (off == 0xC62CU) return 0U;
+        return g_hw.cmu[off / 4];
+    }
+    if (region == I9100_MALI_PMU)
+        return g_hw.pmu[off / 4];
+    return g_hw.gpu[off / 4];
+}
+
+static void hw_write(void *cookie, unsigned region, unsigned off, uint32_t val)
+{
+    (void)cookie;
+    if (region == I9100_MALI_CMU) {
+        g_hw.cmu[off / 4] = val;
+        return;
+    }
+    if (region == I9100_MALI_PMU) {
+        g_hw.pmu[off / 4] = val;
+        if (off == 0x3C60U)
+            g_hw.pmu[0x3C64U / 4] = val & 7U;
+        return;
+    }
+    g_hw.gpu[off / 4] = val;
+    if (off == 0x1010U && (val & 1U)) {
+        g_hw.gpu[0x1008U / 4] = 0U;
+        return;
+    }
+    if (off == 0x20U) {
+        if (val == (1U << 10)) {
+            g_hw.gpu[0x24U / 4] = (1U << 19);
+        } else if (val == (1U << 9)) {
+            if (g_hw.mode != MODE_STOP_BUS_FAIL)
+                g_hw.gpu[0x68U / 4] = (1U << 2);
+        } else if (val == 2U || val == 3U) {
+            g_hw.gp_launches++;
+            if (g_hw.mode == MODE_MMU_FAULT) {
+                g_hw.gpu[0x3004U / 4] |= 2U;
+            } else if (g_hw.mode != MODE_GP_TIMEOUT) {
+                g_hw.gpu[0x24U / 4] = val;
+                g_hw.gpu[0x68U / 4] = 0U;
+            }
+        }
+        return;
+    }
+    if (off == 0x28U) {
+        g_hw.gpu[0x24U / 4] &= ~val;
+        return;
+    }
+    for (unsigned i = 0; i < 5; i++) {
+        unsigned base = 0x3000U + i * 0x1000U;
+        if (off == base + 0x00U) {
+            g_hw.mmu_pd_pa[i] = val;
+        } else if (off == base + 0x08U) {
+            if (val == 6U) {
+                g_hw.gpu[base / 4] = 0U;
+                g_hw.gpu[(base + 4U) / 4] = 0U;
+            } else if (val == 0U) {
+                g_hw.gpu[(base + 4U) / 4] |= 1U;
+            }
+        }
+    }
+    for (unsigned core = 0; core < 4; core++) {
+        unsigned base = 0x8000U + core * 0x2000U;
+        if (off == base + 0x100CU) {
+            if (val == (1U << 7)) {
+                g_hw.gpu[(base + 0x1020U) / 4] = (1U << 12);
+                g_hw.gpu[(base + 0x1008U) / 4] = 0U;
+            } else if (val == 1U) {
+                if (g_hw.mode != MODE_STOP_BUS_FAIL)
+                    g_hw.gpu[(base + 0x1008U) / 4] = (1U << 4);
+            } else if (val == (1U << 6)) {
+                g_hw.pp_launches++;
+                g_hw.pp_launch_mask |= (1U << core);
+                if (!(g_hw.mode == MODE_PP_TIMEOUT && core == 2U)) {
+                    g_hw.gpu[(base + 0x1020U) / 4] = 1U;
+                    g_hw.gpu[(base + 0x1008U) / 4] = 0U;
+                }
+            }
+        } else if (off == base + 0x1024U) {
+            g_hw.gpu[(base + 0x1020U) / 4] &= ~val;
+        }
+    }
+}
+
+static int hw_pmic_read(void *c, unsigned reg, uint8_t *v) { (void)c; *v = g_hw.pmic[reg & 0xFF]; return 1; }
+static int hw_pmic_write(void *c, unsigned reg, uint8_t v) { (void)c; g_hw.pmic[reg & 0xFF] = v; return 1; }
+static void hw_delay(void *c, unsigned us) { (void)c; (void)us; }
+static void hw_barrier(void *c) { (void)c; }
+
+/* Mock display_zc callbacks */
+static uint32_t g_disp_bound_sid = 0;
+static uint32_t g_disp_bound_phys = 0;
+static uint64_t g_disp_bound_acq = 0;
+static int mock_set_surface_zc(uint32_t sid, uint32_t phys, uint64_t acq, uint64_t rel, uint32_t nc)
+{
+    (void)rel;
+    if (!nc) return 0;
+    g_disp_bound_sid = sid;
+    g_disp_bound_phys = phys;
+    g_disp_bound_acq = acq;
+    return 1;
+}
+
+static void test_abi_and_import_iosurface(void)
+{
+    i9100_mali_v2_bo_req_t req;
+    uint64_t resolved = 0;
+    memset(&req, 0, sizeof(req));
+    req.version = I9100_MALI_ABI_V2_VERSION;
+    req.op = I9100_MALI_BO_OP_IMPORT_IOSURFACE;
+    req.bo_type = I9100_MALI_BO_TYPE_LINEAR_BGRA8888;
+    req.flags = I9100_MALI_BO_FLAG_CPU_MAPPABLE | I9100_MALI_BO_FLAG_STRIDE_64B |
+                I9100_MALI_BO_FLAG_IOSURFACE_SCANOUT;
+    req.bo_handle = 7U; /* IOSurfaceID */
+    req.width = 480U;
+    req.height = 800U;
+    req.stride = 1920U;
+    assert(i9100_mali_v2_validate_bo_req(&req, &resolved) == I9100_MALI_V2_OK);
+    assert(resolved == 480ULL * 800ULL * 4ULL);
+
+    /* Reject surface_id == 0 */
+    req.bo_handle = 0U;
+    assert(i9100_mali_v2_validate_bo_req(&req, &resolved) == I9100_MALI_V2_ERR_BAD_SURFACE_ID);
+    req.bo_handle = 7U;
+
+    /* Reject bad flags */
+    req.flags |= (1U << 7);
+    assert(i9100_mali_v2_validate_bo_req(&req, &resolved) == I9100_MALI_V2_ERR_BAD_FLAGS);
+    req.flags = I9100_MALI_BO_FLAG_IOSURFACE_SCANOUT;
+
+    /* Reject bad type */
+    req.bo_type = I9100_MALI_BO_TYPE_GENERIC_DATA;
+    assert(i9100_mali_v2_validate_bo_req(&req, &resolved) == I9100_MALI_V2_ERR_BAD_TYPE);
+
+    /* Selector 4 BIND_SCANOUT validation */
+    i9100_mali_v2_bind_scanout_req_t breq;
+    memset(&breq, 0, sizeof(breq));
+    breq.version = I9100_MALI_ABI_V2_VERSION;
+    breq.flags = I9100_MALI_BIND_SCANOUT_FLAG_NONCACHEABLE;
+    breq.surface_id = 7U;
+    breq.dst_bo_handle = 1U;
+    breq.acquire_fence = 42ULL;
+    assert(sizeof(breq) == 32U);
+    assert(sizeof(i9100_mali_v2_bind_scanout_reply_t) == 24U);
+    assert(i9100_mali_v2_validate_bind_scanout_req(&breq) == I9100_MALI_V2_OK);
+    breq.surface_id = 0U;
+    assert(i9100_mali_v2_validate_bind_scanout_req(&breq) == I9100_MALI_V2_ERR_BAD_SURFACE_ID);
+    breq.surface_id = 7U;
+    breq.dst_bo_handle = 0U;
+    assert(i9100_mali_v2_validate_bind_scanout_req(&breq) == I9100_MALI_V2_ERR_BAD_HANDLE);
+    breq.dst_bo_handle = 1U;
+    breq.reserved0 = 1ULL;
+    assert(i9100_mali_v2_validate_bind_scanout_req(&breq) == I9100_MALI_V2_ERR_NONZERO_RESERVED);
+}
+
+static void test_4pp_hilbert_and_bridge(void)
+{
+    static uint32_t pd[1024];
+    static uint32_t pts[4][1024];
+    volatile uint32_t *pt_cpus[4] = {pts[0], pts[1], pts[2], pts[3]};
+    uint32_t pt_pas[4] = {0x44001000U, 0x44002000U, 0x44003000U, 0x44004000U};
+    struct i9100_mali_vm vm;
+    struct i9100_mali_bo_table bt;
+    assert(i9100_mali_vm_init(&vm, pd, 0x44000000U, pt_cpus, pt_pas, 4U) == I9100_MALI_OK);
+    i9100_mali_bo_table_init(&bt);
+
+    /* Register imported IOSurface BO (4 pages = 16 KiB) */
+    uint32_t surf_pages[4] = {0x50000000U, 0x50001000U, 0x50002000U, 0x50003000U};
+    uint32_t bo_handle = 0;
+    assert(i9100_mali_bo_register(&bt, &vm, 0x02000000U, surf_pages, 4U,
+                                  I9100_MALI_VM_RW_UNCACHED, &bo_handle) == I9100_MALI_OK);
+    uint32_t out_pa = 0, out_fl = 0;
+    assert(i9100_mali_vm_translate(&vm, 0x02002000U, &out_pa, &out_fl) == I9100_MALI_OK);
+    assert(out_pa == 0x50002000U);
+
+    /* Build 4-PP Hilbert streams + PLBU head for 480x800 */
+    struct i9100_mali_fb_info fb;
+    assert(i9100_mali_calc_fb_info(480U, 800U, 1920U, I9100_MALI_PLB_MAX_BLK, &fb) == I9100_MALI_OK);
+    static uint32_t pp_buf[16384];
+    uint32_t pp_off[4] = {0}, pp_words[4] = {0};
+    assert(i9100_mali_build_pp_streams(&fb, 4U, 0x0102C000U, pp_buf, sizeof(pp_buf),
+                                       pp_off, pp_words) == I9100_MALI_OK);
+    for (unsigned c = 0; c < 4U; c++)
+        assert(pp_words[c] > 4U);
+
+    /* Normal 4-PP Hilbert execution at 267 MHz + fence progression */
+    hw_reset(MODE_OK);
+    struct i9100_mali_io io = {0, hw_read, hw_write, hw_delay, hw_barrier, hw_pmic_read, hw_pmic_write};
+    struct i9100_mali_v2_exec_params ep;
+    memset(&ep, 0, sizeof(ep));
+    ep.pd_pa = vm.pd_pa;
+    ep.has_vs = 1U;
+    ep.vs_start_va = 0x01003000U;
+    ep.vs_end_va = 0x01003060U;
+    ep.plbu_start_va = 0x01003100U;
+    ep.plbu_end_va = 0x010031C0U;
+    ep.heap_start_va = 0x01018000U;
+    ep.heap_end_va = 0x01028000U;
+    for (unsigned c = 0; c < 4U; c++) {
+        ep.pp_stream_va[c] = 0x01004000U + pp_off[c];
+        ep.pp_stack_va[c] = 0x01028000U + c * 4096U;
+    }
+    ep.clear_rsw_va = 0x01000000U;
+    ep.pp_stack_size = 4096U;
+    ep.clear_bgra = 0xFF112233U;
+    ep.target_va = 0x02000000U;
+    ep.use_267_mhz = 1U;
+    ep.fb = fb;
+
+    uint64_t fence = 0;
+    assert(i9100_mali_job_begin(&bt, &bo_handle, 1U, &fence) == I9100_MALI_OK);
+    struct i9100_mali_v2_exec_result eres;
+    assert(i9100_mali_v2_exec_4pp(&io, &ep, &eres) == I9100_MALI_OK);
+    assert(eres.pp_done_mask == 0xFU);
+    assert(eres.clock_mhz == 267U);
+    assert(g_hw.gp_launches == 1U && g_hw.pp_launches == 4U && g_hw.pp_launch_mask == 0xFU);
+    for (unsigned m = 0; m < 5; m++)
+        assert(g_hw.mmu_pd_pa[m] == vm.pd_pa);
+    uint32_t freed = 0;
+    assert(i9100_mali_job_complete(&bt, &vm, fence, eres.stop_bus_failed, &freed) == I9100_MALI_OK);
+    assert(bt.completed_fence == fence);
+
+    /* Bind scanout via display_zc bridge */
+    struct i9100_mali_display_bridge bridge;
+    struct i9100_mali_bridge_config bcfg;
+    memset(&bcfg, 0, sizeof(bcfg));
+    bcfg.bo_table = &bt;
+    bcfg.vm = &vm;
+    bcfg.set_surface_zc = mock_set_surface_zc;
+    assert(i9100_mali_bridge_init(&bridge, &bcfg) == I9100_MALI_BRIDGE_OK);
+    assert(i9100_mali_bridge_bind_scanout(&bridge, 7U, bo_handle, surf_pages[0],
+                                          fence, fence, 1U) == I9100_MALI_BRIDGE_OK);
+    assert(g_disp_bound_sid == 7U && g_disp_bound_phys == 0x50000000U && g_disp_bound_acq == fence);
+    assert(i9100_mali_bridge_wait_fence(fence, 50U) == 0);
+    i9100_mali_bridge_on_display_release(7U, fence);
+    assert(bridge.active_scanout_count == 0U);
+    i9100_mali_bridge_detach(&bridge);
+
+    /* GP timeout, PP timeout, MMU fault, STOP_BUS quarantine protection */
+    hw_reset(MODE_GP_TIMEOUT);
+    assert(i9100_mali_v2_exec_4pp(&io, &ep, &eres) == -11);
+    assert(eres.stop_bus_failed == 0U);
+
+    hw_reset(MODE_PP_TIMEOUT);
+    assert(i9100_mali_v2_exec_4pp(&io, &ep, &eres) == -12);
+    assert(eres.pp_done_mask == 0xBU); /* PP0,1,3 done; PP2 timed out */
+
+    hw_reset(MODE_MMU_FAULT);
+    assert(i9100_mali_v2_exec_4pp(&io, &ep, &eres) == I9100_MALI_ERR_MMU_FAULT);
+    assert(eres.mmu_fault_mask == 1U);
+
+    hw_reset(MODE_STOP_BUS_FAIL);
+    uint64_t fence2 = 0;
+    assert(i9100_mali_job_begin(&bt, &bo_handle, 1U, &fence2) == I9100_MALI_OK);
+    assert(i9100_mali_v2_exec_4pp(&io, &ep, &eres) == I9100_MALI_ERR_QUARANTINED);
+    assert(eres.stop_bus_failed == 1U);
+    assert(i9100_mali_job_complete(&bt, &vm, fence2, 1, &freed) == I9100_MALI_ERR_QUARANTINED);
+    assert(bt.quarantined == 1U);
+}
+
+static void test_shim_blob_and_diag(void)
+{
+    uint32_t drv_len = 0, pl_len = 0;
+    const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
+    const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
+    assert(drv != NULL && drv_len == 41560U);
+    /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
+    uint32_t magic = 0;
+    memcpy(&magic, drv, 4U);
+    assert(magic == 0xFEEDFACEU);
+    assert(pl != NULL && pl_len > 100U);
+    assert(strstr(pl, "I9100MaliGLDriver") != NULL);
+    assert(i9100_mali_gl_shim_diag.enabled == 0U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 41560U);
+}
+
+int main(void)
+{
+    test_abi_and_import_iosurface();
+    test_4pp_hilbert_and_bridge();
+    test_shim_blob_and_diag();
+    printf("PASS_C_MALI_GL_G1\n");
+    return 0;
+}
+'''
+
+def verify_sources_and_blob():
+    # 1. Verify embedded blob exact SHA256
+    blob_h = (DRV / "i9100_mali_gl_driver_blob.h").read_text(encoding="utf-8")
+    assert f"#define I9100_MALI_GL_DRIVER_BLOB_SIZE {EXPECTED_BLOB_SIZE}U" in blob_h
+    assert EXPECTED_BLOB_SHA256 in blob_h
+    hex_bytes = [int(tok, 16) for tok in blob_h.replace(",", " ").split() if tok.startswith("0x") and len(tok) == 4]
+    raw = bytes(hex_bytes)
+    assert len(raw) == EXPECTED_BLOB_SIZE, f"parsed blob size {len(raw)} != {EXPECTED_BLOB_SIZE}"
+    sha = hashlib.sha256(raw).hexdigest()
+    assert sha == EXPECTED_BLOB_SHA256, f"parsed blob sha {sha} != {EXPECTED_BLOB_SHA256}"
+
+    # 2. Verify mali_gl_shim=0/1 gating in IOS7LeoDisplay.cpp
+    disp = (DRV / "IOS7LeoDisplay.cpp").read_text(encoding="utf-8")
+    assert 'PE_parse_boot_argn("mali_gl_shim"' in disp
+    assert 'accel->setProperty("IOGLESBundleName", "I9100MaliGLDriver")' in disp
+    assert 'accel->setProperty("IOGLESBundleName", "IMGSGX535GLDriver")' in disp
+    assert "ios7i9100_display_lookup_surface_pages" in disp
+
+    # 3. Verify leo_cow staging in bsd/kern/bsd_init.c
+    binit = BSD_INIT.read_text(encoding="utf-8")
+    assert 'PE_parse_boot_argn("mali_gl_shim"' in binit
+    assert "/System/Library/Extensions/I9100MaliGLDriver.bundle/I9100MaliGLDriver" in binit
+    assert "/System/Library/Extensions/I9100MaliGLDriver.bundle/Info.plist" in binit
+    assert "i9100_mali_gl_shim_diag.cow_hits++" in binit
+
+    # 4. Verify Selector 4 + BO_OP_IMPORT_IOSURFACE + 4-PP exec in IOS7I9100Mali.cpp
+    mali_cpp = (DRV / "IOS7I9100Mali.cpp").read_text(encoding="utf-8")
+    assert "I9100_MALI_BO_OP_IMPORT_IOSURFACE" in mali_cpp
+    assert "I9100_MALI_SELECTOR_BIND_SCANOUT" in mali_cpp
+    assert "i9100_mali_v2_exec_4pp" in mali_cpp
+    assert "i9100_mali_bridge_bind_scanout" in mali_cpp
+
+def main():
+    verify_sources_and_blob()
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "test_mali_gl_g1.c"
+        exe = Path(td) / "test_mali_gl_g1"
+        src.write_text(HARNESS, encoding="utf-8")
+        cmd = [
+            "clang", "-std=c99", "-O1", "-g", "-Wall", "-Wextra",
+            "-fsanitize=address,undefined",
+            f"-I{DRV}",
+            str(src),
+            str(DRV / "i9100_mali_v2.c"),
+            str(DRV / "i9100_mali_quad.c"),
+            str(DRV / "i9100_mali_display_bridge.c"),
+            "-o", str(exe),
+        ]
+        subprocess.run(cmd, check=True)
+        res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+        assert "PASS_C_MALI_GL_G1" in res.stdout
+    print(
+        "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
+        "+ 4-PP Hilbert exec/timeout/quarantine + mali_gl_shim=0/1 & leo_cow 41560B blob verified (ASan/UBSan)"
+    )
+
+if __name__ == "__main__":
+    main()

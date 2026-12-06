@@ -224,6 +224,57 @@ int i9100_mali_job_complete(struct i9100_mali_bo_table *t, struct i9100_mali_vm 
                             uint64_t fence_seq, int stop_bus_failed,
                             uint32_t *out_freed_count);
 
+/* Wave 37B-1: Mali GL Shim diagnostic state (exported as _i9100_mali_gl_shim_diag) */
+struct i9100_mali_gl_shim_diag {
+    uint32_t enabled;
+    uint32_t bundle_switched;
+    uint32_t cow_hits;
+    uint32_t import_ok;
+    uint32_t submit_ok;
+    uint32_t bind_ok;
+    uint32_t driver_bytes;
+    int32_t  cow_error;
+};
+
+extern volatile struct i9100_mali_gl_shim_diag i9100_mali_gl_shim_diag;
+const uint8_t *i9100_mali_gl_shim_driver_blob(uint32_t *out_len);
+const char *i9100_mali_gl_shim_info_plist(uint32_t *out_len);
+
+/* Wave 37B-1: Real 4-PP Hilbert hardware execution for V2 submit */
+struct i9100_mali_io;
+
+struct i9100_mali_v2_exec_params {
+    uint32_t pd_pa;
+    uint32_t has_vs;
+    uint32_t vs_start_va;
+    uint32_t vs_end_va;
+    uint32_t plbu_start_va;
+    uint32_t plbu_end_va;
+    uint32_t heap_start_va;
+    uint32_t heap_end_va;
+    uint32_t pp_stream_va[I9100_MALI_MAX_PP];
+    uint32_t clear_rsw_va;
+    uint32_t pp_stack_va[I9100_MALI_MAX_PP];
+    uint32_t pp_stack_size;
+    uint32_t clear_bgra;
+    uint32_t target_va;
+    uint32_t use_267_mhz;
+    struct i9100_mali_fb_info fb;
+};
+
+struct i9100_mali_v2_exec_result {
+    int32_t  error;
+    uint32_t stop_bus_failed;
+    uint32_t gp_irq;
+    uint32_t pp_done_mask;
+    uint32_t mmu_fault_mask;
+    uint32_t clock_mhz;
+};
+
+int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
+                           const struct i9100_mali_v2_exec_params *params,
+                           struct i9100_mali_v2_exec_result *out_res);
+
 #ifdef __cplusplus
 }
 #endif
