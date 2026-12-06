@@ -8,6 +8,20 @@
 #undef nanoseconds_to_absolutetime
 extern "C" void nanoseconds_to_absolutetime(uint64_t,uint64_t *);
 enum {SH_START=1,SH_STOP,SH_RECOVER,SH_READ,SH_STATUS,SH_DETACH,SH_GET,SH_PUT,SH_BIND,SH_HOLD_GET,SH_HOLD_PUT,SH_CAPACITY=16};
+#ifdef KERNEL
+extern "C" volatile uint32_t i9100_display_vsync_power_diag[16];
+#define I9100_SENSOR_HID_POLL_MAX_US 200000U
+#define I9100_SENSOR_HID_SLEEP_US    500000U
+static bool sensor_hid_display_sleeping(void)
+{
+ uint32_t calls=i9100_display_vsync_power_diag[2];
+ uint32_t state=i9100_display_vsync_power_diag[3];
+ uint32_t paused=i9100_display_vsync_power_diag[5];
+ return paused!=0U||(calls!=0U&&state==0U);
+}
+#else
+#define I9100_SENSOR_HID_POLL_MAX_US 20000U
+#endif
 struct sensor_hid_state {
  IOWorkLoop *loop;IOTimerEventSource *timer;i9100_sensor_worker *worker;
  i9100_sensor_consumer_lease lease;i9100_sensor_hid_profile profile;
@@ -49,6 +63,12 @@ static void process(i9100_sensor_hid *p)
 {
  if(!p->s.status.running||p->s.status.fault||p->s.status.closing)return;
  inc(&p->s.status.timer_ticks);
+#ifdef KERNEL
+ if(sensor_hid_display_sleeping()){
+  if(p->s.timer->setTimeoutUS(I9100_SENSOR_HID_SLEEP_US)!=kIOReturnSuccess)fault(p,I9100_SH_FAULT);
+  return;
+ }
+#endif
  struct i9100_sensor_worker_status state={};int e=i9100_sensor_worker_status(p->s.worker,&state);
  if(e){fault(p,e);return;}
  if(state.fault||!state.ready||!state.running||state.mask!=p->s.status.mask||!state.consumer_owned){fault(p,state.error?state.error:I9100_SH_OWNER);return;}
@@ -154,7 +174,7 @@ static int run(i9100_sensor_hid *p,unsigned op,void *arg=0,i9100_sensor_hid_cons
 int i9100_sensor_hid_create(int enabled,i9100_sensor_worker *worker,const i9100_sensor_hid_profile *profile,i9100_sensor_hid **out)
 {
  if(!out)return I9100_SH_ARGUMENT;if(*out)return I9100_SH_BUSY;if(enabled!=1)return I9100_SH_DISABLED;
- if(!worker||!profile||!profile->clock.absolute_ticks||!ml_get_interrupts_enabled()||profile->poll_us<1000U||profile->poll_us>20000U)return I9100_SH_ARGUMENT;
+ if(!worker||!profile||!profile->clock.absolute_ticks||!ml_get_interrupts_enabled()||profile->poll_us<1000U||profile->poll_us>I9100_SENSOR_HID_POLL_MAX_US)return I9100_SH_ARGUMENT;
  struct i9100_sensor_worker_status state={};int e=i9100_sensor_worker_status(worker,&state);if(e)return e;
  if(!state.ready||state.running||state.closed||state.fault||state.consumer_owned)return I9100_SH_BUSY;
  for(unsigned n=0;n<3;n++)if((state.mask&(1U<<n))&&!profile->sender[n])return I9100_SH_ARGUMENT;

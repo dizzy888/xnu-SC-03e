@@ -7,6 +7,10 @@
 
 #if defined(KERNEL) && !defined(I9100_SENSOR_OWNER_MODEL_HOOK)
 #include <kern/thread_call.h>
+#define I9100_SENSOR_OWNER_POLL_MAX_US 200000U
+#define I9100_SENSOR_U1_POLL_US        200000U
+#else
+#define I9100_SENSOR_OWNER_POLL_MAX_US 20000U
 #endif
 extern "C" int PE_parse_boot_argn(const char *,void *,int);
 
@@ -113,14 +117,14 @@ static int valid_profiles(const struct i9100_sensor_worker_profile *wp,
 {
  if(!wp||!hp)return I9100_SENSOR_OWNER_ARGUMENT;
  if(!wp->mask||(wp->mask&~7U)||wp->board_and_clock_verified!=1||
-    wp->poll_us<1000U||wp->poll_us>20000U)return I9100_SENSOR_OWNER_PROVIDER;
+    wp->poll_us<1000U||wp->poll_us>I9100_SENSOR_OWNER_POLL_MAX_US)return I9100_SENSOR_OWNER_PROVIDER;
  for(unsigned b=0;b<2;b++)if((b?(wp->mask&4U):(wp->mask&3U))&&
     (wp->pclk_hz[b]<1000000U||wp->pclk_hz[b]>200000000U))return I9100_SENSOR_OWNER_PROVIDER;
  for(unsigned n=0;n<3;n++)if(wp->mask&(1U<<n)){
   if((unsigned)wp->sensor[n].kind!=n+1U||!axis_valid(wp->sensor[n].axis))return I9100_SENSOR_OWNER_PROVIDER;
   for(unsigned axis=0;axis<3;axis++)if(wp->sensor[n].offset[axis]<-1000000000||wp->sensor[n].offset[axis]>1000000000)return I9100_SENSOR_OWNER_PROVIDER;
  }
- if(hp->poll_us<1000U||hp->poll_us>20000U||!hp->clock.absolute_ticks)return I9100_SENSOR_OWNER_PROVIDER;
+ if(hp->poll_us<1000U||hp->poll_us>I9100_SENSOR_OWNER_POLL_MAX_US||!hp->clock.absolute_ticks)return I9100_SENSOR_OWNER_PROVIDER;
  for(unsigned n=0;n<3;n++)if((wp->mask&(1U<<n))&&!hp->sender[n])return I9100_SENSOR_OWNER_PROVIDER;
  return 0;
 }
@@ -357,7 +361,7 @@ static volatile uint32_t u1_sensor_cb_armed;
 static const struct i9100_sensor_worker_profile u1_sensor_worker_profile = {
  0x7U,
  { 100000000U, 100000000U },
- 10000U,
+ I9100_SENSOR_U1_POLL_US,
  1U,
  {
   { I9100_SENSOR_K3DH,   { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0, 0, 0 } },
@@ -367,7 +371,7 @@ static const struct i9100_sensor_worker_profile u1_sensor_worker_profile = {
 };
 
 static struct i9100_sensor_hid_profile u1_sensor_hid_profile = {
- 10000U,
+ I9100_SENSOR_U1_POLL_US,
  { 0x534E5331ULL, 0x534E5332ULL, 0x534E5333ULL },
  { 0, 0 }
 };
@@ -381,7 +385,7 @@ static int u1_sensor_check(void *cookie,
  if (cookie != &u1_sensor_cookie || !wp || !hp) return -1;
  if (wp->mask != 0x7U || wp->board_and_clock_verified != 1U) return -1;
  if (wp->pclk_hz[0] != 100000000U || wp->pclk_hz[1] != 100000000U) return -1;
- if (wp->poll_us != 10000U || hp->poll_us != 10000U || !hp->clock.absolute_ticks) return -1;
+ if (wp->poll_us != I9100_SENSOR_U1_POLL_US || hp->poll_us != I9100_SENSOR_U1_POLL_US || !hp->clock.absolute_ticks) return -1;
  return 0;
 }
 static int u1_sensor_release(void *cookie)
@@ -426,7 +430,7 @@ extern "C" int i9100_sensor_platform_owner_boot(IOService *platform)
  sensors_live_diag_snapshot(&u1_sensor_handle, rc);
  if (!rc && __sync_bool_compare_and_swap(&u1_sensor_cb_armed, 0U, 1U)) {
   AbsoluteTime deadline;
-  clock_interval_to_deadline(450, kMillisecondScale, &deadline);
+  clock_interval_to_deadline(650, kMillisecondScale, &deadline);
   thread_call_func_delayed(u1_sensors_live_snapshot_cb, 0, deadline);
  }
  return rc;

@@ -6,6 +6,20 @@
 #include <machine/machine_routines.h>
 #include <string.h>
 enum {CAPACITY=32,OPEN=1,START,STOP,RECOVER_STOP,READ,STATUS,DETACH,CONSUMER_GET,CONSUMER_PUT};
+#ifdef KERNEL
+extern "C" volatile uint32_t i9100_display_vsync_power_diag[16];
+#define I9100_SENSOR_WORKER_POLL_MAX_US 200000U
+#define I9100_SENSOR_SLEEP_POLL_US      500000U
+static bool sensor_display_sleeping(void)
+{
+ uint32_t calls=i9100_display_vsync_power_diag[2];
+ uint32_t state=i9100_display_vsync_power_diag[3];
+ uint32_t paused=i9100_display_vsync_power_diag[5];
+ return paused!=0U||(calls!=0U&&state==0U);
+}
+#else
+#define I9100_SENSOR_WORKER_POLL_MAX_US 20000U
+#endif
 struct sensor_worker_state {
  i9100_peripheral_native *parent;IOWorkLoop *loop;IOTimerEventSource *timer;
  i9100_sensor_worker_profile profile;i9100_sensor sensor[3];
@@ -100,6 +114,12 @@ static bool busy(i9100_sensor_worker *w,unsigned n,int e)
 static void process(i9100_sensor_worker *w)
 {
  if(!w->s.running||w->s.stopping||w->s.fault)return;inc(&w->s.timer_ticks);
+#ifdef KERNEL
+ if(sensor_display_sleeping()){
+  if(w->s.timer->setTimeoutUS(I9100_SENSOR_SLEEP_POLL_US)!=kIOReturnSuccess)fault(w,I9100_SENSOR_IO);
+  return;
+ }
+#endif
  for(unsigned n=0;n<3;n++)if(selected(w,n)){
   int e=i9100_peripheral_native_transport_hold_check(&w->s.device[n]);
   if(e==I9100_GPIO_BUSY){if(busy(w,n,I9100_SENSOR_BUSY)&&w->s.fault)return;continue;}
@@ -191,7 +211,7 @@ void i9100_sensor_worker::free()
 int i9100_sensor_worker_create(int enabled,i9100_peripheral_native *parent,const i9100_sensor_worker_profile *p,i9100_sensor_worker **out)
 {
  if(!out)return I9100_SENSOR_ARGUMENT;if(*out)return I9100_SENSOR_BUSY;if(enabled!=1)return I9100_SENSOR_DISABLED;
- if(!parent||!p||!ml_get_interrupts_enabled()||!p->mask||(p->mask&~7U)||p->poll_us<1000U||p->poll_us>20000U||p->board_and_clock_verified!=1)return I9100_SENSOR_ARGUMENT;
+ if(!parent||!p||!ml_get_interrupts_enabled()||!p->mask||(p->mask&~7U)||p->poll_us<1000U||p->poll_us>I9100_SENSOR_WORKER_POLL_MAX_US||p->board_and_clock_verified!=1)return I9100_SENSOR_ARGUMENT;
  for(unsigned n=0;n<3;n++)if((p->mask&(1U<<n))&&(unsigned)p->sensor[n].kind!=n+1U)return I9100_SENSOR_ARGUMENT;
  for(unsigned b=0;b<2;b++)if((b?(p->mask&4U):(p->mask&3U))&&(p->pclk_hz[b]<1000000U||p->pclk_hz[b]>200000000U))return I9100_SENSOR_ARGUMENT;
  i9100_sensor_worker *w=new i9100_sensor_worker;if(!w)return I9100_SENSOR_IO;

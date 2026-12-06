@@ -12,11 +12,26 @@ extern "C" {
 #include <mach/mach_types.h>
 }
 enum {EP_START=1,EP_CLAIM,EP_UNCLAIM,EP_METHOD,EP_PORT,EP_MAP,EP_STATUS,EP_DETACH};
+#ifdef KERNEL
+extern "C" volatile uint32_t i9100_display_vsync_power_diag[16];
+#define I9100_SENSOR_ENDPOINT_POLL_US  200000U
+#define I9100_SENSOR_ENDPOINT_SLEEP_US 500000U
+static bool sensor_ep_display_sleeping(void)
+{
+ uint32_t calls=i9100_display_vsync_power_diag[2];
+ uint32_t state=i9100_display_vsync_power_diag[3];
+ uint32_t paused=i9100_display_vsync_power_diag[5];
+ return paused!=0U||(calls!=0U&&state==0U);
+}
+#else
+#define I9100_SENSOR_ENDPOINT_POLL_US  10000U
+#endif
 struct sensor_endpoint_state {
  IOWorkLoop *loop;IOTimerEventSource *timer;IOBufferMemoryDescriptor *buffer;
  uint8_t *bytes;i9100_sensor_hid_consumer consumer;void *client;uint32_t added;
  mach_msg_header_t notification;i9100_sensor_hid_packet last;
  struct i9100_sensor_hid_endpoint_status status;
+ uint32_t last_forwarded_seq;
 };
 struct i9100_sensor_hid_endpoint : public OSObject {
  OSDeclareDefaultStructors(i9100_sensor_hid_endpoint)
@@ -51,6 +66,12 @@ static void notify(i9100_sensor_hid_endpoint *p)
 static void process(i9100_sensor_hid_endpoint *p)
 {
  if(!p->s.status.running||p->s.status.closing||p->s.status.closed)return;
+#ifdef KERNEL
+ if(sensor_ep_display_sleeping()){
+  if(p->s.timer->setTimeoutUS(I9100_SENSOR_ENDPOINT_SLEEP_US)!=kIOReturnSuccess)fault(p,I9100_SH_FAULT);
+  return;
+ }
+#endif
  struct i9100_sensor_hid_status collector={};int e=i9100_sensor_hid_status(p->s.consumer.collector,&collector);
  if(e||collector.fault||collector.closing||collector.closed){fault(p,e?e:collector.error?collector.error:I9100_SH_FAULT);return;}
  i9100_sensor_hid_record records[8];uint32_t count=0;
@@ -58,15 +79,16 @@ static void process(i9100_sensor_hid_endpoint *p)
  for(unsigned n=0;n<count;n++){
   p->s.last=records[n].packet;p->s.status.last_valid=1;
   if(!p->s.status.reader_open){inc(&p->s.status.dropped);continue;}
+  if(records[n].sequence&&records[n].sequence==p->s.last_forwarded_seq)continue;
   if(!sane(p)){for(unsigned k=n;k<count;k++)inc(&p->s.status.dropped);fault(p,I9100_SH_OWNER);return;}
   uint32_t selected=0,tail=0;uint32_t *q=(uint32_t *)p->s.bytes;
   i9100_sensor_hid_queue_io io={p,barrier,copy};
   e=i9100_sensor_hid_queue_push(q+1,q+2,p->s.bytes+12,4096,p->s.status.expected_tail,&records[n].packet,&io,&selected,&tail);
   if(e==I9100_SH_BUSY){inc(&p->s.status.dropped);continue;}
   if(e){for(unsigned k=n;k<count;k++)inc(&p->s.status.dropped);fault(p,e);return;}
-  p->s.status.expected_tail=tail;inc(&p->s.status.forwarded);if(selected)notify(p);
+  p->s.status.expected_tail=tail;p->s.last_forwarded_seq=records[n].sequence;inc(&p->s.status.forwarded);if(selected)notify(p);
  }
- if(p->s.timer->setTimeoutUS(10000)!=kIOReturnSuccess)fault(p,I9100_SH_FAULT);
+ if(p->s.timer->setTimeoutUS(I9100_SENSOR_ENDPOINT_POLL_US)!=kIOReturnSuccess)fault(p,I9100_SH_FAULT);
 }
 static void timer_action(OSObject *owner,IOTimerEventSource *){process((i9100_sensor_hid_endpoint *)owner);}
 struct endpoint_method {void *client;uint32_t selector;IOExternalMethodArguments *args;};
@@ -99,7 +121,7 @@ static IOReturn control(OSObject *owner,void *operation,void *argument,void *,vo
  switch((uintptr_t)operation){
  case EP_START:
   if(!p->s.status.ready||p->s.status.running||p->s.status.closing||p->s.status.closed)return I9100_SH_BUSY;
-  p->s.status.running=1;p->s.timer->enable();if(p->s.timer->setTimeoutUS(10000)!=kIOReturnSuccess){fault(p,I9100_SH_FAULT);return I9100_SH_FAULT;}return 0;
+  p->s.status.running=1;p->s.timer->enable();if(p->s.timer->setTimeoutUS(I9100_SENSOR_ENDPOINT_POLL_US)!=kIOReturnSuccess){fault(p,I9100_SH_FAULT);return I9100_SH_FAULT;}return 0;
  case EP_CLAIM:
   if(!argument||p->s.client||p->s.status.closing||p->s.status.closed)return I9100_SH_BUSY;
   p->s.client=argument;p->s.status.claimed=1;return 0;

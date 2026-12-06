@@ -206,6 +206,7 @@ extern struct savearea *get_user_regs(thread_t);
 
 #if BOARD_CONFIG_EXYNOS4210_I9100
 #include "../dev/arm/i9100_launchd_listener_guard.h"
+#include "../dev/arm/i9100_respawn_guard.h"
 #include "../dev/arm/i9100_quiet_charge_feedback.h"
 #include "../dev/arm/i9100_hid_execution_trace.h"
 #include "../dev/arm/i9100_ui_sounds_unavailable.h"
@@ -1387,6 +1388,13 @@ exec_activate_image(struct image_params *imgp)
 
 	/* Use imgp->ip_strings, which contains the copyin-ed exec path */
 	DTRACE_PROC1(exec, uintptr_t, imgp->ip_strings);
+
+#if BOARD_CONFIG_EXYNOS4210_I9100
+	error = i9100_respawn_guard_check(p, imgp->ip_strings);
+	if (error) {
+		goto bad_notrans;
+	}
+#endif
 
 	NDINIT(&nd, LOOKUP, OP_LOOKUP, FOLLOW | LOCKLEAF | AUDITVNPATH1,
 		   UIO_SYSSPACE, CAST_USER_ADDR_T(imgp->ip_strings), imgp->ip_vfs_context);
