@@ -327,11 +327,19 @@ EnterARM(current_thread)
  * Set the current TTB control register for a split.
  */
 EnterARM(set_mmu_ttb)
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    orr     r0, r0, #0x08
+#else
     orr     r0, r0, #0x18
+#endif
     mcr     p15, 0, r0, c2, c0, 0
     bx      lr
 EnterARM(set_mmu_ttb_alt)
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    orr     r0, r0, #0x08
+#else
     orr     r0, r0, #0x18
+#endif
     mcr     p15, 0, r0, c2, c0, 1
     bx      lr
 EnterARM(set_mmu_ttbcr)

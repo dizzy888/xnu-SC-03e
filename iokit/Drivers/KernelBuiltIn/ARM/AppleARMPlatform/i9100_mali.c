@@ -29,6 +29,7 @@
 volatile struct i9100_mali_status i9100_mali_observation;
 volatile unsigned i9100_mali_user_completed;
 volatile int i9100_mali_user_error;
+volatile unsigned i9100_mali_267_enabled = 0U;
 #define GPU I9100_MALI_GPU
 #define CMU I9100_MALI_CMU
 #define PMU I9100_MALI_PMU
@@ -383,6 +384,8 @@ static int mali_execute(const struct i9100_mali_io *io,volatile uint32_t *b,
   parent=(uint32_t)hz;
  }
  unsigned divisor=(parent+159999999U)/160000000U;
+ if(i9100_mali_267_enabled)
+  divisor=(parent+266999999U)/267000000U;
  if(!divisor || divisor>16)return s->error=-4;
  int error=0,touched=1,owns_hw=0;
  if(!(control&1) || voltage<4 || voltage>9) {
@@ -396,7 +399,7 @@ static int mali_execute(const struct i9100_mali_io *io,volatile uint32_t *b,
  if(!wait_bits(io,CMU,DIVSTAT,1,0,100)){error=-4;goto restore;}
  update(io,CMU,SRC,0x101,0);io->delay_us(io->cookie,10);
  if((rd(io,CMU,SRC)&0x101) || (rd(io,CMU,DIV)&15)!=divisor-1){error=-4;goto restore;}
- update(io,CMU,GATE,1,1);s->clock_mhz=parent/divisor/1000000;
+ update(io,CMU,GATE,1,1);s->clock_mhz=(parent/divisor+500000U)/1000000U;
  s->phase=4;update(io,PMU,DOMAIN,7,7);
  if(!wait_bits(io,PMU,DOMAIN+4,7,7,1000)){error=-5;goto restore;}
  s->phase=5;s->gp_version=rd(io,GPU,0x6c);s->pp_mask=0;

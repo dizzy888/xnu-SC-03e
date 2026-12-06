@@ -281,6 +281,13 @@ int main(void){
   assert(m.arena[1024]==0 && m.arena[1025]==0 && (m.arena[1026]&7)==3);
   assert((m.arena[1035]&7)==3);for(unsigned i=12;i<16;i++)assert(!m.arena[1024+i]);
  }
+ /* Wave 36A-1: i9100mali267=1 gate selects 800 MHz / 3 = 267 MHz (CLK_DIV_G3D=2) and restores cleanly */
+ initialize(OK,0);memset((void*)&status,0,sizeof(status));
+ i9100_mali_267_enabled=1U;
+ assert(i9100_mali_selftest(&io,m.arena,pa,sizeof(m.arena),&status)==0);
+ assert(status.phase==11 && status.pixels==4096 && status.guard==1 && status.restore==1 && status.clock_mhz==267);
+ assert(m.cmu[0xc52c/4]==0x1357900a);
+ i9100_mali_267_enabled=0U;
  unsigned cases=2;
  for(unsigned mode=POWER_ON_TIMEOUT;mode<=INHERITED_PP_BUSY;mode++){
   initialize(mode,mode>=INHERITED_BUSY);memset((void*)&status,0,sizeof(status));

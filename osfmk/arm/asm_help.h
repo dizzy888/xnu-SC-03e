@@ -138,12 +138,12 @@
  * Helper macro to get physical address mapping in virtual address space.
  */
 #define GetPhysAddr(rX) \
-    LoadConstantToReg(_gPhysBase, r4); \
-    ldr     r4, [r4]; \
-    sub     rX, rX, r4; \
-    LoadConstantToReg(_gVirtBase, r4); \
-    ldr     r4, [r4]; \
-    add     rX, rX, r4
+    LoadConstantToReg(_gPhysBase, r3); \
+    ldr     r3, [r3]; \
+    sub     rX, rX, r3; \
+    LoadConstantToReg(_gVirtBase, r3); \
+    ldr     r3, [r3]; \
+    add     rX, rX, r3
 
 /*
  * Thread crap.

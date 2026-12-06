@@ -113,7 +113,11 @@ mmu_reinitialize:
     ldr     r12, [r0, BOOT_ARGS_MEMSIZE]
 
     /* MMU cacheability value. */
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    orr     r5, r4, #0x08
+#else
     orr     r5, r4, #0x18
+#endif
 
     /* Now, we have to set our TTB to this value. */
     mcr     p15, 0, r5, c2, c0, 0
@@ -319,7 +323,11 @@ EnterARM(sleep_test)
     ldr     r4, [r1, BOOT_ARGS_TOP_OF_KERNEL]
 
     /* Set new page tables. (kernel bootstrap page table) */
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    orr     r6, r4, #0x08
+#else
     orr     r6, r4, #0x18
+#endif
     mcr     p15, 0, r6, c2, c0, 0
     mcr     p15, 0, r6, c2, c0, 1
 

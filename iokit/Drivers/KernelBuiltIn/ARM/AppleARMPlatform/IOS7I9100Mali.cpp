@@ -151,10 +151,14 @@ bool IOS7I9100Mali::start(IOService *provider)
  unsigned v2=0;
  PE_parse_boot_argn("mali_v2",&v2,sizeof(v2));
  v2Enabled=(v2==1U);
+ unsigned mali267=0;
+ PE_parse_boot_argn("i9100mali267",&mali267,sizeof(mali267));
+ i9100_mali_267_enabled=(mali267==1U)?1U:0U;
  setName("IOS7I9100Mali");
  setProperty("GPUModel","ARM Mali-400 MP4");
  setProperty("DriverStage","bounded userspace16x16 draws + boot4PP test; no iOS GL backend");
  setProperty("MaliV2Enabled",v2Enabled);
+ setProperty("Mali267Enabled",i9100_mali_267_enabled!=0U);
  setProperty("UserABIV2",(unsigned long long)I9100_MALI_ABI_V2_VERSION,32);
  if(!enabled) { setProperty("SelfTestEnabled",false);registerService();return true; }
  i9100_mali_observation.phase=1;
@@ -222,8 +226,10 @@ void IOS7I9100Mali::run(void)
  setProperty("GPVersion",(unsigned long long)i9100_mali_observation.gp_version,32);
  setProperty("PPVersion",(unsigned long long)i9100_mali_observation.pp_version,32);
  setProperty("PPMask",(unsigned long long)i9100_mali_observation.pp_mask,32);
- IOLog("I9100 Mali GPU31 phase=%u error=%d restore=%u GP=%08x PP=%08x cores=%x verified=%u/4096 guards=%u vertices=%u triangles=%u trial=%u textures=%u blends=%u rendered=%x\n",
+ setProperty("ClockMHz",(unsigned long long)i9100_mali_observation.clock_mhz,32);
+ IOLog("I9100 Mali GPU31 phase=%u error=%d restore=%u clk=%uMHz GP=%08x PP=%08x cores=%x verified=%u/4096 guards=%u vertices=%u triangles=%u trial=%u textures=%u blends=%u rendered=%x\n",
   i9100_mali_observation.phase,error,i9100_mali_observation.restore,
+  i9100_mali_observation.clock_mhz,
   i9100_mali_observation.gp_version,i9100_mali_observation.pp_version,
   i9100_mali_observation.pp_mask,i9100_mali_observation.pixels,i9100_mali_observation.guard,
   i9100_mali_observation.vertices,i9100_mali_observation.triangles,i9100_mali_observation.trial,

@@ -103,7 +103,19 @@ EnterARM_NoAlign(clean_dcache_region)
  * Clean and flush entire ARM data-cache.
  */
 EnterARM(cleanflush_dcache)
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    LoadConstantToReg(_i9100_pl310_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     _arm_dcache_wbinv_all
+    push    {r4, lr}
+    bl      _arm_dcache_wbinv_all
+    bl      _i9100_pl310_clean_inv_all
+    bl      _arm_dcache_wbinv_all
+    pop     {r4, pc}
+#else
     b _arm_dcache_wbinv_all
+#endif
 
 /**
  * dcache_incoherent_io_flush64

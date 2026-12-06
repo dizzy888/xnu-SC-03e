@@ -17,6 +17,9 @@ extern uint32_t i9100_pl310_mock_r32(uintptr_t base, uint32_t off);
 extern void i9100_pl310_mock_w32(uintptr_t base, uint32_t off, uint32_t val);
 extern int i9100_pl310_mock_va_to_pa(uintptr_t va, uint32_t *pa_out);
 extern void i9100_pl310_mock_dsb(void);
+extern void i9100_pl310_mock_clean_l1(void);
+extern uint32_t i9100_pl310_mock_irq_save(void);
+extern void i9100_pl310_mock_irq_restore(uint32_t cpsr);
 #define pl310_kprintf(...) ((void)0)
 #else
 #include <mach/vm_param.h>
@@ -33,10 +36,79 @@ volatile struct i9100_pl310_diag i9100_pl310_diag = {
 	0U, 0U, 0U, 0U,
 	0U, 0U, 0U, 0U,
 	0U, 0U, 0U, 0U,
-	0U, 0U
+	0U, 0U,
+	0U, 0U, 0U
 };
 
 static uintptr_t i9100_pl310_base = 0U;
+
+static inline uint32_t pl310_irq_save(void)
+{
+#if defined(I9100_PL310_HOST_TEST)
+	return i9100_pl310_mock_irq_save();
+#elif defined(__arm__)
+	uint32_t cpsr;
+	__asm__ __volatile__(
+		"mrs %0, cpsr\n\t"
+		"cpsid if\n\t"
+		: "=r"(cpsr)
+		:
+		: "memory");
+	return cpsr;
+#else
+	return 0U;
+#endif
+}
+
+static inline void pl310_irq_restore(uint32_t cpsr)
+{
+#if defined(I9100_PL310_HOST_TEST)
+	i9100_pl310_mock_irq_restore(cpsr);
+#elif defined(__arm__)
+	__asm__ __volatile__(
+		"msr cpsr_c, %0\n\t"
+		:
+		: "r"(cpsr)
+		: "memory");
+#else
+	(void)cpsr;
+#endif
+}
+
+static void pl310_clean_l1_dcache_all(void)
+{
+#if defined(I9100_PL310_HOST_TEST)
+	i9100_pl310_mock_clean_l1();
+#elif defined(__arm__)
+	/* Clean all L1 D-cache lines by Set/Way (DCCSW, level 0) to DRAM
+	 * before enabling PL310 L2 so no dirty L1 lines are torn. */
+	uint32_t ccsidr, line_shift, sets, ways, way_shift;
+	uint32_t w, s;
+	__asm__ __volatile__(
+		"mov r0, #0\n\t"
+		"mcr p15, 2, r0, c0, c0, 0\n\t"
+		"isb\n\t"
+		"mrc p15, 1, %0, c0, c0, 0\n\t"
+		: "=r"(ccsidr)
+		:
+		: "r0", "memory");
+	line_shift = (ccsidr & 7U) + 4U;
+	ways = ((ccsidr >> 3) & 0x3FFU) + 1U;
+	sets = ((ccsidr >> 13) & 0x7FFFU) + 1U;
+	way_shift = (ways > 1U) ? (uint32_t)__builtin_clz(ways - 1U) : 0U;
+	for (w = 0U; w < ways; w++) {
+		for (s = 0U; s < sets; s++) {
+			uint32_t sw = (w << way_shift) | (s << line_shift);
+			__asm__ __volatile__(
+				"mcr p15, 0, %0, c7, c10, 2"
+				:: "r"(sw) : "memory");
+		}
+	}
+	__asm__ __volatile__("dsb sy\n\tisb sy" ::: "memory");
+#else
+	__asm__ __volatile__("" ::: "memory");
+#endif
+}
 
 static inline void pl310_dsb(void)
 {
@@ -105,6 +177,9 @@ void i9100_pl310_init(void)
 	i9100_pl310_diag.tz_blocked = 0U;
 	i9100_pl310_diag.inv_way_timeout = 0U;
 	i9100_pl310_diag.sync_timeout = 0U;
+	i9100_pl310_diag.l1_cleaned = 0U;
+	i9100_pl310_diag.clean_inv_all_calls = 0U;
+	i9100_pl310_diag.va_to_pa_fail = 0U;
 
 #if defined(I9100_PL310_HOST_TEST)
 	if (!i9100_pl310_mock_parse_boot_arg("i9100l2cache", &enable_arg) || !enable_arg)
@@ -134,36 +209,55 @@ void i9100_pl310_init(void)
 	i9100_pl310_diag.aux_before = aux_before;
 
 	if ((ctrl_before & 1U) == 0U) {
-		/* Preserve Way-size/Associativity bits; enable Data + Inst Prefetch only.
-		 * Do not enable Full Line of Zero (bit 0) to avoid ACTLR mismatch faults. */
-		uint32_t aux_new = aux_before | I9100_PL310_AUX_DATA_PREFETCH | I9100_PL310_AUX_INST_PREFETCH;
-		pl310_w32(base, I9100_PL310_REG_AUX_CTRL, aux_new);
+		uint32_t cpsr = pl310_irq_save();
+		int inv_ok, sync_ok;
+
+		/* Wave 36A-1: Clean all dirty L1 D-cache lines to DRAM while IRQs are
+		 * masked and BEFORE INV_WAY/CTRL=1; preserve AUX_CTRL unchanged
+		 * (no Prefetch bits 28/29) to eliminate prefetcher interference. */
+		pl310_clean_l1_dcache_all();
 		pl310_dsb();
 
 		pl310_w32(base, I9100_PL310_REG_INV_WAY, I9100_PL310_INV_WAY_ALL);
 		pl310_dsb();
-		if (!pl310_wait_clear(base, I9100_PL310_REG_INV_WAY, I9100_PL310_INV_WAY_ALL)) {
+		inv_ok = pl310_wait_clear(base, I9100_PL310_REG_INV_WAY, I9100_PL310_INV_WAY_ALL);
+		if (!inv_ok) {
+			ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
+			aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+			pl310_irq_restore(cpsr);
+			i9100_pl310_diag.l1_cleaned = 1U;
 			i9100_pl310_diag.inv_way_timeout++;
-			i9100_pl310_diag.ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
-			i9100_pl310_diag.aux_after = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+			i9100_pl310_diag.ctrl_after = ctrl_after;
+			i9100_pl310_diag.aux_after = aux_after;
 			pl310_kprintf("i9100 PL310: INV_WAY timeout; L2 stays OFF\n");
 			return;
 		}
 
-		if (!pl310_sync_base(base)) {
-			i9100_pl310_diag.ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
-			i9100_pl310_diag.aux_after = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+		sync_ok = pl310_sync_base(base);
+		if (!sync_ok) {
+			ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
+			aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+			pl310_irq_restore(cpsr);
+			i9100_pl310_diag.l1_cleaned = 1U;
+			i9100_pl310_diag.ctrl_after = ctrl_after;
+			i9100_pl310_diag.aux_after = aux_after;
 			pl310_kprintf("i9100 PL310: CACHE_SYNC timeout; L2 stays OFF\n");
 			return;
 		}
 
 		pl310_w32(base, I9100_PL310_REG_CTRL, 1U);
 		pl310_dsb();
+
+		ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
+		aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+		pl310_irq_restore(cpsr);
+		i9100_pl310_diag.l1_cleaned = 1U;
+	} else {
+		ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
+		aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
 	}
 
 	/* TrustZone safety probe: verify CTRL bit 0 actually latched. */
-	ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
-	aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
 	i9100_pl310_diag.ctrl_after = ctrl_after;
 	i9100_pl310_diag.aux_after = aux_after;
 
@@ -190,9 +284,10 @@ void i9100_pl310_sync(void)
 
 void i9100_pl310_clean_range(uint32_t pa, uint32_t len)
 {
-	uint32_t addr, rem;
+	uint32_t addr, rem, cpsr;
 	if (!i9100_pl310_enabled || !i9100_pl310_base || len == 0U)
 		return;
+	cpsr = pl310_irq_save();
 	addr = pa & ~(I9100_PL310_LINE_SIZE - 1U);
 	rem = len + (pa & (I9100_PL310_LINE_SIZE - 1U));
 	while (rem > 0U) {
@@ -204,13 +299,15 @@ void i9100_pl310_clean_range(uint32_t pa, uint32_t len)
 	}
 	i9100_pl310_diag.clean_calls++;
 	(void)pl310_sync_base(i9100_pl310_base);
+	pl310_irq_restore(cpsr);
 }
 
 void i9100_pl310_inv_range(uint32_t pa, uint32_t len)
 {
-	uint32_t start, end;
+	uint32_t start, end, cpsr;
 	if (!i9100_pl310_enabled || !i9100_pl310_base || len == 0U)
 		return;
+	cpsr = pl310_irq_save();
 	start = pa;
 	end = pa + len;
 	if (end < start)
@@ -223,6 +320,7 @@ void i9100_pl310_inv_range(uint32_t pa, uint32_t len)
 		if (start <= aligned) {
 			i9100_pl310_diag.inv_calls++;
 			(void)pl310_sync_base(i9100_pl310_base);
+			pl310_irq_restore(cpsr);
 			return;
 		}
 	}
@@ -238,13 +336,15 @@ void i9100_pl310_inv_range(uint32_t pa, uint32_t len)
 	}
 	i9100_pl310_diag.inv_calls++;
 	(void)pl310_sync_base(i9100_pl310_base);
+	pl310_irq_restore(cpsr);
 }
 
 void i9100_pl310_clean_inv_range(uint32_t pa, uint32_t len)
 {
-	uint32_t addr, rem;
+	uint32_t addr, rem, cpsr;
 	if (!i9100_pl310_enabled || !i9100_pl310_base || len == 0U)
 		return;
+	cpsr = pl310_irq_save();
 	addr = pa & ~(I9100_PL310_LINE_SIZE - 1U);
 	rem = len + (pa & (I9100_PL310_LINE_SIZE - 1U));
 	while (rem > 0U) {
@@ -256,6 +356,22 @@ void i9100_pl310_clean_inv_range(uint32_t pa, uint32_t len)
 	}
 	i9100_pl310_diag.clean_inv_calls++;
 	(void)pl310_sync_base(i9100_pl310_base);
+	pl310_irq_restore(cpsr);
+}
+
+void i9100_pl310_clean_inv_all(void)
+{
+	uint32_t cpsr;
+	if (!i9100_pl310_enabled || !i9100_pl310_base)
+		return;
+	cpsr = pl310_irq_save();
+	pl310_dsb();
+	pl310_w32(i9100_pl310_base, I9100_PL310_REG_CLEAN_INV_WAY, I9100_PL310_INV_WAY_ALL);
+	pl310_dsb();
+	(void)pl310_wait_clear(i9100_pl310_base, I9100_PL310_REG_CLEAN_INV_WAY, I9100_PL310_INV_WAY_ALL);
+	i9100_pl310_diag.clean_inv_all_calls++;
+	(void)pl310_sync_base(i9100_pl310_base);
+	pl310_irq_restore(cpsr);
 }
 
 static int pl310_va_to_pa(uintptr_t va, uint32_t *pa_out)
@@ -266,7 +382,7 @@ static int pl310_va_to_pa(uintptr_t va, uint32_t *pa_out)
 	uint32_t cpsr, par;
 	__asm__ __volatile__(
 		"mrs %0, cpsr\n\t"
-		"cpsid i\n\t"
+		"cpsid if\n\t"
 		"mcr p15, 0, %2, c7, c8, 0\n\t"
 		"isb\n\t"
 		"mrc p15, 0, %1, c7, c4, 0\n\t"
@@ -295,12 +411,18 @@ static void pl310_walk_va_range(uintptr_t va, uint32_t len,
 		uint32_t page_off = (uint32_t)(cur & 0xFFFU);
 		uint32_t chunk = 4096U - page_off;
 		uint32_t pa = 0U;
+		uintptr_t next;
 		if (chunk > rem)
 			chunk = rem;
 		if (pl310_va_to_pa(cur, &pa))
 			op(pa, chunk);
-		cur += chunk;
+		else
+			i9100_pl310_diag.va_to_pa_fail++;
+		next = cur + chunk;
 		rem -= chunk;
+		if (next < cur)
+			break;
+		cur = next;
 	}
 }
 

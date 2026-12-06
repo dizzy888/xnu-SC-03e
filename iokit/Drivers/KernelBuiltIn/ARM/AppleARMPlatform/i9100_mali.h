@@ -27,6 +27,7 @@ struct i9100_mali_status {
 extern volatile struct i9100_mali_status i9100_mali_observation;
 extern volatile unsigned i9100_mali_user_completed;
 extern volatile int i9100_mali_user_error;
+extern volatile unsigned i9100_mali_267_enabled;
 /* Private wired NC arena, contiguous/aligned, never a display or userspace BO.
  * Caller retains arena even on errors; GPU quiescence is not assumed on timeout. */
 int i9100_mali_selftest(const struct i9100_mali_io *, volatile uint32_t *,

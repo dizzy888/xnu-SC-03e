@@ -283,10 +283,18 @@ icache_inv_trap:
 
 dcache_inv_trap:
 #if BOARD_CONFIG_EXYNOS4210_I9100
-    /* sys_dcache_flush must write dirty lines back before invalidating. */
+    /* sys_dcache_flush must write dirty lines back before invalidating,
+     * including PL310 L2 when i9100l2cache=1 is active. */
     mrs     r4, cpsr
     cpsid   if
     bl      _arm_dcache_wbinv_all
+    LoadConstantToReg(_i9100_pl310_enabled, r0)
+    ldr     r0, [r0]
+    cmp     r0, #0
+    beq     1f
+    bl      _i9100_pl310_clean_inv_all
+    bl      _arm_dcache_wbinv_all
+1:
     msr     cpsr_c, r4
 #else
     bl      _arm_dcache_inv_all

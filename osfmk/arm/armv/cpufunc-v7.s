@@ -49,10 +49,17 @@ END(arm_wait)
 
 ENTRY(arm_context_switch)
 	dsb				@ data synchronization barrier
+#if BOARD_CONFIG_EXYNOS4210_I9100
+	/* Wave 36A-1: TTBR0 RGN=01 (Outer WBWA), S=0, IRGN=00 to match
+	 * I9100_L2_NORMAL_WBWA page tables and allow PL310 L2 hits without
+	 * Shareable/WT attribute mismatch. */
+	orr	r0, r0, #0x08
+#else
 	mrc	p15, 0, r2, c0, c0, 5	@ get MPIDR
 	cmp	r2, #0
 	orrlt	r0, r0, #0x13		@ ckpt9-A: TTBR0 IRGN=WT,RGN=WT,S=1 (match WT linear map)
 	orrge	r0, r0, #0x13		@ ckpt9-A: TTBR0 IRGN=WT,RGN=WT,S=1 (match WT linear map)
+#endif
 	mcr	p15, 0, r0, c2, c0, 0 	@ set the new TTB
 #ifdef MULTIPROCESSOR
 	mcr	p15, 0, r0, c8, c3, 0	@ flush the I+D
@@ -117,10 +124,14 @@ END(arm_tlb_flushID_SE)
 
 
 ENTRY_NP(arm_setttb)
+#if BOARD_CONFIG_EXYNOS4210_I9100
+	orr	r0, r0, #0x08		@ Outer WBWA (RGN=01), S=0
+#else
 	mrc	p15, 0, r2, c0, c0, 5	@ get MPIDR
 	cmp	r2, #0
 	orrlt	r0, r0, #0x58		@ MP, cachable
 	orrge	r0, r0, #0x18		@ Non-MP, cacheable
+#endif
 	mcr	p15, 0, r0, c2, c0, 0   @ load new TTB
 	cmp	r1, #0
 #ifdef MULTIPROCESSOR

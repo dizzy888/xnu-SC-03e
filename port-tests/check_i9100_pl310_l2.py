@@ -47,6 +47,42 @@ assert '#include "i9100_pl310.h"' in pmap_c
 assert pmap_c.count("i9100_pl310_clean_range(") >= 4
 assert "i9100_pl310_clean_inv_range(" in pmap_c
 assert "i9100_pl310_clean_va_range(" in pmap_c
+assert "i9100_pl310_clean_inv_all" in cache_s
+
+# Wave 36A-1 source gates: TTBR0/TTBR1 RGN=01 (Outer WBWA, S=0), traps_lo, asm_help, USB/DMA, Mali 267
+cpufunc_s = (ARM_DIR / "armv/cpufunc-v7.s").read_text(encoding="utf-8")
+ctx_block = cpufunc_s[cpufunc_s.index("ENTRY(arm_context_switch)"):cpufunc_s.index("END(arm_context_switch)")]
+assert "BOARD_CONFIG_EXYNOS4210_I9100" in ctx_block and "orr\tr0, r0, #0x08" in ctx_block
+setttb_block = cpufunc_s[cpufunc_s.index("ENTRY_NP(arm_setttb)"):cpufunc_s.index("END(arm_setttb)")]
+assert "BOARD_CONFIG_EXYNOS4210_I9100" in setttb_block and "orr\tr0, r0, #0x08" in setttb_block
+
+mra_s = (ARM_DIR / "machine_routines_asm.s").read_text(encoding="utf-8")
+ttb_block = mra_s[mra_s.index("EnterARM(set_mmu_ttb)"):mra_s.index("EnterARM(set_mmu_ttbcr)")]
+assert ttb_block.count("orr     r0, r0, #0x08") == 2
+
+locore_s = (ARM_DIR / "locore.s").read_text(encoding="utf-8")
+assert "orr     r5, r4, #0x08" in locore_s
+assert "orr     r6, r4, #0x08" in locore_s
+
+asm_help = (ARM_DIR / "asm_help.h").read_text(encoding="utf-8")
+gpa_block = asm_help[asm_help.index("#define GetPhysAddr"):asm_help.index("#define _1KB")]
+assert "r3" in gpa_block and "r4" not in gpa_block
+
+traps_s = (ARM_DIR / "traps_lo.s").read_text(encoding="utf-8")
+dtrap_block = traps_s[traps_s.index("dcache_inv_trap:"):traps_s.index("thread_set_cthread_trap:")]
+assert "_i9100_pl310_clean_inv_all" in dtrap_block
+
+usbcdc_c = (REPO / "pexpert/arm/i9100_usbcdc.c").read_text(encoding="utf-8")
+assert "DMA disabled" in usbcdc_c and "mcr p15" not in usbcdc_c
+
+iomd_cpp = (REPO / "iokit/Kernel/IOMemoryDescriptor.cpp").read_text(encoding="utf-8")
+assert "&dcache_incoherent_io_flush64" in iomd_cpp
+assert "&dcache_incoherent_io_store64" in iomd_cpp
+
+mali_cpp = (REPO / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7I9100Mali.cpp").read_text(encoding="utf-8")
+assert 'PE_parse_boot_argn("i9100mali267"' in mali_cpp
+mali_c = (REPO / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mali.c").read_text(encoding="utf-8")
+assert "i9100_mali_267_enabled = 0U;" in mali_c
 
 HARNESS = r"""
 #include <assert.h>
@@ -72,6 +108,12 @@ static struct {
     uint32_t aux;
     uint32_t inv_way_polls_left;
     uint32_t sync_polls_left;
+    uint32_t clean_inv_way_polls_left;
+    int irq_depth;
+    uint32_t irq_save_calls;
+    uint32_t clean_l1_calls;
+    int clean_l1_before_mmio;
+    int clean_l1_irq_masked;
     uint32_t wcount;
     struct WriteLog wlog[128];
 } g_mock;
@@ -83,6 +125,7 @@ static void mock_reset(void) {
     g_mock.aux = 0x00460000U;      /* 16-way, 64KB way-size = 1 MiB */
     g_mock.inv_way_polls_left = 2U;
     g_mock.sync_polls_left = 1U;
+    g_mock.clean_inv_way_polls_left = 2U;
     memset((void *)&i9100_pl310_diag, 0, sizeof(i9100_pl310_diag));
     i9100_pl310_enabled = 0U;
 }
@@ -104,6 +147,26 @@ uintptr_t i9100_pl310_mock_io_map(uint32_t pa, uint32_t size) {
 
 void i9100_pl310_mock_dsb(void) {}
 
+uint32_t i9100_pl310_mock_irq_save(void) {
+    g_mock.irq_save_calls++;
+    g_mock.irq_depth++;
+    return 0x60000013U;
+}
+
+void i9100_pl310_mock_irq_restore(uint32_t cpsr) {
+    assert(cpsr == 0x60000013U);
+    assert(g_mock.irq_depth > 0);
+    g_mock.irq_depth--;
+}
+
+void i9100_pl310_mock_clean_l1(void) {
+    g_mock.clean_l1_calls++;
+    if (g_mock.wcount == 0U)
+        g_mock.clean_l1_before_mmio = 1;
+    if (g_mock.irq_depth > 0)
+        g_mock.clean_l1_irq_masked = 1;
+}
+
 uint32_t i9100_pl310_mock_r32(uintptr_t base, uint32_t off) {
     assert(base == (uintptr_t)0xF0502000UL);
     switch (off) {
@@ -114,6 +177,12 @@ uint32_t i9100_pl310_mock_r32(uintptr_t base, uint32_t off) {
         if (g_mock.inv_way_hang) return 0x0000FFFFU;
         if (g_mock.inv_way_polls_left > 0U) {
             g_mock.inv_way_polls_left--;
+            return 0x0000FFFFU;
+        }
+        return 0U;
+    case I9100_PL310_REG_CLEAN_INV_WAY:
+        if (g_mock.clean_inv_way_polls_left > 0U) {
+            g_mock.clean_inv_way_polls_left--;
             return 0x0000FFFFU;
         }
         return 0U;
@@ -187,8 +256,10 @@ int main(void) {
     i9100_pl310_inv_range(0x40001000U, 64U);
     i9100_pl310_clean_inv_range(0x40001000U, 64U);
     assert(g_mock.wcount == w_before);
+    assert(g_mock.irq_depth == 0);
+    assert(g_mock.clean_l1_calls == 1U && g_mock.clean_l1_before_mmio == 1 && g_mock.clean_l1_irq_masked == 1);
 
-    /* Case 3: Normal enable -> AUX(Data+Inst prefetch, no FLZ) -> INV_WAY(0xFFFF) -> SYNC -> CTRL=1 */
+    /* Case 3: Normal enable -> IRQ masked -> L1 Clean BEFORE INV_WAY(0xFFFF) -> SYNC -> CTRL=1; AUX unchanged */
     mock_reset();
     g_mock.boot_arg_present = 1;
     g_mock.boot_arg_val = 1U;
@@ -197,13 +268,14 @@ int main(void) {
     assert(i9100_pl310_diag.tz_blocked == 0U);
     assert(i9100_pl310_diag.ctrl_before == 0U && i9100_pl310_diag.ctrl_after == 1U);
     assert(i9100_pl310_diag.aux_before == 0x00460000U);
-    assert(i9100_pl310_diag.aux_after == (0x00460000U | (1U << 28) | (1U << 29)));
-    assert((i9100_pl310_diag.aux_after & 1U) == 0U); /* Full Line of Zero must remain OFF */
-    assert(g_mock.wcount == 4U);
-    assert(g_mock.wlog[0].off == I9100_PL310_REG_AUX_CTRL && g_mock.wlog[0].val == 0x30460000U);
-    assert(g_mock.wlog[1].off == I9100_PL310_REG_INV_WAY  && g_mock.wlog[1].val == 0x0000FFFFU);
-    assert(g_mock.wlog[2].off == I9100_PL310_REG_CACHE_SYNC && g_mock.wlog[2].val == 0U);
-    assert(g_mock.wlog[3].off == I9100_PL310_REG_CTRL && g_mock.wlog[3].val == 1U);
+    assert(i9100_pl310_diag.aux_after == 0x00460000U); /* Wave 36A-1: preserve AUX_CTRL, no Prefetch bits 28/29 */
+    assert(i9100_pl310_diag.l1_cleaned == 1U);
+    assert(g_mock.clean_l1_calls == 1U && g_mock.clean_l1_before_mmio == 1 && g_mock.clean_l1_irq_masked == 1);
+    assert(g_mock.irq_depth == 0);
+    assert(g_mock.wcount == 3U);
+    assert(g_mock.wlog[0].off == I9100_PL310_REG_INV_WAY  && g_mock.wlog[0].val == 0x0000FFFFU);
+    assert(g_mock.wlog[1].off == I9100_PL310_REG_CACHE_SYNC && g_mock.wlog[1].val == 0U);
+    assert(g_mock.wlog[2].off == I9100_PL310_REG_CTRL && g_mock.wlog[2].val == 1U);
 
     /* Case 4a: Clean range (unaligned start 0x40001010, len 64 -> 3x 32B lines + SYNC) */
     g_mock.wcount = 0U;
@@ -251,6 +323,23 @@ int main(void) {
     assert(g_mock.wlog[1].off == I9100_PL310_REG_CACHE_SYNC);
     assert(g_mock.wlog[2].off == I9100_PL310_REG_CLEAN_PA && g_mock.wlog[2].val == 0x49000000U);
     assert(g_mock.wlog[3].off == I9100_PL310_REG_CACHE_SYNC);
+    assert(g_mock.irq_depth == 0);
+
+    /* Case 4f: Whole-cache Clean+Invalidate (CLEAN_INV_WAY=0xFFFF + SYNC) */
+    g_mock.wcount = 0U;
+    i9100_pl310_clean_inv_all();
+    assert(g_mock.wcount == 2U);
+    assert(g_mock.wlog[0].off == I9100_PL310_REG_CLEAN_INV_WAY && g_mock.wlog[0].val == 0x0000FFFFU);
+    assert(g_mock.wlog[1].off == I9100_PL310_REG_CACHE_SYNC);
+    assert(i9100_pl310_diag.clean_inv_all_calls == 1U);
+    assert(g_mock.irq_depth == 0);
+
+    /* Case 4g: Unmapped VA + high-VA wraparound safety */
+    g_mock.wcount = 0U;
+    i9100_pl310_clean_va_range((uintptr_t)0xFFFFF800UL, 0x1000U);
+    assert(g_mock.wcount == 0U);
+    assert(i9100_pl310_diag.va_to_pa_fail >= 1U);
+    assert(g_mock.irq_depth == 0);
 
     /* Case 5: INV_WAY timeout aborts cleanly without enabling L2 */
     mock_reset();
@@ -260,8 +349,9 @@ int main(void) {
     i9100_pl310_init();
     assert(i9100_pl310_enabled == 0U);
     assert(i9100_pl310_diag.inv_way_timeout == 1U);
+    assert(g_mock.irq_depth == 0);
 
-    puts("PASS i9100_pl310_l2: 5/5 cases (default-off, TZ-block safe degrade, AUX/INV_WAY/SYNC/CTRL=1, 32B PA/VA clean/inv/clean_inv, INV_WAY timeout)");
+    puts("PASS i9100_pl310_l2: 7/7 cases (default-off, TZ-block, IRQ-masked L1-Clean->INV_WAY->SYNC->CTRL=1 + AUX-preserve, 32B PA/VA, clean_inv_all, VA-wrap, INV_WAY timeout)");
     return 0;
 }
 """

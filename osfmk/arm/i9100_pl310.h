@@ -26,6 +26,7 @@ extern "C" {
 #define I9100_PL310_REG_INV_WAY      0x77CU
 #define I9100_PL310_REG_CLEAN_PA     0x7B0U
 #define I9100_PL310_REG_CLEAN_INV_PA 0x7F0U
+#define I9100_PL310_REG_CLEAN_INV_WAY 0x7FCU
 
 #define I9100_PL310_AUX_DATA_PREFETCH (1U << 28)
 #define I9100_PL310_AUX_INST_PREFETCH (1U << 29)
@@ -33,7 +34,7 @@ extern "C" {
 
 /* Little-endian ASCII "L2C1" */
 #define I9100_PL310_DIAG_MAGIC       0x3143324CU
-#define I9100_PL310_DIAG_VERSION     1U
+#define I9100_PL310_DIAG_VERSION     2U
 
 struct i9100_pl310_diag {
 	uint32_t magic;
@@ -52,6 +53,9 @@ struct i9100_pl310_diag {
 	uint32_t sync_calls;
 	uint32_t inv_way_timeout;
 	uint32_t sync_timeout;
+	uint32_t l1_cleaned;
+	uint32_t clean_inv_all_calls;
+	uint32_t va_to_pa_fail;
 };
 
 extern volatile uint32_t i9100_pl310_enabled;
@@ -62,6 +66,7 @@ void i9100_pl310_sync(void);
 void i9100_pl310_clean_range(uint32_t pa, uint32_t len);
 void i9100_pl310_inv_range(uint32_t pa, uint32_t len);
 void i9100_pl310_clean_inv_range(uint32_t pa, uint32_t len);
+void i9100_pl310_clean_inv_all(void);
 
 void i9100_pl310_clean_va_range(uintptr_t va, uint32_t len);
 void i9100_pl310_inv_va_range(uintptr_t va, uint32_t len);
