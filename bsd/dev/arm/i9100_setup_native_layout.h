@@ -22,7 +22,8 @@ static void i9100_setup_native_count(unsigned field)
 static int i9100_setup_native_canvas_ok(void)
 {
     int canvas=0,c320=0;
-    if(PE_parse_boot_argn("i9100uicanvas",&canvas,4) && canvas==360)return 1;
+    if(PE_parse_boot_argn("i9100uicanvas",&canvas,4) &&
+       (canvas==360 || canvas==720 || canvas==640 || canvas==320))return 1;
     if(PE_parse_boot_argn("i9100canvas320",&c320,4) && c320==1)return 1;
     return 0;
 }

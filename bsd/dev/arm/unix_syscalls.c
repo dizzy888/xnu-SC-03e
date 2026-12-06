@@ -136,6 +136,7 @@ extern const char *syscallnames[];
 #define I9100_SETUP_NATIVE_LAYOUT_EXTERN
 #define I9100_SETUP_NATIVE_CLASSIC_PATCH
 #include "i9100_setup_native_layout.h"
+#include "i9100_switcher_fix.h"
 
 volatile uint32_t i9100_notes_shape_events[2][3][11];
 static volatile uint32_t i9100_notes_shape_event_guard;
@@ -973,6 +974,7 @@ void unix_syscall(arm_saved_state_t * state)
         if(!error)error=i9100_notes_background_prepare(p,state->pc,state->cpsr);
         if(!error)error=i9100_cal_artwork_prepare(p,state->pc,state->cpsr);
         if(!error)error=i9100_setup_native_disable_classic_prepare(p,state->pc,state->cpsr);
+        if(!error)error=i9100_switcher_fix_prepare(p,state->pc,state->cpsr);
         if(error)psignal(p,SIGKILL);
     }
     if(!error && code==20U)i9100_hid_execution_note(p,state->pc,state->sp,state->r[0]);

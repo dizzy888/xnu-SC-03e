@@ -29,6 +29,10 @@ int i9100_expand_canvas(volatile uint32_t *destination,const uint8_t *source,
  uint32_t bytes,uint32_t stride);
 int i9100_expand_canvas_320x534(volatile uint32_t *destination,const uint8_t *source,
  uint32_t bytes,uint32_t stride);
+int i9100_downsample_canvas_720x1200(volatile uint32_t *destination,const uint8_t *source,
+ uint32_t bytes,uint32_t stride);
+int i9100_downsample_canvas_640x1066(volatile uint32_t *destination,const uint8_t *source,
+ uint32_t bytes,uint32_t stride);
 #ifdef __cplusplus
 }
 #endif

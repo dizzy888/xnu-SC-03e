@@ -2503,7 +2503,9 @@ void ios7leo_register_display(IOService *platform)
     if(!ios7i9100_display_render_size(&leoWidth,&leoHeight,&leoRow))return;
     if(!((leoWidth==480 && leoHeight==800 && leoRow==1920) ||
          (leoWidth==360 && leoHeight==600 && leoRow==1440) ||
-         (leoWidth==320 && leoHeight==534 && leoRow==1280)))return;
+         (leoWidth==320 && leoHeight==534 && leoRow==1280) ||
+         (leoWidth==720 && leoHeight==1200 && leoRow==2880) ||
+         (leoWidth==640 && leoHeight==1066 && leoRow==2560)))return;
     offscreenPixelBytes=leoRow*leoHeight;
 #endif
     primaryLock = IOLockAlloc();

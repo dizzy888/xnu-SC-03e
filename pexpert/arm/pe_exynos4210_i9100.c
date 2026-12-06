@@ -1020,7 +1020,17 @@ int ios7i9100_display_render_size(uint32_t *width,uint32_t *height,uint32_t *row
   return 1;
  }
  int canvas=i9100_bootargs_uicanvas_value();
- *width=canvas==360?360U:480U;*height=canvas==360?600U:800U;*row=*width*4U;
+ if (canvas == 720) {
+  *width = 720U; *height = 1200U; *row = 2880U;
+ } else if (canvas == 640) {
+  *width = 640U; *height = 1066U; *row = 2560U;
+ } else if (canvas == 360) {
+  *width = 360U; *height = 600U; *row = 1440U;
+ } else if (canvas == 320) {
+  *width = 320U; *height = 534U; *row = 1280U;
+ } else {
+  *width = 480U; *height = 800U; *row = 1920U;
+ }
  return 1;
 }
 
@@ -1035,7 +1045,13 @@ int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
      * in the unoptimized kernel. Validate the full pitched source footprint. */
     uint32_t render_width,render_height,render_row;
     if(!ios7i9100_display_render_size(&render_width,&render_height,&render_row))return 0;
-    if(render_width==320){
+    if(render_width==720){
+        if(i9100_panel_console_enabled) i9100_expand_canvas_invalidate();
+        if(!i9100_downsample_canvas_720x1200((volatile uint32_t *)i9100_pixels,px,bytes,row))return 0;
+    }else if(render_width==640){
+        if(i9100_panel_console_enabled) i9100_expand_canvas_invalidate();
+        if(!i9100_downsample_canvas_640x1066((volatile uint32_t *)i9100_pixels,px,bytes,row))return 0;
+    }else if(render_width==320){
         if(i9100_panel_console_enabled) i9100_expand_canvas_invalidate();
         if(!i9100_expand_canvas_320x534((volatile uint32_t *)i9100_pixels,px,bytes,row))return 0;
     }else if(render_width==360){

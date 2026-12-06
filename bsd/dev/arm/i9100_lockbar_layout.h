@@ -120,7 +120,8 @@ static volatile UInt32 i9100_lockbar_guard;
 static int i9100_lockbar_enabled(void)
 {
     int canvas=0,abi=0,lockbar=0;
-    return PE_parse_boot_argn("i9100uicanvas",&canvas,4) && canvas==360 &&
+    return PE_parse_boot_argn("i9100uicanvas",&canvas,4) &&
+           (canvas==360 || canvas==720) &&
            PE_parse_boot_argn("i9100hidabi",&abi,4) && abi==6 &&
            PE_parse_boot_argn("i9100lockbar",&lockbar,4) && lockbar==1;
 }

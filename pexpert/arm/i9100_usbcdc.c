@@ -117,7 +117,7 @@ static vm_offset_t i9100_pmu_map;
 
 enum { USB_DEAD, USB_ADOPT, USB_OURS } ;
 static int i9100_usb_mode;
-static int i9100_usb_probed, i9100_usb_in, i9100_usb_busy1;
+static int i9100_usb_probed, i9100_usb_in, i9100_usb_busy1, i9100_usb_tx_zlp;
 static int i9100_usb_configured, i9100_usb_hostopen, i9100_usb_enum;
 /* Liveness forensics for the "CDC dies silently a few minutes in" wedge.
  * Cheap counters bumped in interrupt-context code only; read out from
@@ -232,6 +232,7 @@ static void uctl_cancel(void)
 	uctl_used = uctl_len = 0;
 	uctl_doff = uctl_dlen = 0;
 	uctl_drop = uctl_flight = uctl_action = 0;
+	i9100_usb_tx_zlp = 0;
 }
 
 /* Parse up to 8 hex digits; advances *pp past them. Returns 0 on empty. */
@@ -861,6 +862,7 @@ static void i9100_usb_devinit(void)
 	i9100_usb_e0st = UE0_WAIT;
 	i9100_usb_e0len = 0;
 	i9100_usb_busy1 = 0;
+	i9100_usb_tx_zlp = 0;
 	i9100_usb_configured = 0;
 	i9100_usb_hostopen = 0;
 	uctl_cancel();
@@ -1140,12 +1142,24 @@ static void i9100_usb_rxlvl(void)
 static void i9100_usb_drain(void)
 {
 	unsigned char pkt[512] = { 0 };
-	unsigned int n = 0, i, w, space, pkts;
+	unsigned int n = 0, i, w, space, pkts, end_of_xfer = 0;
 
 	if (i9100_usb_busy1 || !i9100_usb_configured ||
-	    (!uctl_len && uctl_doff >= uctl_dlen &&
+	    (!i9100_usb_tx_zlp && !uctl_len && uctl_doff >= uctl_dlen &&
 	     i9100_usb_h == i9100_usb_t))
 		return;
+	/* Wave 36B-1: Emit trailing 0-byte ZLP after any completed Bulk IN transfer
+	 * whose final packet was an exact multiple of i9100_usb_bulk_mps (512B HS / 64B FS),
+	 * preventing host ReadFile/usbser.sys hangs on read-memory 0x400 etc. */
+	if (i9100_usb_tx_zlp) {
+		i9100_usb_tx_zlp = 0;
+		UDIEPTSIZ(1) = (1u << 19) | (1u << 29) | 0u;
+		UDIEPCTL(1) = (UDIEPCTL(1) & ~(UEPCTL_EPDIS | UEPCTL_SNAK |
+			UEPCTL_STALL)) | UEPCTL_EPENA | UEPCTL_CNAK;
+		i9100_usb_armed_at = UCTL_NOW();
+		i9100_usb_busy1 = 1;
+		return;
+	}
 	space = UDTXFSTS(1) & 0xffff;
 	if (!space)
 		return;
@@ -1159,15 +1173,22 @@ static void i9100_usb_drain(void)
 		uctl_len = 0;
 		uctl_flight = 1;
 		uctl_flight_at = UCTL_NOW();
+		end_of_xfer = 1;
 	} else if (uctl_doff < uctl_dlen) {
 		memcpy(pkt, uctl_data + uctl_doff, n);
 		uctl_doff += n;
 		uctl_flight = 1;
 		uctl_flight_at = UCTL_NOW();
-	} else for (i = 0; i < n; i++) {
-		pkt[i] = i9100_usb_ring[i9100_usb_t];
-		i9100_usb_t = (i9100_usb_t + 1) & (UTXRING - 1);
+		end_of_xfer = (uctl_doff >= uctl_dlen) ? 1u : 0u;
+	} else {
+		for (i = 0; i < n; i++) {
+			pkt[i] = i9100_usb_ring[i9100_usb_t];
+			i9100_usb_t = (i9100_usb_t + 1) & (UTXRING - 1);
+		}
+		end_of_xfer = (i9100_usb_h == i9100_usb_t) ? 1u : 0u;
 	}
+	if (end_of_xfer && n > 0 && i9100_usb_bulk_mps > 0 && (n % i9100_usb_bulk_mps) == 0)
+		i9100_usb_tx_zlp = 1;
 	pkts = (n + i9100_usb_bulk_mps - 1) / i9100_usb_bulk_mps;
 	UDIEPTSIZ(1) = (pkts << 19) | (1u << 29) | n;
 	UDIEPCTL(1) = (UDIEPCTL(1) & ~(UEPCTL_EPDIS | UEPCTL_SNAK |
