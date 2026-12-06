@@ -57,6 +57,19 @@
 #define XFER_READ      (1U << 4)
 #define XFER_MULTI     (1U << 5)
 #define I9100_SD_MULTI_MAX_SECTORS 64U
+#define HOST_DATA_WIDTH_4BIT (1U << 1)
+#define SD_FAST_SPIN_ITERS   512U
+
+static inline void sd_cpu_relax(void)
+{
+#if defined(__arm__)
+	__asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+	__asm__ __volatile__("pause" ::: "memory");
+#else
+	__asm__ __volatile__("" ::: "memory");
+#endif
+}
 
 static uint32_t r32(struct i9100_sd_card *c, unsigned r)
 { return c->io.read32(c->io.cookie, r); }
@@ -116,6 +129,14 @@ static int reset_host(struct i9100_sd_card *c, uint8_t mask)
 static int wait_idle(struct i9100_sd_card *c, uint32_t mask)
 {
 	uint32_t n;
+	uint32_t fast = c->io.poll_bound < SD_FAST_SPIN_ITERS
+	              ? c->io.poll_bound : SD_FAST_SPIN_ITERS;
+	for (n = 0; n < fast; n++) {
+		uint32_t s = r32(c, R_INTSTS);
+		if (s & I_ERRORS) return status_error(s);
+		if (!(r32(c, R_PRESENT) & mask)) return I9100_SD_OK;
+		sd_cpu_relax();
+	}
 	for (n = 0; n < c->io.poll_bound; n++) {
 		uint32_t s = r32(c, R_INTSTS);
 		if (s & I_ERRORS) return status_error(s);
@@ -128,6 +149,15 @@ static int wait_idle(struct i9100_sd_card *c, uint32_t mask)
 static int wait_irq(struct i9100_sd_card *c, uint32_t mask)
 {
 	uint32_t n;
+	uint32_t fast = c->io.poll_bound < SD_FAST_SPIN_ITERS
+	              ? c->io.poll_bound : SD_FAST_SPIN_ITERS;
+	for (n = 0; n < fast; n++) {
+		uint32_t s = r32(c, R_INTSTS);
+		/* Errors take precedence even when READY/DONE is also set. */
+		if (s & I_ERRORS) return status_error(s);
+		if (s & mask) return I9100_SD_OK;
+		sd_cpu_relax();
+	}
 	for (n = 0; n < c->io.poll_bound; n++) {
 		uint32_t s = r32(c, R_INTSTS);
 		/* Errors take precedence even when READY/DONE is also set. */
@@ -211,13 +241,21 @@ static void read_fifo_sector(struct i9100_sd_card *c, uint8_t *out)
 		c->read_fifo512(c->io.cookie, out);
 		return;
 	}
-	for (unsigned w = 0; w < 128; w++) {
-		uint32_t word = r32(c, R_BUF);
+	for (unsigned w = 0; w < 128U; w += 4U) {
+		uint32_t w0 = r32(c, R_BUF);
+		uint32_t w1 = r32(c, R_BUF);
+		uint32_t w2 = r32(c, R_BUF);
+		uint32_t w3 = r32(c, R_BUF);
+		uint8_t *p = out + w * 4U;
 		/* Caller may supply a byte-aligned buffer. */
-		out[w * 4] = (uint8_t)word;
-		out[w * 4 + 1] = (uint8_t)(word >> 8);
-		out[w * 4 + 2] = (uint8_t)(word >> 16);
-		out[w * 4 + 3] = (uint8_t)(word >> 24);
+		p[0]  = (uint8_t)w0;       p[1]  = (uint8_t)(w0 >> 8);
+		p[2]  = (uint8_t)(w0 >> 16); p[3]  = (uint8_t)(w0 >> 24);
+		p[4]  = (uint8_t)w1;       p[5]  = (uint8_t)(w1 >> 8);
+		p[6]  = (uint8_t)(w1 >> 16); p[7]  = (uint8_t)(w1 >> 24);
+		p[8]  = (uint8_t)w2;       p[9]  = (uint8_t)(w2 >> 8);
+		p[10] = (uint8_t)(w2 >> 16); p[11] = (uint8_t)(w2 >> 24);
+		p[12] = (uint8_t)w3;       p[13] = (uint8_t)(w3 >> 8);
+		p[14] = (uint8_t)(w3 >> 16); p[15] = (uint8_t)(w3 >> 24);
 	}
 }
 
@@ -350,6 +388,56 @@ int i9100_sd_read_multi(struct i9100_sd_card *c, uint64_t lba, uint8_t *out, uin
 int i9100_sd_read512(struct i9100_sd_card *c, uint64_t lba, uint8_t out[512])
 { return i9100_sd_read_multi(c, lba, out, 1); }
 
+static int set_bus_width(struct i9100_sd_card *c, unsigned width)
+{
+	uint32_t r[4];
+	uint8_t host;
+	int rc = command_r1(c, 55, c->rca << 16, R1_FLAGS, r);
+	if (rc) return rc;
+	if (!(r[0] & (1U << 5))) return I9100_SD_IOERR;
+	rc = command_r1(c, 6, width == 4U ? 2U : 0U, R1_FLAGS, r);
+	if (rc) return rc;
+	host = r8(c, R_HOST);
+	if (width == 4U) host |= HOST_DATA_WIDTH_4BIT;
+	else host &= (uint8_t)~HOST_DATA_WIDTH_4BIT;
+	w8(c, R_HOST, host);
+	c->bus_width = width;
+	return I9100_SD_OK;
+}
+
+static void fallback_bus_width_1bit(struct i9100_sd_card *c)
+{
+	uint8_t host;
+	(void)recover(c);
+	(void)set_bus_width(c, 1U);
+	host = r8(c, R_HOST) & (uint8_t)~HOST_DATA_WIDTH_4BIT;
+	w8(c, R_HOST, host);
+	c->bus_width = 1U;
+	c->identity_check_pending = 0;
+}
+
+static int verify_raw_references(struct i9100_sd_card *c,
+                                 const uint8_t reference[512],
+                                 uint64_t volume_lba,
+                                 const uint8_t volume_reference[512],
+                                 unsigned rounds, uint8_t verify[512])
+{
+	unsigned round, i;
+	for (round = 0; round < rounds; round++) {
+		int rc = i9100_sd_read512(c, 0, verify);
+		if (rc) return rc;
+		for (i = 0; i < 512U; i++)
+			if (verify[i] != reference[i]) return I9100_SD_IOERR;
+		if (volume_lba) {
+			rc = i9100_sd_read512(c, volume_lba, verify);
+			if (rc) return rc;
+			for (i = 0; i < 512U; i++)
+				if (verify[i] != volume_reference[i]) return I9100_SD_IOERR;
+		}
+	}
+	return I9100_SD_OK;
+}
+
 int i9100_sd_probe(struct i9100_sd_card *c)
 {
 	uint32_t r[4], n, cs;
@@ -359,6 +447,7 @@ int i9100_sd_probe(struct i9100_sd_card *c)
 	int rc;
 	c->ready = 0;
 	c->sectors = 0;
+	c->bus_width = 1U;
 	rc = reset_host(c, RESET_ALL);
 	if (rc) return rc;
 	w16(c, R_CLK, 0);
@@ -466,31 +555,39 @@ int i9100_sd_probe(struct i9100_sd_card *c)
 		}
 	}
 	c->calibrating = 1;
+	/* Wave 32B-1: Switch to 4-bit bus (CMD55 + ACMD6(2) + R_HOST bit 1)
+	 * with 3/3 MBR + FAT VBR byte-for-byte verification and zero-risk 1-bit fallback. */
+	rc = set_bus_width(c, 4U);
+	if (!rc)
+		rc = verify_raw_references(c, reference, volume_lba, volume_reference, 3U, verify);
+	if (rc) {
+		kprintf("i9100 SD: 4-bit bus switch/verify failed rc=%d; falling back to 1-bit\n", rc);
+		fallback_bus_width_1bit(c);
+	} else {
+		kprintf("i9100 SD: 4-bit bus verified 3/3 MBR%s\n", volume_lba ? " + FAT VBR" : "");
+	}
 	{
 		static const uint32_t dividers[] = { 2U, 4U, 8U, 128U };
-		unsigned choice, round, i;
-		for (choice = 0; choice < sizeof(dividers) / sizeof(dividers[0]); choice++) {
-			rc = set_clock(c, dividers[choice]);
-			for (round = 0; round < 2 && !rc; round++) {
-				rc = i9100_sd_read512(c, 0, verify);
-				if (!rc) for (i = 0; i < 512; i++) if (verify[i] != reference[i]) {
-					rc = I9100_SD_IOERR; break;
-				}
-				if (!rc && volume_lba) {
-					rc = i9100_sd_read512(c, volume_lba, verify);
-					if (!rc) for (i = 0; i < 512; i++) if (verify[i] != volume_reference[i]) {
-						rc = I9100_SD_IOERR; break;
-					}
-				}
+		unsigned width_try, choice;
+		for (width_try = 0; width_try < 2U; width_try++) {
+			for (choice = 0; choice < sizeof(dividers) / sizeof(dividers[0]); choice++) {
+				rc = set_clock(c, dividers[choice]);
+				if (!rc)
+					rc = verify_raw_references(c, reference, volume_lba, volume_reference, 2U, verify);
+				if (!rc) break;
+				c->identity_check_pending = 0;
+				kprintf("i9100 SD: transfer clock verification failed width=%u divider=%u rc=%d\n",
+				        c->bus_width, dividers[choice], rc);
 			}
-			if (!rc) break;
-			kprintf("i9100 SD: transfer clock verification failed divider=%u rc=%d\n", dividers[choice], rc);
+			if (!rc || c->bus_width == 1U) break;
+			kprintf("i9100 SD: 4-bit transfer calibration failed; falling back to 1-bit\n");
+			fallback_bus_width_1bit(c);
 		}
 	}
 	c->calibrating = 0;
 	if (rc) goto fail;
-	kprintf("i9100 SD: transfer divider=%u nominal=%u kHz, raw references verified\n",
-	        c->clock_div, 50000U / (2U * c->clock_div));
+	kprintf("i9100 SD: transfer width=%u-bit divider=%u nominal=%u kHz, raw references verified\n",
+	        c->bus_width, c->clock_div, 50000U / (2U * c->clock_div));
 	return I9100_SD_OK;
 fail:
 	c->calibrating = 0;

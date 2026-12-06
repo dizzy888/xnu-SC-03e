@@ -2,6 +2,12 @@
 #BEGIN  Machine dependent Makefile fragment for arm
 ######################################################################
 
+# Wave 32B-1: Compile pure-integer storage hot paths at -O2 without VFP/NEON.
+i9100_sdmmc.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
+IOS7I9100SDMMC.cpo_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
+leo_cow.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
+fat_locator.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
+
 ######################################################################
 #END    Machine dependent Makefile fragment for arm
 ######################################################################

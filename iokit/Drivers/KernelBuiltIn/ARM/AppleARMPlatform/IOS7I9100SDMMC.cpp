@@ -97,15 +97,31 @@ void IOS7I9100SDMMC::readFIFO512(void *o, uint8_t out[512])
 	__asm__ __volatile__("dsb sy" ::: "memory");
 	if (((uintptr_t)out & 3U) == 0U) {
 		uint32_t *dst = (uint32_t *)out;
-		for (unsigned w = 0; w < 128U; w++)
-			dst[w] = *fifo;
+		for (unsigned w = 0; w < 128U; w += 4U) {
+			uint32_t w0 = *fifo;
+			uint32_t w1 = *fifo;
+			uint32_t w2 = *fifo;
+			uint32_t w3 = *fifo;
+			dst[w]     = w0;
+			dst[w + 1] = w1;
+			dst[w + 2] = w2;
+			dst[w + 3] = w3;
+		}
 	} else {
-		for (unsigned w = 0; w < 128U; w++) {
-			uint32_t word = *fifo;
-			out[w * 4] = (uint8_t)word;
-			out[w * 4 + 1] = (uint8_t)(word >> 8);
-			out[w * 4 + 2] = (uint8_t)(word >> 16);
-			out[w * 4 + 3] = (uint8_t)(word >> 24);
+		for (unsigned w = 0; w < 128U; w += 4U) {
+			uint32_t w0 = *fifo;
+			uint32_t w1 = *fifo;
+			uint32_t w2 = *fifo;
+			uint32_t w3 = *fifo;
+			uint8_t *p = out + w * 4U;
+			p[0]  = (uint8_t)w0;       p[1]  = (uint8_t)(w0 >> 8);
+			p[2]  = (uint8_t)(w0 >> 16); p[3]  = (uint8_t)(w0 >> 24);
+			p[4]  = (uint8_t)w1;       p[5]  = (uint8_t)(w1 >> 8);
+			p[6]  = (uint8_t)(w1 >> 16); p[7]  = (uint8_t)(w1 >> 24);
+			p[8]  = (uint8_t)w2;       p[9]  = (uint8_t)(w2 >> 8);
+			p[10] = (uint8_t)(w2 >> 16); p[11] = (uint8_t)(w2 >> 24);
+			p[12] = (uint8_t)w3;       p[13] = (uint8_t)(w3 >> 8);
+			p[14] = (uint8_t)(w3 >> 16); p[15] = (uint8_t)(w3 >> 24);
 		}
 	}
 	__asm__ __volatile__("dsb sy" ::: "memory");
@@ -390,9 +406,9 @@ bool IOS7I9100SDMMC::start(IOService *provider)
  initialized = true;
  multiBuf = (UInt8 *)IOMalloc(kMultiMaxSectors * 512U);
  i9100_perf_sd_div = card.clock_div;
- IOLog("i9100 SD: ready, sectors=%llu capacity=%llu MB divider=%u fallbacks=%u multi_buf=%u\n",
+ IOLog("i9100 SD: ready, sectors=%llu capacity=%llu MB width=%u-bit divider=%u fallbacks=%u multi_buf=%u\n",
        (unsigned long long)card.sectors, (unsigned long long)(card.sectors / 2048ULL),
-       card.clock_div, card.speed_fallbacks, multiBuf ? kMultiMaxSectors : 1U);
+       card.bus_width, card.clock_div, card.speed_fallbacks, multiBuf ? kMultiMaxSectors : 1U);
  OSObject *dec = OSUnserializeXML(ios7labStoragePersonalities);
  OSArray *drivers = OSDynamicCast(OSArray, dec);
  bool added = drivers && gIOCatalogue->addDrivers(drivers, false);
