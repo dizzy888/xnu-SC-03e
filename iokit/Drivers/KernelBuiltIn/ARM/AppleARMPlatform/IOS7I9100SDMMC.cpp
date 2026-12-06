@@ -76,6 +76,7 @@ public:
 	virtual IOReturn reportMediaState(bool *, bool *);
 	virtual IOReturn reportPollRequirements(bool *, bool *);
 	virtual IOReturn reportWriteProtection(bool *);
+	virtual IOReturn reportMaxReadTransfer(UInt64, UInt64 *);
 };
 
 OSDefineMetaClassAndStructors(IOS7I9100SDMMC, IOBlockStorageDevice)
@@ -470,6 +471,14 @@ IOReturn IOS7I9100SDMMC::reportWriteProtection(bool *v)
 {
 	if (!v) return kIOReturnBadArgument;
 	*v = true; /* Read-only base media; COW handles volatile writes in RAM */
+	return kIOReturnSuccess;
+}
+
+IOReturn IOS7I9100SDMMC::reportMaxReadTransfer(UInt64 blockSize, UInt64 *max)
+{
+	(void)blockSize;
+	if (!max) return kIOReturnBadArgument;
+	*max = (UInt64)kMultiMaxSectors * 512ULL;
 	return kIOReturnSuccess;
 }
 

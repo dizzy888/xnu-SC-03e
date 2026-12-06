@@ -210,6 +210,7 @@ static void i9100_springboard_exit_note(proc_t p, int rv, thread_t self,
                                       struct uthread *ut)
 {
     i9100_early_exit_note(p,rv,self,ut);
+    i9100_boot_fault_probe_note(p, rv, self);
     if (p) {
         unsigned is_pref = !strcmp(p->p_comm, "Preferences");
         unsigned is_assetsd = !is_pref && !strcmp(p->p_comm, "assetsd");
@@ -2327,6 +2328,53 @@ unsigned i9ctl_thread_dump(char *buf, unsigned cap, const char *want)
     }
     return used;
 }
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+extern unsigned ios7i9100_stderr_tail_dump(char *out, unsigned cap);
+unsigned i9ctl_fault_log_dump(char *buf, unsigned cap)
+{
+    if (!buf || cap < 2U) return 0;
+    buf[0] = '\0';
+    unsigned used = 0;
+    uint32_t total = i9100_fault_ring.total;
+    int n = snprintf(buf + used, cap - used, "FAULTLOG total=%u cap=%u\n",
+                     total, I9100_FAULT_RING_CAP);
+    if (n > 0) used += ((unsigned)n < cap - used) ? (unsigned)n : (cap - used - 1U);
+    uint32_t count = total < I9100_FAULT_RING_CAP ? total : I9100_FAULT_RING_CAP;
+    uint32_t first_seq = total - count + 1U;
+    for (uint32_t i = 0; i < count && used + 96U < cap; i++) {
+        uint32_t seq_want = first_seq + i;
+        volatile struct I9100FaultRecord *e = &i9100_fault_ring.entries[(seq_want - 1U) % I9100_FAULT_RING_CAP];
+        uint32_t seq = e->seq;
+        if (!seq) continue;
+        char comm[20];
+        for (unsigned c = 0; c < 19U; c++) {
+            comm[c] = e->comm[c];
+            if (!comm[c]) break;
+        }
+        comm[19] = '\0';
+        n = snprintf(buf + used, cap - used,
+                     "#%u pid=%u comm=%s sig=%u pc=0x%08x lr=0x%08x r7=0x%08x bt=",
+                     seq, e->pid, comm[0] ? comm : "?", e->sig, e->pc, e->lr, e->r7);
+        if (n > 0) used += ((unsigned)n < cap - used) ? (unsigned)n : (cap - used - 1U);
+        uint32_t nf = e->nframes;
+        if (nf > I9100_FAULT_MAX_FRAMES) nf = I9100_FAULT_MAX_FRAMES;
+        for (uint32_t k = 0; k < nf && used + 16U < cap; k++) {
+            n = snprintf(buf + used, cap - used, "%s0x%08x", k ? "," : "", e->frames[k]);
+            if (n > 0) used += ((unsigned)n < cap - used) ? (unsigned)n : (cap - used - 1U);
+        }
+        if (nf == 0U && used + 6U < cap) {
+            n = snprintf(buf + used, cap - used, "none");
+            if (n > 0) used += ((unsigned)n < cap - used) ? (unsigned)n : (cap - used - 1U);
+        }
+        if (used + 1U < cap) buf[used++] = '\n';
+        buf[used] = '\0';
+    }
+    if (used + 32U < cap) {
+        used += ios7i9100_stderr_tail_dump(buf + used, cap - used);
+    }
+    return used;
+}
+#endif
 unsigned i9ctl_ports_dump(char *buf, unsigned cap, const char *want)
 {
     unsigned used = 0;

@@ -17,6 +17,7 @@ typedef struct {
 uint32_t leo_cow_budget_pages(uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
 uint64_t leo_cow_total_pages(uint32_t,uint32_t);
 int leo_cow_init(leo_cow *,uint64_t,uint32_t,uint32_t,uint8_t *,leo_cow_entry *,uint32_t *,void *,leo_cow_read512_fn);
+int leo_cow_has_sector(const leo_cow *,uint64_t);
 int leo_cow_read_sector(leo_cow *,uint64_t,uint8_t[512]);
 int leo_cow_prepare_write(leo_cow *,uint64_t,uint64_t);
 int leo_cow_write_prepared_sector(leo_cow *,uint64_t,const uint8_t[512]);

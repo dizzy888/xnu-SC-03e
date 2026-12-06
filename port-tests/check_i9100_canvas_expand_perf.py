@@ -125,8 +125,9 @@ int main(void){
 '''
 (out/'check.c').write_text(code)
 logs=[]
-for n,cmd in enumerate((['clang','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
-    '-I'+str(repo/'pexpert/arm'),str(out/'check.c'),'-o',str(out/'check')],['setarch','-R',str(out/'check')])):
+for n,cmd in enumerate((['clang','-O2','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+    '-I'+str(repo/'pexpert/arm'),str(out/'check.c'),str(repo/'pexpert/arm/i9100_scaled_frame_fast.c'),
+    '-o',str(out/'check')],['setarch','-R',str(out/'check')])):
     r=subprocess.run(cmd,text=True,capture_output=True);(out/f'command-{n}.log').write_text(r.stdout+r.stderr)
     logs.append((r.stdout+r.stderr).strip())
     if r.returncode:print(r.stderr[-3000:],file=sys.stderr);r.check_returncode()

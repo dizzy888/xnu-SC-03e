@@ -20,6 +20,7 @@
  * visibility already exists; keeps private headers out of pexpert units. */
 extern unsigned i9ctl_thread_dump(char *buf, unsigned cap, const char *want);
 extern unsigned i9ctl_ports_dump(char *buf, unsigned cap, const char *want);
+extern unsigned i9ctl_fault_log_dump(char *buf, unsigned cap);
 extern unsigned i9100_hid_swipe(unsigned x0,unsigned y0,unsigned x1,unsigned y1,unsigned ms);
 extern unsigned i9100_hid_home(unsigned ms);
 extern unsigned i9100_hid_power(unsigned ms);
@@ -442,6 +443,24 @@ static void uctl_command(void)
 				while (*want == ' ') want++;
 				unsigned used = i9ctl_ports_dump((char *)uctl_data,
 				    sizeof(uctl_data), want);
+				static char hdr[26];
+				uctl_doff = 0; uctl_dlen = used;
+				memcpy(hdr, "OK DATA ", 8);
+				uctl_hex8(hdr + 8, 0);
+				hdr[16] = ' ';
+				uctl_hex8(hdr + 17, used);
+				hdr[25] = '\0';
+				answer = hdr;
+			}
+		} else if (!strcmp(verb, "fault-log")) {
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+#ifdef I9100_USB_SIM
+				unsigned used = 0;
+#else
+				unsigned used = i9ctl_fault_log_dump((char *)uctl_data, sizeof(uctl_data));
+#endif
 				static char hdr[26];
 				uctl_doff = 0; uctl_dlen = used;
 				memcpy(hdr, "OK DATA ", 8);

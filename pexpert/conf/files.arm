@@ -15,6 +15,7 @@ pexpert/arm/j1_timer.c standard
 pexpert/arm/pe_exynos4210_i9100.c standard
 pexpert/arm/i9100_timer.c standard
 pexpert/arm/i9100_usbcdc.c standard
+pexpert/arm/i9100_scaled_frame_fast.c standard
 pexpert/arm/pe_omap3430.c		standard
 pexpert/arm/pe_omap3530.c		standard
 pexpert/arm/pe_omap335x.c		standard

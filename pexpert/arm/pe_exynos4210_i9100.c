@@ -270,11 +270,18 @@ unsigned ios7i9100_panic_seconds_remaining(void)
     uint64_t limit = (uint64_t)I9100_MCT_HZ*180U;
     return elapsed >= limit ? 0U : 180U-(unsigned)(elapsed/I9100_MCT_HZ);
 }
+void ios7i9100_wdt_live_kick(uint32_t tick);
 void __attribute__((noreturn)) ios7i9100_panic_recovery_wait(void)
 {
     __asm__ volatile("cpsid if" ::: "memory");
     i9100_recovery_inside = 1;
+    uint64_t last_wdt_kick = I9100_panic_ticks();
     for (;;) {
+        uint64_t now_ticks = I9100_panic_ticks();
+        if (now_ticks - last_wdt_kick >= I9100_MCT_HZ) {
+            ios7i9100_wdt_live_kick((uint32_t)now_ticks);
+            last_wdt_kick = now_ticks;
+        }
         if (i9100_panic_recovery_enabled && i9100_trace_pmu &&
             (!i9100_recovery_begin_ticks || !ios7i9100_panic_seconds_remaining())) {
             if (!i9100_recovery_reset) {
@@ -322,6 +329,22 @@ static vm_offset_t i9100_reboot_wdt, i9100_reboot_cmu;
 /* version, opt-in, mapped, attempted, arm-result, first/last count, polls.
  * A runtime arm/fallback is also sealed in the existing PMU boot trace. */
 volatile uint32_t i9100_wdt_reboot_diag[8]={1};
+/* Wave 31A-1 (Elden P1): Runtime hardware WDT watchdog diagnostic (i9100wdtlive=1). */
+struct I9100WdtLiveDiag {
+    uint32_t enabled;
+    uint32_t kicks;
+    uint32_t timeout_reload;
+    uint32_t last_kick_tick;
+};
+volatile struct I9100WdtLiveDiag i9100_wdt_live_diag;
+void ios7i9100_wdt_live_kick(uint32_t tick)
+{
+    if (!i9100_wdt_live_diag.enabled || !i9100_reboot_wdt) return;
+    *(volatile uint32_t *)(i9100_reboot_wdt + 8U) = i9100_wdt_live_diag.timeout_reload;
+    __asm__ volatile("dsb sy" ::: "memory");
+    i9100_wdt_live_diag.kicks++;
+    i9100_wdt_live_diag.last_kick_tick = tick;
+}
 static int i9100_lpm_loader_supported;
 static vm_offset_t i9100_lpm_gpio;
 extern volatile uint32_t i9100_power_connected;
@@ -335,6 +358,11 @@ static int i9100_halt_restart(unsigned int action)
     if(!i9100_trace_pmu)return -1;
     if(action==kPEHaltCPU && i9100_lpm_loader_supported){
         (void)ml_set_interrupts_enabled(FALSE);
+        if (i9100_wdt_live_diag.enabled && i9100_reboot_wdt) {
+            *(volatile uint32_t *)(i9100_reboot_wdt + 0U) = I9100_WDT_CONTROL & ~0x25U;
+            __asm__ volatile("dsb sy" ::: "memory");
+            i9100_wdt_live_diag.enabled = 0U;
+        }
         for(;;){
             unsigned cable=i9100_lpm_gpio?
                 !(*(volatile uint32_t*)(i9100_lpm_gpio+0x104)&(1U<<5)):i9100_power_connected;
@@ -717,12 +745,62 @@ volatile struct I9100ProcessExit i9100_process_exit;
 volatile struct I9100ProcessExit i9100_backboard_exit;
 volatile struct I9100SignalRequest i9100_signal_pending[3], i9100_signal_exit;
 
+static struct I9100StderrBuffer i9100_pref_stderr_buffer;
 void ios7i9100_stderr_bytes(unsigned pid, unsigned task, const char *bytes, unsigned size)
 {
     unsigned mask;
     __asm__ volatile("mrs %0,cpsr\n\tcpsid if" : "=r"(mask) :: "memory");
     i9100_stderr_append(pid, task, bytes, size);
     __asm__ volatile("msr cpsr_c,%0" :: "r"(mask) : "memory");
+}
+
+void ios7i9100_pref_stderr_bytes(unsigned pid, unsigned task, const char *bytes, unsigned size)
+{
+    unsigned mask;
+    __asm__ volatile("mrs %0,cpsr\n\tcpsid if" : "=r"(mask) :: "memory");
+    i9100_stderr_append_to(&i9100_pref_stderr_buffer, pid, task, bytes, size);
+    i9100_stderr_append(pid, task, bytes, size);
+    __asm__ volatile("msr cpsr_c,%0" :: "r"(mask) : "memory");
+}
+
+static unsigned i9100_copy_stderr_buf(char *out, unsigned cap, const char *tag,
+                                      const struct I9100StderrBuffer *b)
+{
+    if (!out || !cap || !b || (!b->used && !b->diagnostic[0])) return 0;
+    unsigned pos = 0;
+    int n = snprintf(out + pos, cap - pos, "STDERR[%s pid=%u]: ", tag, b->pid);
+    if (n > 0) pos += ((unsigned)n < cap - pos) ? (unsigned)n : (cap - pos - 1U);
+    if (b->diagnostic[0] && pos + 8U < cap) {
+        n = snprintf(out + pos, cap - pos, "diag=\"%s\" | ", b->diagnostic);
+        if (n > 0) pos += ((unsigned)n < cap - pos) ? (unsigned)n : (cap - pos - 1U);
+    }
+    unsigned take = b->used;
+    if (take > 256U) take = 256U;
+    unsigned start = (b->head + 512U - take) & 511U;
+    for (unsigned i = 0; i < take && pos + 2U < cap; i++) {
+        char c = b->ring[(start + i) & 511U];
+        out[pos++] = (c == '\n') ? ' ' : c;
+    }
+    if (pos + 1U < cap) out[pos++] = '\n';
+    out[pos] = '\0';
+    return pos;
+}
+
+unsigned ios7i9100_stderr_tail_dump(char *out, unsigned cap)
+{
+    if (!out || cap < 2U) return 0;
+    unsigned mask;
+    struct I9100StderrBuffer snap_pref, snap_main;
+    __asm__ volatile("mrs %0,cpsr\n\tcpsid if" : "=r"(mask) :: "memory");
+    snap_pref = i9100_pref_stderr_buffer;
+    snap_main = i9100_stderr_buffer;
+    __asm__ volatile("msr cpsr_c,%0" :: "r"(mask) : "memory");
+    unsigned used = 0;
+    used += i9100_copy_stderr_buf(out + used, cap - used, "Preferences", &snap_pref);
+    if (snap_main.pid != snap_pref.pid || snap_main.task != snap_pref.task) {
+        used += i9100_copy_stderr_buf(out + used, cap - used, "Main", &snap_main);
+    }
+    return used;
 }
 
 void ios7i9100_abort_publish(const struct I9100AbortTrace *record)
@@ -888,8 +966,12 @@ int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
     uint32_t render_width,render_height,render_row;
     if(!ios7i9100_display_render_size(&render_width,&render_height,&render_row))return 0;
     if(render_width==360){
+        if(i9100_panel_console_enabled) i9100_expand_canvas_invalidate();
         if(!i9100_expand_canvas((volatile uint32_t *)i9100_pixels,px,bytes,row))return 0;
-    }else if(!i9100_copy_frame((void *)(uintptr_t)i9100_pixels,px,bytes,row,i9100_frame_copy))return 0;
+    }else{
+        i9100_expand_canvas_invalidate();
+        if(!i9100_copy_frame((void *)(uintptr_t)i9100_pixels,px,bytes,row,i9100_frame_copy))return 0;
+    }
     __asm__ volatile("dsb sy" ::: "memory");
     uint64_t ended = I9100_get_timebase();
     struct I9100TimerSnapshot timer;
@@ -901,7 +983,7 @@ int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
     i9100_frame_performance.irq_delta = i9100_perf_last_ticks ?
         timer.irq_count - i9100_perf_last_irqs : 0;
     __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(i9100_frame_performance.sctlr));
-    if (i9100_perf_strip) {
+    {
         vm_offset_t ram_pte = pmap_pte(kernel_pmap, (vm_offset_t)px);
         vm_offset_t fb_pte = pmap_pte(kernel_pmap, (vm_offset_t)i9100_pixels);
         i9100_frame_performance.ram_cache = ram_pte ? *(uint32_t *)ram_pte & 0x1ccU : 0;
@@ -1061,6 +1143,27 @@ void PE_init_SocSupport_stub(void)
     }
     i9100_wdt_reboot_diag[1]=i9100_wdt_reboot_test;
     i9100_wdt_reboot_diag[2]=i9100_reboot_cmu && i9100_reboot_wdt;
+    int wdt_live = 0;
+    if (PE_parse_boot_argn("i9100wdtlive", &wdt_live, sizeof(wdt_live)) && wdt_live == 1) {
+        if (!i9100_reboot_cmu) i9100_reboot_cmu = ml_io_map(0x10030000, 0x10000);
+        if (!i9100_reboot_wdt) i9100_reboot_wdt = ml_io_map(0x10060000, 0x1000);
+        if (i9100_trace_pmu && i9100_reboot_cmu && i9100_reboot_wdt) {
+            const uint32_t reload = 45000U; /* ~15-20s at PCLK/256/128 */
+            *(volatile uint32_t *)(i9100_trace_pmu + 0x808U) = 0x12345678U;
+            *(volatile uint32_t *)(i9100_trace_pmu + 0x80cU) = 0x12345671U;
+            __asm__ volatile("dsb sy" ::: "memory");
+            *(volatile uint32_t *)(i9100_reboot_cmu + 0xc960U) |= I9100_WDT_GATE;
+            __asm__ volatile("dsb sy" ::: "memory");
+            *(volatile uint32_t *)(i9100_reboot_wdt + 0U) &= ~0x25U;
+            __asm__ volatile("dsb sy" ::: "memory");
+            *(volatile uint32_t *)(i9100_reboot_wdt + 4U) = reload;
+            *(volatile uint32_t *)(i9100_reboot_wdt + 8U) = reload;
+            *(volatile uint32_t *)(i9100_reboot_wdt + 0U) = I9100_WDT_CONTROL;
+            __asm__ volatile("dsb sy" ::: "memory");
+            i9100_wdt_live_diag.timeout_reload = reload;
+            i9100_wdt_live_diag.enabled = 1U;
+        }
+    }
     PE_halt_restart = i9100_halt_restart;
     if (DTLookupEntry(0,"/chosen",&chosen)==kSuccess) {
         struct I9100PreviousBoot *previous=0;

@@ -1,0 +1,2 @@
+# Wave 31A-1: Compile only the pure-integer SWAR scaler unit at -O2 without VFP/NEON.
+i9100_scaled_frame_fast.o_CFLAGS_ADD += -O2 -mgeneral-regs-only -fno-stack-protector

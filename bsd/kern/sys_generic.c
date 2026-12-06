@@ -174,8 +174,10 @@ static unsigned i9100_ui_stderr_note(proc_t p, int fd, user_addr_t base,
                                      user_size_t size, unsigned budget)
 {
     if (fd != 2 || !size || !budget) return 0;
+    extern void ios7i9100_pref_stderr_bytes(unsigned, unsigned, const char *, unsigned);
+    unsigned is_pref = !strcmp(p->p_comm, "Preferences");
     unsigned mdns_role = i9100_mdns_observation_role(p->p_comm);
-    if (strcmp(p->p_comm, "SpringBoard")) {
+    if (!is_pref && strcmp(p->p_comm, "SpringBoard")) {
         int enabled = 0;
         if ((!mdns_role && strcmp(p->p_comm, "tccd") && strcmp(p->p_comm, "backboardd")) ||
             !PE_parse_boot_argn("i9100xpcdiag", &enabled, sizeof(enabled)) || enabled != 1)
@@ -194,6 +196,8 @@ static unsigned i9100_ui_stderr_note(proc_t p, int fd, user_addr_t base,
             break;
         }
         if (mdns_role) i9100_mdns_stderr_store(p, mdns_role, bytes, count, 0);
+        else if (is_pref)
+            ios7i9100_pref_stderr_bytes((unsigned)p->p_pid, (unsigned)(uintptr_t)p->task, bytes, count);
         else if (!strcmp(p->p_comm, "backboardd"))
             ios7i9100_backboard_stderr_bytes((unsigned)p->p_pid, (unsigned)(uintptr_t)p->task, bytes, count);
         else ios7i9100_stderr_bytes((unsigned)p->p_pid, (unsigned)(uintptr_t)p->task, bytes, count);

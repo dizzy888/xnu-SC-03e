@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host unit test & benchmark for Wave 30B pure-integer SWAR i9100_expand_canvas."""
+"""Host unit test & benchmark for Wave 31A-1 pure-integer SWAR Row-Major + 3-row dirty-skip."""
 import os, sys, subprocess, tempfile
 from pathlib import Path
 
@@ -117,20 +117,68 @@ int main(void) {
   assert(!i9100_expand_canvas(src, (const uint8_t *)src, (uint32_t)size, stride));
   assert(!i9100_expand_canvas(NULL, (const uint8_t *)src, (uint32_t)size, stride));
 
+  /* Wave 31A-1: 3-source-row dirty-group skipping & cross-group boundary verification */
   if (choice == 0) {
-   double t_prev = 0.0, t_swar = 0.0;
+   uint32_t d0 = i9100_scaled_dirty_diag[2], s0 = i9100_scaled_dirty_diag[3];
+   /* 1. Identical frame: 0 drawn, 200 skipped */
+   assert(i9100_expand_canvas(dst_swar, (const uint8_t *)src, (uint32_t)size, stride));
+   assert(i9100_scaled_dirty_diag[2] - d0 == 0U && i9100_scaled_dirty_diag[3] - s0 == 200U);
+   assert(memcmp(dst_swar, dst_prev, 1536000) == 0);
+
+   /* 2. Mutate row 3*50+0 = 150 -> must redraw group 49 (blends 149 & 150) AND group 50 */
+   src[((size_t)150U * stride) / 4 + 17] ^= 0x0055aa33U;
+   d0 = i9100_scaled_dirty_diag[2]; s0 = i9100_scaled_dirty_diag[3];
+   assert(i9100_expand_canvas(dst_swar, (const uint8_t *)src, (uint32_t)size, stride));
+   assert(expand_canvas_prev_linebuf(dst_prev, (const uint8_t *)src, (uint32_t)size, stride));
+   assert(i9100_scaled_dirty_diag[2] - d0 == 2U && i9100_scaled_dirty_diag[3] - s0 == 198U);
+   assert(memcmp(dst_swar, dst_prev, 1536000) == 0);
+
+   /* 3. Mutate row 3*100+1 = 301 -> must redraw groups 99 & 100 (conservative neighbor) */
+   src[((size_t)301U * stride) / 4 + 200] ^= 0x11223344U;
+   d0 = i9100_scaled_dirty_diag[2]; s0 = i9100_scaled_dirty_diag[3];
+   assert(i9100_expand_canvas(dst_swar, (const uint8_t *)src, (uint32_t)size, stride));
+   assert(expand_canvas_prev_linebuf(dst_prev, (const uint8_t *)src, (uint32_t)size, stride));
+   assert(i9100_scaled_dirty_diag[2] - d0 == 2U && i9100_scaled_dirty_diag[3] - s0 == 198U);
+   assert(memcmp(dst_swar, dst_prev, 1536000) == 0);
+
+   /* 4. Mutate row 0 -> only group 0 has no predecessor, so 1 drawn, 199 skipped */
+   src[0] ^= 0x00ff00ffU;
+   d0 = i9100_scaled_dirty_diag[2]; s0 = i9100_scaled_dirty_diag[3];
+   assert(i9100_expand_canvas(dst_swar, (const uint8_t *)src, (uint32_t)size, stride));
+   assert(expand_canvas_prev_linebuf(dst_prev, (const uint8_t *)src, (uint32_t)size, stride));
+   assert(i9100_scaled_dirty_diag[2] - d0 == 1U && i9100_scaled_dirty_diag[3] - s0 == 199U);
+   assert(memcmp(dst_swar, dst_prev, 1536000) == 0);
+
+   /* 5. Mode-switch invalidate forces full 200-group redraw even on identical source */
+   memset(dst_swar, 0x5a, 1536000);
+   i9100_expand_canvas_invalidate();
+   d0 = i9100_scaled_dirty_diag[2]; s0 = i9100_scaled_dirty_diag[3];
+   assert(i9100_expand_canvas(dst_swar, (const uint8_t *)src, (uint32_t)size, stride));
+   assert(i9100_scaled_dirty_diag[2] - d0 == 200U && i9100_scaled_dirty_diag[3] - s0 == 0U);
+   assert(memcmp(dst_swar, dst_prev, 1536000) == 0);
+  }
+
+  if (choice == 0) {
+   double t_prev = 0.0, t_full = 0.0, t_partial = 0.0;
    for (int it = 0; it < 80; it++) {
     double t0 = now_ns();
     assert(expand_canvas_prev_linebuf(dst_prev, (const uint8_t *)src, (uint32_t)size, stride));
     t_prev += now_ns() - t0;
     sink ^= dst_prev[it];
+    i9100_expand_canvas_invalidate();
     t0 = now_ns();
     assert(i9100_expand_canvas(dst_swar, (const uint8_t *)src, (uint32_t)size, stride));
-    t_swar += now_ns() - t0;
+    t_full += now_ns() - t0;
+    sink ^= dst_swar[it];
+    src[((size_t)300U * stride) / 4 + (unsigned)(it % 360)] ^= 1U;
+    t0 = now_ns();
+    assert(i9100_expand_canvas(dst_swar, (const uint8_t *)src, (uint32_t)size, stride));
+    t_partial += now_ns() - t0;
     sink ^= dst_swar[it];
    }
-   printf("PASS i9100_scaled_frame_swar: %llu px max_lsb_err=%u prev_avg_us=%.1f swar_avg_us=%.1f speedup_vs_prev=%.2fx\n",
-          total_px, max_lsb_err, (t_prev / 80.0) / 1e3, (t_swar / 80.0) / 1e3, t_prev / t_swar);
+   printf("PASS i9100_scaled_frame_swar: %llu px max_lsb_err=%u prev_avg_us=%.1f full_o2_us=%.1f partial_dirty_us=%.1f speedup_full=%.2fx speedup_partial=%.2fx\n",
+          total_px, max_lsb_err, (t_prev / 80.0) / 1e3, (t_full / 80.0) / 1e3,
+          (t_partial / 80.0) / 1e3, t_prev / t_full, t_prev / t_partial);
   }
   free(src); free(raw_swar); free(raw_prev);
  }
@@ -142,10 +190,11 @@ with tempfile.TemporaryDirectory() as td:
     cpath = Path(td) / "test_swar.c"
     binpath = Path(td) / "test_swar"
     cpath.write_text(code)
-    # Compile at -O1 to match kernel CFLAGS_RELEASEARM=-O1
     subprocess.run(
-        ["clang", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(repo / "pexpert/arm"), str(cpath), "-o", str(binpath)],
+        ["clang", "-O2", "-Wall", "-Wextra", "-Werror", "-I" + str(repo / "pexpert/arm"),
+         str(cpath), str(repo / "pexpert/arm/i9100_scaled_frame_fast.c"), "-o", str(binpath)],
         check=True,
     )
     r = subprocess.run([str(binpath)], check=True, text=True, capture_output=True)
+    print(r.stdout.strip())
     print(r.stdout.strip())

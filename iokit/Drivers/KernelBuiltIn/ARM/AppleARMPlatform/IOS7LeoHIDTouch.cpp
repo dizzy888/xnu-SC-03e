@@ -263,21 +263,19 @@ bool IOHIDEventService::init(OSDictionary *dictionary)
  int wireABI=0;PE_parse_boot_argn("i9100hidabi",&wireABI,sizeof(wireABI));ios6Wire=wireABI==6;
  inputStart=inputDuration=0;
  if(!homeDevice && !sensorDevice){
-  int enabled=0,control=0,diagnostic=0;
+  int enabled=0,control=0;
   PE_parse_boot_argn("i9100inputtest",&enabled,sizeof(enabled));
   PE_parse_boot_argn("i9100control",&control,sizeof(control));
-  PE_parse_boot_argn("i9100xpcdiag",&diagnostic,sizeof(diagnostic));
-  i9100_input_test[0]=enabled==1 && control==1 && diagnostic==1 && ios6Wire;
+  i9100_input_test[0]=enabled==1 && control==1 && ios6Wire;
   i9100_input_test[1]=i9100_input_test[0]?1U:0U;
  }
  i9100_home_reset(&homeState);bzero(&lastHomePacket,sizeof(lastHomePacket));lastHomeValid=false;
  i9100_home_reset(&powerState);
  bzero(&homeTest,sizeof(homeTest));
- if(homeDevice){int diagnostic=0,control=0,enabled=0;
+ if(homeDevice){int control=0,enabled=0;
   PE_parse_boot_argn("i9100hometest",&enabled,sizeof(enabled));
   PE_parse_boot_argn("i9100control",&control,sizeof(control));
-  PE_parse_boot_argn("i9100xpcdiag",&diagnostic,sizeof(diagnostic));
-  homeTest.enabled=enabled==1 && control==1 && diagnostic==1;
+  homeTest.enabled=enabled==1 && control==1;
  }
  bzero(&touchBus,sizeof(touchBus));bzero(&touchState,sizeof(touchState));
 #endif

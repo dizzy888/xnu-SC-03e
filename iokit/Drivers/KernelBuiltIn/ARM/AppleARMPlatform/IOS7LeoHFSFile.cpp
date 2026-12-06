@@ -82,7 +82,8 @@ extern "C" int ios7leo_cow_root_writable(unsigned root_major,unsigned root_minor
 }
 class IOS7LeoHFSFile : public IOBlockStorageDevice {
  OSDeclareDefaultStructors(IOS7LeoHFSFile)
- IOMedia *raw;IOBufferMemoryDescriptor *bounce;IOLock *mutex;
+ IOMedia *raw;IOBufferMemoryDescriptor *bounce,*multiBounce;IOLock *mutex;
+ static const UInt32 kMultiBounceSectors = 64U;
  fl32_work *work;fl32_extent *extents;fl32_image image;
  UInt64 rawSectors;
  bool rawOpened,initialized,faulted,cowReady;
@@ -95,6 +96,7 @@ class IOS7LeoHFSFile : public IOBlockStorageDevice {
  static int readCowBase(void *,uint64_t,uint8_t [512]);
  static int read512(void *,uint64_t,uint8_t [512]);
  IOReturn readPhysical(UInt64,UInt8 [512]);
+ IOReturn readPhysicalMulti(UInt64,UInt32,IOMemoryDescriptor *,UInt64);
 public:
  virtual bool init(OSDictionary *properties=0);
  virtual IOService *probe(IOService *,SInt32 *);
@@ -115,11 +117,12 @@ public:
  virtual IOReturn reportEjectability(bool *);virtual IOReturn reportLockability(bool *);
  virtual IOReturn reportRemovability(bool *);virtual IOReturn reportMediaState(bool *,bool *);
  virtual IOReturn reportPollRequirements(bool *,bool *);virtual IOReturn reportWriteProtection(bool *);
+ virtual IOReturn reportMaxReadTransfer(UInt64,UInt64 *);
 };
 OSDefineMetaClassAndStructors(IOS7LeoHFSFile,IOBlockStorageDevice)
 bool IOS7LeoHFSFile::init(OSDictionary *properties)
 {
- raw=0;bounce=0;mutex=0;work=0;extents=0;rawSectors=0;rawOpened=initialized=faulted=false;bzero(&image,sizeof(image));
+ raw=0;bounce=0;multiBounce=0;mutex=0;work=0;extents=0;rawSectors=0;rawOpened=initialized=faulted=false;bzero(&image,sizeof(image));
  cowReady=false;cowArena=0;cowEntries=0;cowPending=0;
  cowArenaBytes=cowEntryBytes=cowPendingBytes=0;bzero(&cow,sizeof(cow));
  readCache=0;cacheDevice=0;lastCacheNote=0;cacheNotes=0;
@@ -143,6 +146,23 @@ IOReturn IOS7LeoHFSFile::readPhysical(UInt64 lba,UInt8 bytes[512])
  if(result==kIOReturnSuccess&&(actual!=512||bounce->readBytes(0,bytes,512)!=512))result=kIOReturnUnderrun;
  IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
  ++rootStatus.reads;if(lba==0&&result==kIOReturnSuccess)rootStatus.read0_ok=1;
+ if(result!=kIOReturnSuccess&&rootStatus.io_error==kIOReturnSuccess)rootStatus.io_error=result;
+ IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
+ return result;
+}
+IOReturn IOS7LeoHFSFile::readPhysicalMulti(UInt64 lba,UInt32 nSectors,IOMemoryDescriptor *dstBuf,UInt64 dstOff)
+{
+ if(!rawOpened||!raw||!multiBounce||!dstBuf||!nSectors||nSectors>kMultiBounceSectors||
+    lba>=rawSectors||nSectors>rawSectors-lba||lba>UINT64_MAX/512U)return kIOReturnBadArgument;
+ UInt32 reqBytes=nSectors*512U;
+ multiBounce->setLength(reqBytes);
+ UInt64 actual=0;
+ IOReturn result=raw->read(this,lba<<9,multiBounce,&actual);
+ if(result==kIOReturnSuccess&&(actual!=reqBytes||
+    dstBuf->writeBytes((IOByteCount)dstOff,multiBounce->getBytesNoCopy(),reqBytes)!=reqBytes))
+  result=kIOReturnUnderrun;
+ IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
+ rootStatus.reads+=nSectors;
  if(result!=kIOReturnSuccess&&rootStatus.io_error==kIOReturnSuccess)rootStatus.io_error=result;
  IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
  return result;
@@ -255,6 +275,7 @@ bool IOS7LeoHFSFile::start(IOService *provider)
  rootStatus.raw_open=1;rootStatus.card_sectors=rawSectors;
  IOSimpleLockUnlockEnableInterrupt(statusLock,saved);phase(RawOpened);
  mutex=IOLockAlloc();bounce=IOBufferMemoryDescriptor::withOptions(kIODirectionIn,512,4);
+ multiBounce=IOBufferMemoryDescriptor::withOptions(kIODirectionIn,kMultiBounceSectors*512U,4);
  work=(fl32_work *)IOMalloc(sizeof(*work));extents=(fl32_extent *)IOMalloc(sizeof(*extents)*LEO_EXTENT_CAP);
  if(!mutex||!bounce||!work||!extents){phase(StorageFailed,0,kIOReturnNoMemory);return false;}
  fl32_io io={this,read512,rawSectors};
@@ -282,7 +303,7 @@ void IOS7LeoHFSFile::free()
  if(cowArena)IOFree(cowArena,cowArenaBytes);if(cowEntries)IOFree(cowEntries,cowEntryBytes);if(cowPending)IOFree(cowPending,cowPendingBytes);
  if(readCache)IOFree(readCache,sizeof(*readCache));if(cacheDevice)cacheDevice->release();
  if(rawOpened&&raw)raw->close(this);
- if(raw)raw->release();if(bounce)bounce->release();if(mutex)IOLockFree(mutex);
+ if(raw)raw->release();if(bounce)bounce->release();if(multiBounce)multiBounce->release();if(mutex)IOLockFree(mutex);
  if(work)IOFree(work,sizeof(*work));if(extents)IOFree(extents,sizeof(*extents)*LEO_EXTENT_CAP);
  IOBlockStorageDevice::free();
 }
@@ -303,15 +324,40 @@ IOReturn IOS7LeoHFSFile::doAsyncReadWrite(IOMemoryDescriptor *buffer,UInt64 bloc
  IOStorageCompletion saved=*completion;UInt64 completed=0;IOReturn result=kIOReturnSuccess;UInt8 bytes[512];bool wrote=false,backendFailed=false;
  IOLockLock(mutex);if(faulted){IOLockUnlock(mutex);return kIOReturnNotReady;}
  if(direction==kIODirectionOut){int cr=leo_cow_prepare_write(&cow,block,count);backendFailed=cr==LEO_COW_IO;result=cowResult(&cow,cr);}
- for(UInt64 index=0;result==kIOReturnSuccess&&index<count;++index){
+ for(UInt64 index=0;result==kIOReturnSuccess&&index<count;){
   if(direction==kIODirectionIn){
-   int cr=leo_cow_read_sector(&cow,block+index,bytes);backendFailed=cr==LEO_COW_IO;result=cowResult(&cow,cr);
+   UInt64 logical=block+index;
+   UInt64 rem=count-index;
+   if(rem>1U && multiBounce && !leo_cow_has_sector(&cow,logical)){
+    UInt32 maxRun=rem>kMultiBounceSectors?kMultiBounceSectors:(UInt32)rem;
+    UInt32 cowFree=0;
+    while(cowFree<maxRun && !leo_cow_has_sector(&cow,logical+cowFree)){
+     UInt32 pageRem=8U-(UInt32)((logical+cowFree)&7U);
+     cowFree+=(cowFree+pageRem<=maxRun)?pageRem:(maxRun-cowFree);
+    }
+    uint64_t physical=0;uint32_t run=0;
+    if(fl32_translate(&image,extents,LEO_EXTENT_CAP,logical,&physical,&run)!=FL32_OK){
+     result=kIOReturnBadArgument;break;
+    }
+    UInt32 n=cowFree<run?cowFree:run;
+    if(n>1U){
+     result=readPhysicalMulti(physical,n,buffer,completed);
+     if(result!=kIOReturnSuccess){backendFailed=true;break;}
+     completed+=(UInt64)n*512U;
+     index+=n;
+     continue;
+    }
+   }
+   int cr=leo_cow_read_sector(&cow,logical,bytes);backendFailed=cr==LEO_COW_IO;result=cowResult(&cow,cr);
    if(result==kIOReturnSuccess&&buffer->writeBytes((IOByteCount)completed,bytes,512)!=512)result=kIOReturnUnderrun;
+   if(result==kIOReturnSuccess)completed+=512;
+   ++index;
   }else{
    if(buffer->readBytes((IOByteCount)completed,bytes,512)!=512)result=kIOReturnUnderrun;
    else{result=cowResult(&cow,leo_cow_write_prepared_sector(&cow,block+index,bytes));if(result==kIOReturnSuccess)wrote=true;}
+   if(result==kIOReturnSuccess)completed+=512;
+   ++index;
   }
-  if(result==kIOReturnSuccess)completed+=512;
  }
  /* Keep the completed error and its historical status, but do not discard
   * the whole root after one transient transport failure. The retained raw
@@ -347,6 +393,7 @@ IOReturn IOS7LeoHFSFile::reportMediaState(bool *present,bool *changed)
 IOReturn IOS7LeoHFSFile::reportPollRequirements(bool *required,bool *expensive)
 {if(!required||!expensive)return kIOReturnBadArgument;*required=false;*expensive=false;return kIOReturnSuccess;}
 IOReturn IOS7LeoHFSFile::reportWriteProtection(bool *v){if(!v)return kIOReturnBadArgument;*v=!cowReady;return kIOReturnSuccess;}
+IOReturn IOS7LeoHFSFile::reportMaxReadTransfer(UInt64 blockSize,UInt64 *max){(void)blockSize;if(!max)return kIOReturnBadArgument;*max=(UInt64)kMultiBounceSectors*512ULL;return kIOReturnSuccess;}
 class IOS7LeoHFSDriver : public IOBlockStorageDriver {
  OSDeclareDefaultStructors(IOS7LeoHFSDriver)
 public:

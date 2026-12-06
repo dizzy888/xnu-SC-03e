@@ -39,6 +39,11 @@ int leo_cow_init(leo_cow *c,uint64_t sectors,uint32_t capacity,uint32_t slots,ui
  c->sectors=sectors;c->capacity=capacity;c->hash_slots=slots;c->arena=arena;c->entries=entries;c->pending=pending;c->cookie=cookie;c->read512=reader;
  return LEO_COW_OK;
 }
+int leo_cow_has_sector(const leo_cow *c,uint64_t sector)
+{
+ if(!c||sector>=c->sectors)return 0;
+ return lookup((leo_cow *)c,(uint32_t)(sector>>3),0)!=0;
+}
 int leo_cow_read_sector(leo_cow *c,uint64_t sector,uint8_t out[512])
 {
  leo_cow_entry *e;int error;
