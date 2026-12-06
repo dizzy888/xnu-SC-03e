@@ -1098,6 +1098,7 @@ class IOS7LabFramebufferClient : public IOUserClient {
 #endif
     uint64_t vsyncCount;
     uint64_t vsyncGeneration;
+    uint64_t vsyncNextDeadline;
     uint32_t graphicsClient,graphicsOwnerPID;
     unsigned powerDiagEnabled;
     void recordDisplayPower(uint32_t state,int hardwareResult);
@@ -1181,6 +1182,7 @@ bool IOS7LabFramebufferClient::initWithTask(task_t task, void *security,
 #endif
     vsyncCount = 0;
     vsyncGeneration=1;graphicsClient=graphicsOwnerPID=0;
+    vsyncNextDeadline=0;
     powerDiagEnabled=0;
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     (void)PE_parse_boot_argn("i9100chargediag",&powerDiagEnabled,sizeof(powerDiagEnabled));
@@ -1267,8 +1269,29 @@ void IOS7LabFramebufferClient::noteGraphics(uint32_t kind,uint32_t selector,
 IOReturn IOS7LabFramebufferClient::applyVsyncTimer(bool enabled,uint64_t generation)
 {
     IOReturn result=kIOReturnSuccess;
-    if(enabled)result=vsyncTimer->setTimeoutUS(16667);
-    else vsyncTimer->cancelTimeout();
+    if(enabled){
+        /* Wave 35A-1: align VSYNC to absolute periodic deadline to eliminate single-shot drift. */
+        uint64_t now=mach_absolute_time();
+        AbsoluteTime intervalTime;
+        clock_interval_to_absolutetime_interval(16667,NSEC_PER_USEC,&intervalTime);
+        uint64_t period=__OSAbsoluteTime(intervalTime);
+        if(!period)period=1;
+        if(vsyncNextDeadline==0 || vsyncNextDeadline+period<=now){
+            vsyncNextDeadline=now+period;
+        }else{
+            vsyncNextDeadline+=period;
+            if(vsyncNextDeadline<=now){
+                uint64_t missed=(now-vsyncNextDeadline)/period+1ULL;
+                vsyncNextDeadline+=missed*period;
+            }
+        }
+        AbsoluteTime deadline={0};
+        bcopy(&vsyncNextDeadline,&deadline,sizeof(deadline));
+        result=vsyncTimer->wakeAtTime(deadline);
+    }else{
+        vsyncNextDeadline=0;
+        vsyncTimer->cancelTimeout();
+    }
     IOLockLock(transactionLock);
     bool current=vsyncGeneration==generation;
     if(current && result!=kIOReturnSuccess){vsyncEnabled=false;vsyncFaulted=true;}
@@ -1386,6 +1409,7 @@ void IOS7LabFramebufferClient::stopVsyncGated(void)
     LeoGraphicsCall note={0,0,LEO_GRAPHICS_REASON_CLOSED,UINT32_MAX,false};
     LeoGraphicsEvent event=graphicsEvent(LEO_GRAPHICS_EVENT_CLOSE,9,kIOReturnSuccess,note);
     IOLockUnlock(transactionLock);
+    vsyncNextDeadline=0;
     if(vsyncTimer)vsyncTimer->cancelTimeout();
     leo_graphics_note(event,false,true);
 }
@@ -1437,7 +1461,7 @@ void IOS7LabFramebufferClient::emitVsyncGated(IOTimerEventSource *sender)
         if(current){vsyncEnabled=false;vsyncFaulted=true;}
         LeoGraphicsCall note={0,0,LEO_GRAPHICS_REASON_PORT_COPY,UINT32_MAX,false};
         LeoGraphicsEvent event=graphicsEvent(LEO_GRAPHICS_EVENT_COPY_SEND_FAILURE,9,kIOReturnNotReady,note);
-        IOLockUnlock(transactionLock);if(current)vsyncTimer->cancelTimeout();
+        IOLockUnlock(transactionLock);if(current){vsyncNextDeadline=0;vsyncTimer->cancelTimeout();}
         leo_graphics_note(event,false,true);return;
     }
     bzero(reference,sizeof(reference));
@@ -2478,7 +2502,8 @@ void ios7leo_register_display(IOService *platform)
     if(primaryPixels || primaryControl || primaryKernelPixels)return;
     if(!ios7i9100_display_render_size(&leoWidth,&leoHeight,&leoRow))return;
     if(!((leoWidth==480 && leoHeight==800 && leoRow==1920) ||
-         (leoWidth==360 && leoHeight==600 && leoRow==1440)))return;
+         (leoWidth==360 && leoHeight==600 && leoRow==1440) ||
+         (leoWidth==320 && leoHeight==534 && leoRow==1280)))return;
     offscreenPixelBytes=leoRow*leoHeight;
 #endif
     primaryLock = IOLockAlloc();

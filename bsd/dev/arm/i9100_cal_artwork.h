@@ -69,7 +69,7 @@ static int i9100_cal_artwork_prepare(proc_t p,unsigned pc,unsigned cpsr)
     current_task()!=p->task || current_map()!=get_task_map(p->task) || get_task_numacts(p->task)!=1 ||
     ml_at_interrupt_context() || !ml_get_interrupts_enabled() || get_preemption_level()!=0 ||
     !PE_parse_boot_argn("i9100uicanvas",&canvas,4) || canvas!=360 ||
-    !PE_parse_boot_argn("i9100setupnative",&native,4) || native!=1 ||
+    !PE_parse_boot_argn("i9100setupnative",&native,4) || native==0 ||
     !PE_parse_boot_argn("i9100hidabi",&abi,4) || abi!=6)return 0;
  if(!OSCompareAndSwap(0,1,&i9100_cal_artwork_guard))return 0;
  volatile uint32_t *d=i9100_cal_artwork_diag;

@@ -1006,6 +1006,19 @@ int ios7i9100_display_render_size(uint32_t *width,uint32_t *height,uint32_t *row
 {
  extern int i9100_bootargs_uicanvas_value(void);
  if(!width || !height || !row || !ios7i9100_display_ready())return 0;
+ /* Wave 35A-1: exact 3:2 320x534 -> 480x800 canvas (default OFF, gated by i9100canvas320=1). */
+ static int canvas320_cached = -1;
+ if (canvas320_cached < 0) {
+  int c320 = 0;
+  if (PE_parse_boot_argn("i9100canvas320", &c320, sizeof(c320)) && c320 == 1)
+   canvas320_cached = 1;
+  else
+   canvas320_cached = 0;
+ }
+ if (canvas320_cached == 1) {
+  *width = 320U; *height = 534U; *row = 1280U;
+  return 1;
+ }
  int canvas=i9100_bootargs_uicanvas_value();
  *width=canvas==360?360U:480U;*height=canvas==360?600U:800U;*row=*width*4U;
  return 1;
@@ -1022,7 +1035,10 @@ int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
      * in the unoptimized kernel. Validate the full pitched source footprint. */
     uint32_t render_width,render_height,render_row;
     if(!ios7i9100_display_render_size(&render_width,&render_height,&render_row))return 0;
-    if(render_width==360){
+    if(render_width==320){
+        if(i9100_panel_console_enabled) i9100_expand_canvas_invalidate();
+        if(!i9100_expand_canvas_320x534((volatile uint32_t *)i9100_pixels,px,bytes,row))return 0;
+    }else if(render_width==360){
         if(i9100_panel_console_enabled) i9100_expand_canvas_invalidate();
         if(!i9100_expand_canvas((volatile uint32_t *)i9100_pixels,px,bytes,row))return 0;
     }else{

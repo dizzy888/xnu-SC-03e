@@ -30,7 +30,7 @@ static uint32_t mode(){return __sync_fetch_and_add(&state,0);}
 static int lock_bounded(IOLock *lock)
 {
  uint64_t begin=now_ns();for(unsigned n=0;n<1000U;n++){
-  if(IOLockTryLock(lock))return 0;uint64_t now=now_ns();if(now<begin||now-begin>=100000000ULL)break;IODelay(100);
+  if(IOLockTryLock(lock))return 0;uint64_t now=now_ns();if(now<begin||now-begin>=100000000ULL)break;IOSleep(1);
  }return I9100_SHARED_BUSY;
 }
 int i9100_power_shared_prepare(int enabled)

@@ -145,7 +145,10 @@ static void i9100_power_cdc_report(void)
  uint64_t sampled=mach_absolute_time();
  unsigned reason=i9100_cdc_log_decide(&i9100_cdc_log_state,s,sampled);
  i9100_cdc_log_publish(i9100_cdc_liveness_diag,&i9100_cdc_log_state,s,sampled,reason);
- if(reason)
+ /* Wave 35A-1: silence routine periodic/state-flap CDC heartbeats in normal/fast-ui
+  * mode so animations are not stalled by 180B serial IOLog bursts; keep first/fault/diag. */
+ int xpcdiag=0;(void)PE_parse_boot_argn("i9100xpcdiag",&xpcdiag,sizeof(xpcdiag));
+ if((reason&(I9CL_FIRST|I9CL_FAULT)) || (reason && xpcdiag==1))
   IOLog("I9100 CDC m=%u in=%u p=%u st=%x rl=%u rx=%u tx=%u b=%u cf=%u h=%u f=%u ul=%u nc=%u gs=%x da=%x dc=%x rc=%u ls=%u oc=%x os=%x ra=%u us=%u ia=%u ig=%x oa=%u re=%u tb=%u\n",
    s[0],s[1],s[2],s[3],s[4],s[5],s[6],s[7],s[8],s[9],s[10],s[11],s[12],s[13],s[14],s[15],s[16],s[17],s[18],s[19],s[20],s[21],s[22],s[23],s[24],s[25],s[26]);
 }
@@ -306,7 +309,7 @@ bool IOS7I9100Power::start(IOService *provider)
  setProperty("FuelGauge","MAX17042");setProperty("ChargingPolicy","USB rate; 4.2V; thermistor and voltage checks");
  setMaxCapacity(100);setTimeRemaining(-1);
  sample();
- if(timer->setTimeoutMS(1000)!=kIOReturnSuccess){
+ if(timer->setTimeoutMS(5000)!=kIOReturnSuccess){
   stopSupervision("initial timer arm failed",true);return false;
  }
  int lpm_supported=0;
@@ -324,7 +327,7 @@ void IOS7I9100Power::observeLowBattery(void)
 {
  uint64_t measured=mach_absolute_time();
  const struct i9100_power_state *fresh=lastPowerSample && measured>=lastPowerSample &&
-  measured-lastPowerSample<=2500000000ULL?&battery:0;
+  measured-lastPowerSample<=7500000000ULL?&battery:0;
  i9100_low_battery_update(&lowBattery,fresh,lastPowerSample);
  if(lowBattery.admitted && !lowBattery.submitted && i9100_lpm_poweroff_ready &&
     OSCompareAndSwap(0,2,&i9100_lpm_poweroff_request)){
@@ -422,7 +425,7 @@ void IOS7I9100Power::tick(OSObject *owner,IOTimerEventSource *timer)
  IOS7I9100Power *s=OSDynamicCast(IOS7I9100Power,owner);
  if(!s || s->supervisionStopped)return;
  s->sample();
- if(timer->setTimeoutMS(1000)!=kIOReturnSuccess){
+ if(timer->setTimeoutMS(5000)!=kIOReturnSuccess){
   s->stopSupervision("timer rearm failed",true);
  }else s->observeLowBattery();
 }

@@ -104,6 +104,7 @@
 #include "i9100_tcc_extension.h"
 #include "i9100_mdns_development.h"
 #include "i9100_assets_development.h"
+#include "i9100_sandbox_development.h"
 static int i9100_assets_query_read(void *cookie,uint32_t address,void *out,unsigned bytes)
 {(void)cookie;return copyin((user_addr_t)address,out,bytes);}
 static int i9100_assets_query_string(void *cookie,uint32_t address,char *out,unsigned bytes)
@@ -123,6 +124,8 @@ static volatile UInt32 i9100_ui_sandbox_guard;
 /* 32 rolling snapshots:16 scalar words,class[96],path[128]. */
 volatile uint32_t i9100_tcc_extension_diag[1+32*72];
 static volatile UInt32 i9100_tcc_extension_guard;
+/* Wave 35A-1: Read-only diagnostics for i9100sandboxdev=1 (default OFF). */
+volatile struct i9100_sandbox_dev_diag_t i9100_sandbox_dev_diag;
 static int i9100_tcc_extension_noop(proc_t p, const char *policy, int call,
     user_addr_t address, unsigned providers, int enabled, int original)
 {
@@ -2227,6 +2230,18 @@ done:
         if((uint64_t)uap->arg<=UINT32_MAX)
             error=i9100_assets_query_development(p->p_comm,target,uap->call,
                 mac_policy_list.numloaded,enabled,error,p->p_pid,(uint32_t)uap->arg,&io);
+    }
+    if (error == ENOPOLICY && !strcmp(target, "Sandbox") && !IS_64BIT_PROCESS(p)) {
+        int sb_enabled = 0;
+        PE_parse_boot_argn("i9100sandboxdev", &sb_enabled, sizeof(sb_enabled));
+        if (sb_enabled == 1) {
+            const struct i9100_assets_query_io io = {0, i9100_assets_query_read,
+                i9100_assets_query_string, i9100_assets_query_write};
+            uint32_t addr32 = ((uint64_t)uap->arg <= UINT32_MAX) ? (uint32_t)uap->arg : 0U;
+            error = i9100_sandbox_development(target, uap->call,
+                mac_policy_list.numloaded, sb_enabled, error, p->p_pid, addr32, &io,
+                &i9100_sandbox_dev_diag);
+        }
     }
     if(!strcmp(target,"Sandbox") &&
         (!strcmp(p->p_comm,"SpringBoard") || !strcmp(p->p_comm,"kbd") ||

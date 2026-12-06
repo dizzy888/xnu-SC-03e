@@ -5,8 +5,13 @@
 /* Platform preference for original iOS6 applications on the S2's native panel.
  * Change the launch input before it reaches UIKit, not UIKit flags/geometry.
  * Index: schema, matched, classic entries, changed, missing, already native,
- * other value, invalid workspace, duplicate keys. Default is disabled. */
+ * other value, invalid workspace, duplicate keys, classic_patched,
+ * classic_already, classic_sig_mismatch, classic_err. Default is disabled. */
+#ifdef I9100_SETUP_NATIVE_LAYOUT_EXTERN
+extern volatile uint32_t i9100_setup_native_layout_diag[16];
+#else
 volatile uint32_t i9100_setup_native_layout_diag[16]={1};
+#endif
 static void i9100_setup_native_count(unsigned field)
 {
     volatile UInt32 *value=&i9100_setup_native_layout_diag[field];
@@ -14,6 +19,36 @@ static void i9100_setup_native_count(unsigned field)
     do { old=*value; if(old==UINT32_MAX)return; }
     while(!OSCompareAndSwap(old,old+1,value));
 }
+static int i9100_setup_native_canvas_ok(void)
+{
+    int canvas=0,c320=0;
+    if(PE_parse_boot_argn("i9100uicanvas",&canvas,4) && canvas==360)return 1;
+    if(PE_parse_boot_argn("i9100canvas320",&c320,4) && c320==1)return 1;
+    return 0;
+}
+/* Wave 35A-1: Pure verification/patch logic for UIKit -[UIApplication _isClassic]
+ * at 0x32f427dc + slide (Thumb-2 original prologue -> movs r0, #0; bx lr).
+ * Returns: 1=patched, 2=already_patched, -1=sig_mismatch, -2=io_error. */
+struct i9100_classic_patch_io {
+    void *cookie;
+    int (*read)(void *,uint32_t,void *,unsigned);
+    int (*write4)(void *,uint32_t,const void *);
+};
+static int i9100_classic_patch_verify_and_apply(uint32_t site,
+    const struct i9100_classic_patch_io *io)
+{
+    static const uint8_t expected[8]={0x4d,0xf2,0xec,0x31,0xc0,0xf2,0x8a,0x61};
+    static const uint16_t patch_insns[2]={0x2000U,0x4770U}; /* movs r0, #0; bx lr */
+    uint8_t cur[8];
+    if(!io || !io->read || !io->write4 || site<4096U || site>0x3ffffff8U || (site&1U))
+        return -2;
+    if(io->read(io->cookie,site,cur,sizeof(cur)))return -2;
+    if(!memcmp(cur,patch_insns,sizeof(patch_insns)))return 2;
+    if(memcmp(cur,expected,sizeof(expected)))return -1;
+    if(io->write4(io->cookie,site,patch_insns))return -2;
+    return 1;
+}
+#ifndef I9100_SETUP_NATIVE_CLASSIC_PATCH
 static void i9100_setup_native_layout(struct image_params *imgp,
     const uint8_t *uuid,unsigned pointer_size)
 {
@@ -61,8 +96,7 @@ static void i9100_setup_native_layout(struct image_params *imgp,
         }
         if(!matched)return;
         if(matched->require_360){
-            int canvas=0;
-            if(!PE_parse_boot_argn("i9100uicanvas",&canvas,4) || canvas!=360)return;
+            if(!i9100_setup_native_canvas_ok())return;
         }
     } else {
         static const struct {
@@ -71,10 +105,8 @@ static void i9100_setup_native_layout(struct image_params *imgp,
         } denylist[]={
             {"SpringBoard",11},
             {"backboardd",10},
-            {"Calculator",10},
         };
-        int canvas=0;
-        if(!PE_parse_boot_argn("i9100uicanvas",&canvas,4) || canvas!=360)return;
+        if(!i9100_setup_native_canvas_ok())return;
         for(unsigned i=0;i<sizeof(denylist)/sizeof(denylist[0]);i++){
             if(component->cn_namelen==denylist[i].name_len &&
                !memcmp(component->cn_nameptr,denylist[i].name,denylist[i].name_len))return;
@@ -106,4 +138,72 @@ static void i9100_setup_native_layout(struct image_params *imgp,
     if(entry_length!=9 || entry[8]!='1'){i9100_setup_native_count(6);return;}
     entry[8]='0';i9100_setup_native_count(3);
 }
+#else
+/* Per-task COW 4-byte patch of UIKit -[UIApplication _isClassic] (0x32f427dc + slide)
+ * to `movs r0, #0; bx lr` (0x2000 0x4770) for all non-SpringBoard/backboardd apps
+ * when i9100setupnative >= 2. Verifies UIKit Mach-O UUID and 8-byte original prologue. */
+static int i9100_classic_match_uikit_uuid(uint32_t base)
+{
+    static const uint8_t uikit_uuid[16]={
+        0xad,0x8b,0x3a,0xd2,0x3f,0x41,0x31,0x87,
+        0xa1,0x78,0x17,0x9d,0xb3,0x9c,0xfa,0x6b};
+    uint32_t mh[7],lc[2];uint8_t image_uuid[16];
+    if(base<4096U || (base&4095U) || base>0x40000000U-0x4000U ||
+       copyin(base,mh,28) || mh[0]!=0xfeedfaceU || mh[1]!=12 || mh[3]!=6 ||
+       mh[4]>256 || mh[5]<24 || mh[5]>32768)return 0;
+    unsigned at=base+28,end=at+mh[5];
+    for(unsigned n=0;n<mh[4];n++){
+        if(at>end-8 || copyin(at,lc,8) || lc[1]<8 || lc[1]>end-at)return 0;
+        if(lc[0]==27 && lc[1]==24){
+            if(copyin(at+8,image_uuid,16) || memcmp(image_uuid,uikit_uuid,16))return 0;
+            return 1;
+        }
+        at+=lc[1];
+    }
+    return 0;
+}
+static int i9100_classic_kread(void *cookie,uint32_t addr,void *out,unsigned bytes)
+{(void)cookie;return copyin((user_addr_t)addr,out,bytes);}
+static int i9100_classic_kwrite4(void *cookie,uint32_t site,const void *in)
+{
+    vm_map_t map=(vm_map_t)cookie;
+    uint32_t page=site&~4095U;
+    kern_return_t kr=vm_map_protect(map,page,page+4096U,
+        VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);
+    if(kr!=KERN_SUCCESS)return -1;
+    int cerr=copyout(in,(user_addr_t)site,4);
+    flush_dcache(site,4,FALSE);invalidate_icache(site,4,FALSE);
+    kern_return_t kr2=vm_map_protect(map,page,page+4096U,
+        VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+    return (cerr || kr2!=KERN_SUCCESS)?-1:0;
+}
+static int i9100_setup_native_disable_classic_prepare(proc_t p,unsigned pc,unsigned cpsr)
+{
+    int enabled=0,abi=0;
+    if(!p || !p->task || (cpsr&31U)!=16 || pc<4096 || pc>=0x40000000U ||
+       current_task()!=p->task || current_map()!=get_task_map(p->task) ||
+       get_task_numacts(p->task)!=1 || ml_at_interrupt_context() ||
+       !ml_get_interrupts_enabled() || get_preemption_level()!=0 ||
+       !PE_parse_boot_argn("i9100setupnative",&enabled,4) || enabled<2 ||
+       !PE_parse_boot_argn("i9100hidabi",&abi,4) || abi!=6 ||
+       !i9100_setup_native_canvas_ok())return 0;
+    if(!strcmp(p->p_comm,"SpringBoard") || !strcmp(p->p_comm,"backboardd"))return 0;
+    task_dyld_info_data_t info={0};mach_msg_type_number_t count=TASK_DYLD_INFO_COUNT;
+    uint32_t dyld[21];
+    if(task_info(current_task(),TASK_DYLD_INFO,(task_info_t)&info,&count)!=KERN_SUCCESS ||
+       count!=TASK_DYLD_INFO_COUNT || info.all_image_info_format!=TASK_DYLD_ALL_IMAGE_INFO_32 ||
+       info.all_image_info_addr<4096 || info.all_image_info_addr>0x3fffffacU ||
+       info.all_image_info_size<84 || copyin(info.all_image_info_addr,dyld,84) ||
+       dyld[0]<12 || dyld[0]>15 || (dyld[20]&4095U) || dyld[20]>0x0375b000U)return 0;
+    uint32_t slide=dyld[20];
+    if(!i9100_classic_match_uikit_uuid(0x32f2f000U+slide))return 0;
+    const struct i9100_classic_patch_io io={current_map(),i9100_classic_kread,i9100_classic_kwrite4};
+    int rc=i9100_classic_patch_verify_and_apply(0x32f427dcU+slide,&io);
+    if(rc==1)i9100_setup_native_count(9);
+    else if(rc==2)i9100_setup_native_count(10);
+    else if(rc==-1)i9100_setup_native_count(11);
+    else i9100_setup_native_count(12);
+    return 0;
+}
+#endif
 #endif

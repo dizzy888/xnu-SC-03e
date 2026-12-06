@@ -39,7 +39,7 @@ int i9100_i2c_samsung_init(struct i9100_i2c_samsung *b,const struct i9100_i2c_sa
  if(!scale||scale>16U)return I9100_I2C_ARGUMENT;
  memset(b,0,sizeof(*b));b->io=*io;b->initialized=1;b->pclk_hz=pclk;
  b->bus_hz=pclk/(div*scale);b->con=ACK|IRQEN|(div==512U?64U:0U)|(scale-1U);
- b->timeout_ns=100000000ULL;b->poll_limit=50000U;return 0;
+ b->timeout_ns=8000000ULL;b->poll_limit=4000U;return 0;
 }
 int i9100_i2c_samsung_enable(struct i9100_i2c_samsung *b,int enabled,int exclusive)
 {

@@ -370,8 +370,9 @@ int IOHIDEventService::delayMicroseconds(void *,uint32_t microseconds)
  return 1;
 }
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
-void IOHIDEventService::beginTouchTransfer(void *) { _disable_preemption(); }
-void IOHIDEventService::endTouchTransfer(void *) { _enable_preemption(); }
+/* Wave 35A-1: do not disable preemption across full touch I2C packets (prevents 24ms animation freezes). */
+void IOHIDEventService::beginTouchTransfer(void *) {}
+void IOHIDEventService::endTouchTransfer(void *) {}
 void IOHIDEventService::updateI9100State(void)
 {
  state.ready=touchState.ready;state.stage=touchState.stage;state.id_word=touchState.id_word;
@@ -518,7 +519,7 @@ bool IOHIDEventService::start(IOService *provider)
  loop=IOWorkLoop::workLoop();timer=IOTimerEventSource::timerEventSource(this,tick);
  if(!loop || !timer || loop->addEventSource(timer)!=kIOReturnSuccess)return false;
  if(!publishProperties())return false;
- if(timer->setTimeoutMS(20)!=kIOReturnSuccess)return false;
+ if(timer->setTimeoutUS(8000)!=kIOReturnSuccess)return false;
  IOLog("I9100 TOUCH service ready transport=%u primary-finger queue4096\n",touchState.ready);
  return true;
 #elif defined(BOARD_CONFIG_EXYNOS3475_J1XLTE)
@@ -583,7 +584,11 @@ void IOHIDEventService::tick(OSObject *owner,IOTimerEventSource *source)
 {
  IOHIDEventService *service=OSDynamicCast(IOHIDEventService,owner);
  if(service)service->poll();
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+ IOReturn result=(service && !service->homeDevice)?source->setTimeoutUS(8000):source->setTimeoutMS(20);
+#else
  IOReturn result=source->setTimeoutMS(20);
+#endif
  static unsigned logs;if(result!=kIOReturnSuccess && logs<1U){++logs;IOLog(TOUCH_LOG_PREFIX " rearm-error=%x; no further polling claimed\n",result);}
 }
 void IOHIDEventService::commitPacket(void)

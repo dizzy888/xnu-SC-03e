@@ -14,6 +14,12 @@ static uint64_t i9100_cur_sig[200];
 static uintptr_t i9100_rowgrp_dst;
 static uint32_t i9100_rowgrp_valid;
 
+/* Wave 35A-1: 267 x 8B static signature table for 2-source-row groups (320x534 -> 480x800). */
+static uint64_t i9100_rowgrp320_sig[267];
+static uint64_t i9100_cur320_sig[267];
+static uintptr_t i9100_rowgrp320_dst;
+static uint32_t i9100_rowgrp320_valid;
+
 /* Static row scratch buffers keep ARMv7 kernel stack usage near zero. */
 static uint32_t i9100_hA_rb[480], i9100_hA_ga[480];
 static uint32_t i9100_hB_rb[480], i9100_hB_ga[480];
@@ -23,6 +29,8 @@ void i9100_expand_canvas_invalidate(void)
 {
     i9100_rowgrp_valid = 0U;
     i9100_rowgrp_dst = 0U;
+    i9100_rowgrp320_valid = 0U;
+    i9100_rowgrp320_dst = 0U;
 }
 
 static inline uint64_t i9100_hash_3rows(const uint32_t *row_ptr, uint32_t stride_w, unsigned g)
@@ -235,6 +243,117 @@ int i9100_expand_canvas(volatile uint32_t *destination, const uint8_t *source,
     }
     i9100_rowgrp_dst = dest;
     i9100_rowgrp_valid = 1U;
+    i9100_scaled_dirty_diag[0]++;
+    if (force_full) i9100_scaled_dirty_diag[1]++;
+    i9100_scaled_dirty_diag[2] += drawn;
+    i9100_scaled_dirty_diag[3] += skipped;
+    return 1;
+}
+
+/* Wave 35A-1: Pure-integer SWAR rounded average (a + b + 1) >> 1 per 8-bit lane.
+ * Zero overflow, zero cross-lane borrow, zero VFP/NEON instructions. */
+static inline uint32_t i9100_swar_avg_round(uint32_t a, uint32_t b)
+{
+    return (a | b) - (((a ^ b) & 0xfefefefeU) >> 1);
+}
+
+static inline uint64_t i9100_hash_2rows_320(const uint32_t *row_ptr, uint32_t stride_w, unsigned g)
+{
+    uint32_t h0 = 0x811c9dc5U ^ (g * 0x9e3779b1U);
+    uint32_t h1 = 0x01000193U ^ (g * 0x85ebca6bU);
+    for (unsigned r = 0; r < 2U; r++) {
+        const uint32_t *p = row_ptr;
+        for (unsigned x = 0; x < 320U; x += 4U) {
+            uint32_t w0 = p[x];
+            uint32_t w1 = p[x + 1U];
+            uint32_t w2 = p[x + 2U];
+            uint32_t w3 = p[x + 3U];
+            h0 = (h0 ^ w0) * 0x01000193U;
+            h1 = (h1 ^ w1) * 0x85ebca6bU;
+            h0 = (h0 ^ w2) * 0x01000193U;
+            h1 = (h1 ^ w3) * 0x85ebca6bU;
+        }
+        row_ptr += stride_w;
+    }
+    h0 ^= h1 >> 16;
+    h1 ^= h0 >> 13;
+    return ((uint64_t)h0 << 32) | (uint64_t)h1;
+}
+
+/* Horizontally expand 320 source pixels -> 480 destination pixels (exact 3:2):
+ * every 2 source pixels (p0, p1) emit 3 destination pixels: p0, avg(p0,p1), p1. */
+static inline void i9100_swar_expand_h320(const uint32_t *src, uint32_t *dst)
+{
+    for (unsigned g = 0; g < 160U; g++) {
+        uint32_t p0 = src[g * 2U];
+        uint32_t p1 = src[g * 2U + 1U];
+        unsigned d = g * 3U;
+        dst[d]      = p0;
+        dst[d + 1U] = i9100_swar_avg_round(p0, p1);
+        dst[d + 2U] = p1;
+    }
+}
+
+static inline void i9100_swar_avg_row_480(uint32_t *dst, const uint32_t *a, const uint32_t *b)
+{
+    for (unsigned i = 0; i < 480U; i += 4U) {
+        dst[i]      = i9100_swar_avg_round(a[i],      b[i]);
+        dst[i + 1U] = i9100_swar_avg_round(a[i + 1U], b[i + 1U]);
+        dst[i + 2U] = i9100_swar_avg_round(a[i + 2U], b[i + 2U]);
+        dst[i + 3U] = i9100_swar_avg_round(a[i + 3U], b[i + 3U]);
+    }
+}
+
+/* Wave 35A-1: Pure-integer SWAR 3:2 scaler 320x534 -> 480x800 with 2-Row dirty-group skip.
+ * 266 pairs (src rows 0..531) emit 3 dst rows each (dst rows 0..797);
+ * final pair g=266 (src rows 532..533) emits 2 dst rows (dst rows 798..799). */
+int i9100_expand_canvas_320x534(volatile uint32_t *destination, const uint8_t *source,
+                                uint32_t bytes, uint32_t stride)
+{
+    if (!destination || !source || (((uintptr_t)destination | (uintptr_t)source) & 3U) ||
+        stride < 1280U || (stride & 3U) || (uint64_t)stride * 533U + 1280U > bytes)
+        return 0;
+    uintptr_t dest = (uintptr_t)destination, src = (uintptr_t)source;
+    uint64_t span = (uint64_t)stride * 533U + 1280U;
+    if (span > UINTPTR_MAX - src || 1536000U > UINTPTR_MAX - dest ||
+        (src < dest + 1536000U && dest < src + span))
+        return 0;
+
+    const uint32_t stride_w = stride >> 2;
+    const uint32_t *src_base = (const uint32_t *)source;
+    const unsigned force_full = (!i9100_rowgrp320_valid || i9100_rowgrp320_dst != dest) ? 1U : 0U;
+
+    for (unsigned g = 0; g < 267U; g++) {
+        i9100_cur320_sig[g] = i9100_hash_2rows_320(src_base + (uintptr_t)(g * 2U) * stride_w, stride_w, g);
+    }
+
+    uint32_t drawn = 0U, skipped = 0U;
+    for (unsigned g = 0; g < 267U; g++) {
+        if (!force_full && i9100_cur320_sig[g] == i9100_rowgrp320_sig[g]) {
+            skipped++;
+            continue;
+        }
+        const uint32_t *srow = src_base + (uintptr_t)(g * 2U) * stride_w;
+        volatile uint32_t *drow = destination + (uintptr_t)(g * 3U) * 480U;
+        i9100_swar_expand_h320(srow, i9100_hA_rb);
+        i9100_swar_expand_h320(srow + stride_w, i9100_hB_rb);
+        i9100_swar_flush480(drow, i9100_hA_rb);
+        if (g < 266U) {
+            i9100_swar_avg_row_480(i9100_out_line, i9100_hA_rb, i9100_hB_rb);
+            i9100_swar_flush480(drow + 480U, i9100_out_line);
+            i9100_swar_flush480(drow + 960U, i9100_hB_rb);
+        } else {
+            /* Last 2 source rows (532, 533) align cleanly to dst rows 798..799. */
+            i9100_swar_flush480(drow + 480U, i9100_hB_rb);
+        }
+        drawn++;
+    }
+
+    for (unsigned g = 0; g < 267U; g++) {
+        i9100_rowgrp320_sig[g] = i9100_cur320_sig[g];
+    }
+    i9100_rowgrp320_dst = dest;
+    i9100_rowgrp320_valid = 1U;
     i9100_scaled_dirty_diag[0]++;
     if (force_full) i9100_scaled_dirty_diag[1]++;
     i9100_scaled_dirty_diag[2] += drawn;
