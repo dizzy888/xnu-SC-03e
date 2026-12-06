@@ -453,7 +453,11 @@ static int clock_off_locked(struct i9100_mc1n2 *c)
  r=checked_write(c,I9100_MC_BASE,12,c->clock_saved_pad,0xff);
  if(r)e=r;else c->clock_active=0;
  r=checked_write(c,I9100_MC_MIXER,137,c->clock_saved_start,0xff);if(r)e=r;
+#ifdef KERNEL
+ r=checked_write(c,I9100_MC_MIXER,135,c->clock_saved_fs,(c->clock_saved_fs&0x80U)?0xf0U:0xffU);if(r)e=r;
+#else
  r=checked_write(c,I9100_MC_MIXER,135,c->clock_saved_fs,0xff);if(r)e=r;
+#endif
  if(e)c->fault=1;
  else{c->clock_owned=c->clock_active=c->clock_stage=0;c->fault=0;memset(&c->clock_guard,0,sizeof(c->clock_guard));}
  return e;
@@ -484,7 +488,11 @@ int i9100_mc1n2_clock_start(struct i9100_mc1n2 *c,const struct i9100_mc1n2_clock
  if(!e)e=read_bank(c,I9100_MC_MIXER,137,&start);
  if(!e)e=read_bank(c,I9100_MC_MIXER,135,&fs);
  if(!e)e=read_bank(c,c->id==0x78U?I9100_MC_BASE:I9100_MC_CODEC,c->id==0x78U?14U:15U,&pll);
+#ifdef KERNEL
+ if(!e&&((pad&0xf0U)!=0xa0U||start||(fs&0xf0U)!=0xa0U||(pll&1U)))e=I9100_MC_NOT_READY;
+#else
  if(!e&&((pad&0xf0U)!=0xa0U||start||fs!=(uint8_t)(c->sample_rate==48000U?0xa0U:0xa1U)||(pll&1U)))e=I9100_MC_NOT_READY;
+#endif
  if(!e)e=ready(c,0xc0U);
  if(e){c->clock_error=e;goto done;}
  e=mute_locked(c);if(e){c->clock_error=e;goto done;}
@@ -586,7 +594,16 @@ int i9100_mc1n2_cold_init(struct i9100_mc1n2 *c,uint32_t mclk,uint32_t rate,int 
   {I9100_MC_MIXER,136,0},{I9100_MC_MIXER,137,0},{I9100_MC_MIXER,142,0x44},
   {I9100_MC_MIXER,143,0x10},{I9100_MC_MIXER,144,0x10},{I9100_MC_MIXER,110,0x30}
  };
- for(unsigned n=0;n<sizeof(dio)/sizeof(dio[0])&&!e;n++)e=checked_write(c,dio[n].bank,dio[n].reg,dio[n].value,0xff);
+ for(unsigned n=0;n<sizeof(dio)/sizeof(dio[0])&&!e;n++){
+#ifdef KERNEL
+  /* MIXER[135] (MCI_DI_FS0): when DIAUTO_FS0 (bit 7) is set, low nibble DIFS0[3:0]
+   * reflects hardware auto-FS detection (0x0f when no external DIO0 clock is active). */
+  uint8_t mask=dio[n].reg==135U?0xf0U:0xffU;
+#else
+  uint8_t mask=0xffU;
+#endif
+  e=checked_write(c,dio[n].bank,dio[n].reg,dio[n].value,mask);
+ }
  if(!e)e=checked_write(c,I9100_MC_BASE,3,0x1c,0x1f); /* DIR0 digital power, no start */
  if(!e)e=checked_write(c,I9100_MC_CODEC,78,2,3); /* DAC remains off/muted */
  if(!e)e=mute_locked(c);if(e)goto failed;
