@@ -10,10 +10,15 @@
 
 ifeq (-arch armv7,$(ARCH_FLAGS_ARM))
 vm_pageout.o_CFLAGS_ADD += -O0
-vm_fault.o_CFLAGS_ADD += -O0
+vm_fault.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
 endif
 
 rtclock.o_CFLAGS_ADD += -O0
-sched_prim.o_CFLAGS_ADD += -O0
+sched_prim.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
 thread_call.o_CFLAGS_ADD += -O0
 device_server.o_CFLAGS_ADD += -O0
+
+ipc_kmsg.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
+ipc_mqueue.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
+ipc_port.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
+pmap.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector

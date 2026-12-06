@@ -9,6 +9,7 @@
 #include <pexpert/device_tree.h>
 /* Private shared header; object-only rebuilds do not export new headers. */
 #include "../../../../../pexpert/arm/i9100_usb_stats.h"
+#include "../../../../../pexpert/arm/i9100_cpu_hw_diag.h"
 #include "i9100_power.h"
 #include "i9100_power_shared.h"
 #include "i9100_low_battery.h"
@@ -61,6 +62,7 @@ extern kern_return_t processor_info(processor_t, processor_flavor_t, host_t *,
 volatile uint32_t i9100_cpu_load_diag[I9100_POWER_BUDGET_WORDS] = {
     1, 0, I9100_POWER_BUDGET_STRIDE, I9100_POWER_BUDGET_CAPACITY
 };
+extern volatile struct I9100CpuHwDiag i9100_cpu_hw_diag;
 }
 
 static struct i9100_cdc_log_state i9100_cdc_log_state;
@@ -69,6 +71,73 @@ static void i9100_power_epoch_publish(const struct I9100ChargeEpoch *epoch)
  boolean_t prior=ml_set_interrupts_enabled(FALSE);
  i9100_charge_epoch_publish(i9100_charge_epoch_live,epoch);
  ml_set_interrupts_enabled(prior);
+}
+
+struct i9100_cpu_boost_ctx {
+ struct i9100_power_hw *power_hw;
+ volatile uint8_t *cmu_cpu;
+};
+static int i9100_boost_pmic_read(void *c, unsigned reg, uint8_t *val)
+{ return i9100_power_pmic_read(((struct i9100_cpu_boost_ctx *)c)->power_hw, reg, val); }
+static int i9100_boost_pmic_write(void *c, unsigned reg, uint8_t val)
+{ return i9100_power_pmic_write(((struct i9100_cpu_boost_ctx *)c)->power_hw, reg, val); }
+static uint32_t i9100_boost_cmu_read(void *c, unsigned off)
+{
+ __asm__ volatile("dsb sy" ::: "memory");
+ uint32_t v = *(volatile uint32_t *)(((struct i9100_cpu_boost_ctx *)c)->cmu_cpu + off);
+ __asm__ volatile("dsb sy" ::: "memory");
+ return v;
+}
+static void i9100_boost_cmu_write(void *c, unsigned off, uint32_t v)
+{
+ *(volatile uint32_t *)(((struct i9100_cpu_boost_ctx *)c)->cmu_cpu + off) = v;
+ __asm__ volatile("dsb sy" ::: "memory");
+}
+static void i9100_boost_delay_us(void *, unsigned us) { IODelay(us); }
+static uint32_t i9100_boost_irq_disable(void *) { return (uint32_t)ml_set_interrupts_enabled(FALSE); }
+static void i9100_boost_irq_restore(void *, uint32_t prev) { (void)ml_set_interrupts_enabled(prev ? TRUE : FALSE); }
+
+extern "C" int i9100_cpu_boost_1200mhz(struct i9100_power_hw *power_hw)
+{
+ unsigned enable = 0U;
+ if (!PE_parse_boot_argn("i9100cpu1200", &enable, sizeof(enable)) || enable == 0U) {
+  i9100_cpu_hw_diag.boost_enabled = 0U;
+  return 0;
+ }
+ i9100_cpu_hw_diag.boost_enabled = 1U;
+ if (!power_hw) {
+  i9100_cpu_hw_diag.boost_stage = I9100_CPU_BOOST_STAGE_MAP;
+  i9100_cpu_hw_diag.boost_rc = I9100_CPU_BOOST_RC_BAD_ARG;
+  return (int)I9100_CPU_BOOST_RC_BAD_ARG;
+ }
+ IOMemoryDescriptor *cmu_desc = IOMemoryDescriptor::withPhysicalAddress(
+  I9100_CMU_CPU_PA, 0x1000U, kIODirectionInOut);
+ IOMemoryMap *cmu_map = cmu_desc ? cmu_desc->map(kIOMapInhibitCache) : 0;
+ if (!cmu_map || !cmu_map->getAddress()) {
+  if (cmu_map) cmu_map->release();
+  if (cmu_desc) cmu_desc->release();
+  i9100_cpu_hw_diag.boost_stage = I9100_CPU_BOOST_STAGE_MAP;
+  i9100_cpu_hw_diag.boost_rc = I9100_CPU_BOOST_RC_CMU_MAP_FAIL;
+  return (int)I9100_CPU_BOOST_RC_CMU_MAP_FAIL;
+ }
+ struct i9100_cpu_boost_ctx ctx = { power_hw, (volatile uint8_t *)cmu_map->getAddress() };
+ struct I9100CpuBoostIo io = {
+  &ctx,
+  i9100_boost_pmic_read, i9100_boost_pmic_write,
+  i9100_boost_cmu_read, i9100_boost_cmu_write,
+  i9100_boost_delay_us,
+  i9100_boost_irq_disable, i9100_boost_irq_restore,
+  I9100_CPU_BOOST_POLL_LIMIT
+ };
+ int rc = i9100_cpu_boost_1200mhz_exec(&io, &i9100_cpu_hw_diag);
+ cmu_map->release();
+ cmu_desc->release();
+ IOLog("i9100 CPU boost1200: stage=%u rc=%u buck1=%02x->%02x apll=%08x div0=%08x div1=%08x armclk=%u MHz\n",
+  i9100_cpu_hw_diag.boost_stage, i9100_cpu_hw_diag.boost_rc,
+  i9100_cpu_hw_diag.buck1_before, i9100_cpu_hw_diag.buck1_after,
+  i9100_cpu_hw_diag.apll_after, i9100_cpu_hw_diag.div0_after,
+  i9100_cpu_hw_diag.div1_after, i9100_cpu_hw_diag.armclk_after_mhz);
+ return rc;
 }
 static void i9100_power_cdc_report(void)
 {
@@ -203,6 +272,7 @@ bool IOS7I9100Power::start(IOService *provider)
  IOLog("I9100 POWER rev=%u controller=%s init=%d (USB rate, thermal ADC%u)\n",
   revision,battery.use_sub?"MAX8922":"MAX8997",result,battery.use_sub?7:6);
  if(result)return false;
+ (void)i9100_cpu_boost_1200mhz(&hw);
  /* Preserve the same insertion's protected elapsed period across a supervised
   * loader boot. The handoff is evidence, never a substitute for sample(). */
  unsigned adopted=I9100_CHARGE_ADOPT_NONE;

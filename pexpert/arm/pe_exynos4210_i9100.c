@@ -161,7 +161,8 @@ int ios7leo_display_power(uint32_t state)
 unsigned int i9100_fb_physical;
 volatile struct I9100CpuHwDiag i9100_cpu_hw_diag = {
     I9100_CPU_HW_DIAG_MAGIC, I9100_CPU_HW_DIAG_VERSION,
-    0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
+    0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+    0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
 };
 static void i9100_cpu_hw_diag_sample(vm_offset_t pmu_base)
 {
