@@ -45,23 +45,40 @@ static void i9100_setup_native_layout(struct image_params *imgp,
     };
     int enabled=0,abi=0;
     if(!imgp || !uuid || pointer_size!=4 ||
-       !PE_parse_boot_argn("i9100setupnative",&enabled,4) || enabled!=1 ||
+       !PE_parse_boot_argn("i9100setupnative",&enabled,4) || (enabled!=1 && enabled!=2) ||
        !PE_parse_boot_argn("i9100hidabi",&abi,4) || abi!=6 ||
        !imgp->ip_ndp || !imgp->ip_ndp->ni_cnd.cn_nameptr)return;
 
     const struct componentname *component=&imgp->ip_ndp->ni_cnd;
-    const struct i9100_native_layout_entry *matched=NULL;
-    for(unsigned i=0;i<sizeof(allowlist)/sizeof(allowlist[0]);i++){
-        if(component->cn_namelen==allowlist[i].name_len &&
-           !memcmp(component->cn_nameptr,allowlist[i].name,allowlist[i].name_len) &&
-           !memcmp(uuid,allowlist[i].uuid,sizeof(allowlist[i].uuid))){
-            matched=&allowlist[i];break;
+    if(enabled==1){
+        const struct i9100_native_layout_entry *matched=NULL;
+        for(unsigned i=0;i<sizeof(allowlist)/sizeof(allowlist[0]);i++){
+            if(component->cn_namelen==allowlist[i].name_len &&
+               !memcmp(component->cn_nameptr,allowlist[i].name,allowlist[i].name_len) &&
+               !memcmp(uuid,allowlist[i].uuid,sizeof(allowlist[i].uuid))){
+                matched=&allowlist[i];break;
+            }
         }
-    }
-    if(!matched)return;
-    if(matched->require_360){
+        if(!matched)return;
+        if(matched->require_360){
+            int canvas=0;
+            if(!PE_parse_boot_argn("i9100uicanvas",&canvas,4) || canvas!=360)return;
+        }
+    } else {
+        static const struct {
+            const char *name;
+            uint8_t name_len;
+        } denylist[]={
+            {"SpringBoard",11},
+            {"backboardd",10},
+            {"Calculator",10},
+        };
         int canvas=0;
         if(!PE_parse_boot_argn("i9100uicanvas",&canvas,4) || canvas!=360)return;
+        for(unsigned i=0;i<sizeof(denylist)/sizeof(denylist[0]);i++){
+            if(component->cn_namelen==denylist[i].name_len &&
+               !memcmp(component->cn_nameptr,denylist[i].name,denylist[i].name_len))return;
+        }
     }
     i9100_setup_native_count(1);
     if(!imgp->ip_strings || !imgp->ip_endargv || !imgp->ip_endenvv || !imgp->ip_strendp ||

@@ -242,6 +242,12 @@ IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::withCapacity(size_t size,uns
  assert(size==8192&&direction==kIODirectionInOut);if(allocation_fails())return nullptr;
  auto *p=new IOBufferMemoryDescriptor;p->refs=1;p->bytes=size;p->data=calloc(1,size);assert(p->data);endpoint_buffers++;return p;
 }
+IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::withOptions(unsigned options,size_t size,size_t alignment)
+{
+ assert(options==(kIODirectionInOut|kIOMemoryKernelUserShared)&&size==8192&&alignment==4096);
+ if(allocation_fails())return nullptr;
+ auto *p=new IOBufferMemoryDescriptor;p->refs=1;p->bytes=size;p->data=calloc(1,size);assert(p->data);endpoint_buffers++;return p;
+}
 void IOBufferMemoryDescriptor::release()
 {assert(refs);if(!--refs){free(data);assert(endpoint_buffers);endpoint_buffers--;delete this;}}
 extern "C" kern_return_t mach_msg_send_from_kernel_proper(mach_msg_header_t *p,uint32_t size)

@@ -38,9 +38,11 @@ class IOS7I9100SDMMC : public IOBlockStorageDevice {
 	volatile UInt8 *regs;
 	IOLock *mutex;
 	struct i9100_sd_card card;
+	UInt8 sectorBuf[512] __attribute__((aligned(4)));
 	bool initialized;
 
 	static uint32_t readMMIO32(void *, unsigned);
+	static void readFIFO512(void *, uint8_t out[512]);
 	static void writeMMIO32(void *, unsigned, uint32_t);
 	static uint16_t readMMIO16(void *, unsigned);
 	static void writeMMIO16(void *, unsigned, uint16_t);
@@ -83,6 +85,27 @@ uint32_t IOS7I9100SDMMC::readMMIO32(void *o, unsigned off)
 	UInt32 v = *(volatile UInt32 *)(s->regs + off);
 	__asm__ __volatile__("dsb sy" ::: "memory");
 	return v;
+}
+
+void IOS7I9100SDMMC::readFIFO512(void *o, uint8_t out[512])
+{
+	IOS7I9100SDMMC *s = (IOS7I9100SDMMC *)o;
+	volatile UInt32 *fifo = (volatile UInt32 *)(s->regs + 0x20U);
+	__asm__ __volatile__("dsb sy" ::: "memory");
+	if (((uintptr_t)out & 3U) == 0U) {
+		uint32_t *dst = (uint32_t *)out;
+		for (unsigned w = 0; w < 128U; w++)
+			dst[w] = *fifo;
+	} else {
+		for (unsigned w = 0; w < 128U; w++) {
+			uint32_t word = *fifo;
+			out[w * 4] = (uint8_t)word;
+			out[w * 4 + 1] = (uint8_t)(word >> 8);
+			out[w * 4 + 2] = (uint8_t)(word >> 16);
+			out[w * 4 + 3] = (uint8_t)(word >> 24);
+		}
+	}
+	__asm__ __volatile__("dsb sy" ::: "memory");
 }
 
 void IOS7I9100SDMMC::writeMMIO32(void *o, unsigned off, uint32_t v)
@@ -149,6 +172,7 @@ bool IOS7I9100SDMMC::init(OSDictionary *p)
 		delayUS, nowNS, 100000U
 	};
 	i9100_sd_init(&card, &io);
+	card.read_fifo512 = readFIFO512;
 	return IOBlockStorageDevice::init(p);
 }
 
@@ -458,16 +482,13 @@ IOReturn IOS7I9100SDMMC::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
  IOStorageCompletion saved = *completion;
  UInt64 completed = 0;
  IOReturn result = kIOReturnSuccess;
- /* Bounded scratch space; never allocate the entire request under pressure. */
- UInt8 *tmp = (UInt8 *)IOMalloc(512);
- if (!tmp) return kIOReturnNoMemory;
  IOLockLock(mutex);
  uint64_t readStart = mach_absolute_time();
  for (UInt64 i = 0; i < count; i++) {
-  if (i9100_sd_read512(&card, block + i, tmp) != I9100_SD_OK) {
+  if (i9100_sd_read512(&card, block + i, sectorBuf) != I9100_SD_OK) {
    result = kIOReturnIOError; break;
   }
-  if (buffer->writeBytes(completed, tmp, 512) != 512) {
+  if (buffer->writeBytes(completed, sectorBuf, 512) != 512) {
    result = kIOReturnUnderrun; break;
   }
   completed += 512;
@@ -481,7 +502,6 @@ IOReturn IOS7I9100SDMMC::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
  i9100_perf_sd_div = card.clock_div;
  if (result != kIOReturnSuccess) i9100_perf_sd_errors++;
  IOLockUnlock(mutex);
- IOFree(tmp, 512);
 
 	/* Heartbeat every 4096th read block */
 	static unsigned long i9100_sdrw_n;

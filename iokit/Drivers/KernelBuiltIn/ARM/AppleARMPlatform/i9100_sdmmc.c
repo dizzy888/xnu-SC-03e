@@ -218,13 +218,17 @@ static int read_block(struct i9100_sd_card *c, uint64_t lba, uint8_t *out)
 		if (!rc) rc = wait_irq(c, I_READ_READY);
 		if (!rc) {
 			w32(c, R_INTSTS, I_READ_READY);
-			for (w = 0; w < 128; w++) {
-				uint32_t word = r32(c, R_BUF);
-				/* Caller may supply a byte-aligned buffer. */
-				out[w * 4] = (uint8_t)word;
-				out[w * 4 + 1] = (uint8_t)(word >> 8);
-				out[w * 4 + 2] = (uint8_t)(word >> 16);
-				out[w * 4 + 3] = (uint8_t)(word >> 24);
+			if (c->read_fifo512) {
+				c->read_fifo512(c->io.cookie, out);
+			} else {
+				for (w = 0; w < 128; w++) {
+					uint32_t word = r32(c, R_BUF);
+					/* Caller may supply a byte-aligned buffer. */
+					out[w * 4] = (uint8_t)word;
+					out[w * 4 + 1] = (uint8_t)(word >> 8);
+					out[w * 4 + 2] = (uint8_t)(word >> 16);
+					out[w * 4 + 3] = (uint8_t)(word >> 24);
+				}
 			}
 			rc = wait_irq(c, I_XFER_DONE);
 		}

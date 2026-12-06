@@ -140,7 +140,7 @@ int i9100_sensor_hid_endpoint_create(int enabled,i9100_sensor_hid *collector,uin
  auto *p=new i9100_sensor_hid_endpoint;if(!p)return I9100_SH_FAULT;
  if(!p->initialize()){p->release();return I9100_SH_FAULT;}
  p->s.status.kind=kind;p->s.loop=IOWorkLoop::workLoop();p->s.timer=IOTimerEventSource::timerEventSource(p,timer_action);
- p->s.buffer=IOBufferMemoryDescriptor::withCapacity(8192,kIODirectionInOut,false);
+ p->s.buffer=IOBufferMemoryDescriptor::withOptions(kIODirectionInOut|kIOMemoryKernelUserShared,8192,4096);
  p->s.bytes=p->s.buffer?(uint8_t *)p->s.buffer->getBytesNoCopy():0;
  if(!p->s.loop||!p->s.timer||!p->s.bytes){p->release();return I9100_SH_FAULT;}
  memset(p->s.bytes,0,8192);reset_queue(p);p->s.timer->disable();

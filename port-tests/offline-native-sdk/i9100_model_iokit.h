@@ -5,7 +5,7 @@
 #define I9100_MODEL_IOKIT_H
 #include <stddef.h>
 #include <stdint.h>
-enum {kIODirectionInOut=3,kIOMapInhibitCache=0x100};
+enum {kIODirectionInOut=3,kIOMapInhibitCache=0x100,kIOMemoryKernelUserShared=0x00010000};
 struct IOLock {bool held;};
 struct IOSimpleLock {bool held;};
 typedef unsigned IOInterruptState;

@@ -734,7 +734,7 @@ static unsigned i9100_ls_ui_send_budget(ipc_kmsg_t kmsg,mach_msg_option_t option
     mach_msg_size_t send_size,mach_msg_size_t receive_size,mach_msg_timeout_t timeout)
 {
     int enabled=0;char caller[32]={0};
-    if(!kmsg || !kmsg->ikm_header || !i9100_xpc_boundary_enabled() ||
+    if(!kmsg || !kmsg->ikm_header ||
        !PE_parse_boot_argn("i9100lsuitimeout",&enabled,sizeof(enabled)) || enabled!=1)return 0;
     uintptr_t start=(uintptr_t)(kmsg+1),address=(uintptr_t)kmsg->ikm_header;
     if(address<start || address-start>kmsg->ikm_size)return 0;

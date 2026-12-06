@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause; original ABI endpoint with real collector. */
 #define I9100_SENSOR_HID_TEST_ENTRY sensor_hid_reference_main
+#define I9100_NATIVE_MODEL_NO_BARRIER_STUB 1
 #include "i9100_sensor_hid_test.cpp"
 #include "i9100_sensor_hid_endpoint.h"
 #include "offline-native-sdk/IOKit/IOBufferMemoryDescriptor.h"
@@ -9,6 +10,12 @@ void OSMemoryBarrier(){barriers++;}
 IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::withCapacity(size_t size,unsigned direction,bool)
 {
  assert(size==8192&&direction==kIODirectionInOut);if(!allocate())return nullptr;
+ auto *p=new IOBufferMemoryDescriptor;p->refs=1;p->bytes=size;p->data=calloc(1,size);assert(p->data);buffers++;return p;
+}
+IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::withOptions(unsigned options,size_t size,size_t alignment)
+{
+ assert(options==(kIODirectionInOut|kIOMemoryKernelUserShared)&&size==8192&&alignment==4096);
+ if(!allocate())return nullptr;
  auto *p=new IOBufferMemoryDescriptor;p->refs=1;p->bytes=size;p->data=calloc(1,size);assert(p->data);buffers++;return p;
 }
 void IOBufferMemoryDescriptor::release()

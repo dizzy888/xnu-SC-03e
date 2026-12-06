@@ -6,6 +6,7 @@ class IOBufferMemoryDescriptor : public IOMemoryDescriptor {
 public:
  unsigned refs;void *data;
  static IOBufferMemoryDescriptor *withCapacity(size_t,unsigned,bool);
+ static IOBufferMemoryDescriptor *withOptions(unsigned,size_t,size_t);
  void *getBytesNoCopy(){return data;}
  void retain(){refs++;}
  void release();

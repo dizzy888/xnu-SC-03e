@@ -34,7 +34,9 @@ extern "C" int ml_get_interrupts_enabled(){return interrupts;}
 extern "C" int ml_set_interrupts_enabled(int value){int saved=interrupts;interrupts=value!=0;return saved;}
 extern "C" int ml_at_interrupt_context(void){return 0;}
 extern "C" thread_t current_thread(void){return (thread_t)1;}
+#ifndef I9100_NATIVE_MODEL_NO_BARRIER_STUB
 __attribute__((weak)) void OSMemoryBarrier(){__sync_synchronize();}
+#endif
 #ifndef I9100_NATIVE_MODEL_NO_BOOTARG_STUB
 extern "C" __attribute__((weak)) int PE_parse_boot_argn(const char *,void *,int){return 0;}
 #endif
