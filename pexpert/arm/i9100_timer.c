@@ -10,6 +10,7 @@
 #include <kern/debug.h>
 #include "i9100_timer.h"
 #include "i9100_idle_observation.h"
+#include "../../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_irq_router.h"
 
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
 #define I9100_MCT_PA 0x10050000U
@@ -293,6 +294,11 @@ void I9100_handle_interrupt(void *context)
     irq=ack & 0x3ffU;
     last_vector=irq;
     if(irq==1023U){ spurious_irq_count++; return; }
+    /* Route this complete IAR token before servicing a simultaneously
+     * pending MCT tick. The original paths still perform exactly one EOI. */
+    if(irq!=I9100_TIMER_IRQ){
+        (void)i9100_irq_route(ack);
+    }
 
     pending=read_reg(i9100_mct, I9100_MCT_G_INT_CSTAT);
     if(irq==I9100_TIMER_IRQ || (pending & 1U)){

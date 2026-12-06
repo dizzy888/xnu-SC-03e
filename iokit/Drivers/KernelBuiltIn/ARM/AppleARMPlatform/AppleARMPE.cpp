@@ -50,6 +50,7 @@ extern "C" int i9100_camera_provider_bridge_boot(IOService *platform);
 extern "C" int i9100_audio_provider_bridge_boot(IOService *platform);
 extern "C" int i9100_bt_provider_bridge_boot(IOService *platform);
 extern "C" int i9100_wifi_provider_bridge_boot(IOService *platform);
+extern "C" int i9100_mfc_provider_bridge_boot(IOService *platform);
 #endif
 #if BOARD_CONFIG_ARMPBA8
 extern void ios7lab_register_display(IOService *platform);
@@ -140,6 +141,7 @@ bool AppleARMPE::start(IOService * provider)
     (void)i9100_audio_provider_bridge_boot(this);
     (void)i9100_bt_provider_bridge_boot(this);
     (void)i9100_wifi_provider_bridge_boot(this);
+    (void)i9100_mfc_provider_bridge_boot(this);
 #endif
 #endif
     return true;

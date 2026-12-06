@@ -31,6 +31,27 @@ struct i9100_mfc_board {
  struct {volatile uint32_t seq;uintptr_t owner;uint32_t generation;int code;} irq_fault;
 };
 static void irq_fault_release(i9100_mfc_board *,const i9100_mfc_board_irq_token *);
+static struct i9100_mfc_board_status last_open_fail_diag;
+static uint32_t last_open_fail_valid;
+static void record_open_fail(const i9100_mfc_board *b)
+{
+ memset(&last_open_fail_diag,0,sizeof(last_open_fail_diag));
+ last_open_fail_diag.enabled=b->power.enabled;
+ last_open_fail_diag.owned=b->power.owned;
+ last_open_fail_diag.ready=0U;
+ last_open_fail_diag.borrowed=b->borrower!=0;
+ last_open_fail_diag.generation=b->power.generation;
+ last_open_fail_diag.parent_hz=b->power.parent_hz;
+ last_open_fail_diag.clock_hz=b->power.clock_hz;
+ last_open_fail_diag.divider=b->power.divider;
+ last_open_fail_diag.reset=b->power.confirm_reset;
+ last_open_fail_diag.mc=b->power.confirm_mc;
+ last_open_fail_diag.error=b->error;
+ last_open_fail_diag.cleanup_error=b->cleanup_error;
+ memcpy(last_open_fail_diag.before,b->power.before,sizeof(last_open_fail_diag.before));
+ memcpy(last_open_fail_diag.after,b->power.after,sizeof(last_open_fail_diag.after));
+ last_open_fail_valid=1U;
+}
 static bool thread(){return ml_get_interrupts_enabled()&&!ml_at_interrupt_context();}
 static int take(IOLock *l){return l&&thread()&&IOLockTryLock(l)?0:-1;}
 static bool outside(i9100_mfc_board *b,const void *p,size_t bytes)
@@ -200,7 +221,14 @@ int i9100_mfc_board_open(int enabled,i9100_peripheral_native *parent,const i9100
  }
  b->ready=1;return 0;
 fail:b->error=e;b->closing=1;b->cleanup_error=cleanup(b);
+ record_open_fail(b);
  if(!b->cleanup_error){dispose(b);*out=0;}return e;
+}
+int i9100_mfc_board_last_open_snapshot(struct i9100_mfc_board_status *out)
+{
+ if(!out||!last_open_fail_valid)return -1;
+ *out=last_open_fail_diag;
+ return 0;
 }
 int i9100_mfc_board_supply(i9100_mfc_board *b,i9100_mfc_supply *out)
 {

@@ -15,6 +15,7 @@ struct i9100_mfc_board_irq_token {uintptr_t self,board;uint32_t generation,owned
 int i9100_mfc_board_open(int enabled,struct i9100_peripheral_native *,const struct i9100_mfc_power_config *,struct i9100_mfc_board **);
 int i9100_mfc_board_supply(struct i9100_mfc_board *,struct i9100_mfc_supply *);
 int i9100_mfc_board_status(struct i9100_mfc_board *,struct i9100_mfc_board_status *);
+int i9100_mfc_board_last_open_snapshot(struct i9100_mfc_board_status *);
 int i9100_mfc_board_irq_acquire(struct i9100_mfc_board *,void (*notify)(void *),void *cookie,struct i9100_mfc_board_irq_token *);
 int i9100_mfc_board_irq_mask(struct i9100_mfc_board *,const struct i9100_mfc_board_irq_token *);
 int i9100_mfc_board_irq_unmask(struct i9100_mfc_board *,const struct i9100_mfc_board_irq_token *);
