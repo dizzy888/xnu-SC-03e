@@ -76,13 +76,47 @@ EnterARM(lck_spin_lock)
 EnterARM(hw_lock_lock)
     LoadLockHardwareRegister(r12)
     IncrementPreemptLevel(r12, r2)
-    ldr     r3, [r0]
-    mov     r2, #1
-    orr     r1, r3, #1
-    ands    r2, r2, r3
-    streq   r1, [r0]
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
-    bne     hw_lock_lock_panic
+hw_lock_lock_retry:
+    ldrex   r3, [r0]
+    tst     r3, #1
+    bne     hw_lock_lock_busy
+    orr     r1, r3, #1
+    strex   r2, r1, [r0]
+    cmp     r2, #0
+    bne     hw_lock_lock_retry
+    dmb     ish
+#if I9100_LOCK_TRACE
+    stmfd   sp!, {r0-r3,r7,lr}
+    mov     r1, lr
+    mov     r2, r7
+    mov     r3, r12
+    blx     _i9100_spin_acquired
+    ldmfd   sp!, {r0-r3,r7,lr}
+#endif
+    bx      lr
+hw_lock_lock_busy:
+    clrex
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     hw_lock_lock_panic
+    mov     r2, #0x01000000
+hw_lock_lock_spin:
+    wfe
+    ldrex   r3, [r0]
+    tst     r3, #1
+    beq     hw_lock_lock_take
+    clrex
+    subs    r2, r2, #1
+    bne     hw_lock_lock_spin
+    b       hw_lock_lock_panic
+hw_lock_lock_take:
+    orr     r1, r3, #1
+    strex   r2, r1, [r0]
+    cmp     r2, #0
+    bne     hw_lock_lock_retry
+    dmb     ish
 #if I9100_LOCK_TRACE
     stmfd   sp!, {r0-r3,r7,lr}
     mov     r1, lr
@@ -93,6 +127,11 @@ EnterARM(hw_lock_lock)
 #endif
     bx      lr
 #else
+    ldr     r3, [r0]
+    mov     r2, #1
+    orr     r1, r3, #1
+    ands    r2, r2, r3
+    streq   r1, [r0]
     bxeq    lr
 #endif
 hw_lock_lock_panic:
@@ -119,9 +158,21 @@ _panicString:
  */
 EnterARM(lck_spin_unlock)
 EnterARM(hw_lock_unlock)
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb     ish
+hw_lock_unlock_retry:
+    ldrex   r3, [r0]
+    bic     r3, r3, #1
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     hw_lock_unlock_retry
+    dsb     ish
+    sev
+#else
     ldr     r3, [r0]
     bic     r3, r3, #1
     str     r3, [r0]
+#endif
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100) && I9100_LOCK_TRACE
     stmfd   sp!, {r0-r3,r7,lr}
     mov     r1, lr
@@ -140,12 +191,24 @@ EnterARM(lck_spin_try_lock)
 EnterARM(hw_lock_try)
     mrs     r1, cpsr
     cpsid   if
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+hw_lock_try_retry:
+    ldrex   r3, [r0]
+    tst     r3, #1
+    bne     hw_lock_try_clrex
+    orr     r12, r3, #1
+    strex   r2, r12, [r0]
+    cmp     r2, #0
+    bne     hw_lock_try_retry
+    dmb     ish
+#else
     ldr     r3, [r0]
     mov     r2, #1
     orr     r12, r3, #1
     ands    r2, r2, r3
     streq   r12, [r0]
     bne     hw_lock_try_fail
+#endif
     LoadLockHardwareRegister(r12)
     IncrementPreemptLevel(r12, r2)
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100) && I9100_LOCK_TRACE
@@ -158,6 +221,10 @@ EnterARM(hw_lock_try)
 #endif
     mov     r0, #1
     b       hw_lock_try_return
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+hw_lock_try_clrex:
+    clrex
+#endif
 hw_lock_try_fail:
     mov     r0, #0
 hw_lock_try_return:
@@ -170,24 +237,51 @@ hw_lock_try_return:
 EnterARM(hw_lock_to)
     LoadLockHardwareRegister(r12)
     IncrementPreemptLevel(r12, r2)
-    ldr     r3, [r0]
-    mov     r2, #1
-    orr     r1, r3, #1
-    ands    r2, r2, r3
-    streq   r1, [r0]
-#if defined(BOARD_CONFIG_EXYNOS4210_I9100) && I9100_LOCK_TRACE
-    bne     i9100_lock_to_untracked
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    cmp     r1, #0
+    moveq   r1, #1
+hw_lock_to_retry:
+    ldrex   r3, [r0]
+    tst     r3, #1
+    bne     hw_lock_to_busy
+    orr     r2, r3, #1
+    strex   r3, r2, [r0]
+    cmp     r3, #0
+    bne     hw_lock_to_retry
+    dmb     ish
+#if I9100_LOCK_TRACE
     stmfd   sp!, {r0-r3,r7,lr}
     mov     r1, lr
     mov     r2, r7
     mov     r3, r12
     blx     _i9100_spin_acquired
     ldmfd   sp!, {r0-r3,r7,lr}
-i9100_lock_to_untracked:
 #endif
+    mov     r0, #1
+    bx      lr
+hw_lock_to_busy:
+    clrex
+    subs    r1, r1, #1
+    beq     hw_lock_to_fail
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     hw_lock_to_fail
+    wfe
+    b       hw_lock_to_retry
+hw_lock_to_fail:
+    mov     r0, #0
+    b       hw_lock_to_enable_preempt
+#else
+    ldr     r3, [r0]
+    mov     r2, #1
+    orr     r1, r3, #1
+    ands    r2, r2, r3
+    streq   r1, [r0]
     eors    r0, r2, #1
     beq     hw_lock_to_enable_preempt
     bx      lr
+#endif
 hw_lock_to_enable_preempt:
     stmfd   sp!, {r0,r1,r7,lr}
     add     r7, sp, #8
@@ -213,10 +307,18 @@ rwlsloop:
 rwlsloopres:
     add     r1, r1, #0x10000
 #ifndef BOARD_CONFIG_OMAP3530
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    strex   r2, r1, [r0]
+    cmp     r2, #0
+    bne     rwlsloop
+    dmb     ish
+    bx      lr
+#else
     strex   r2, r1, [r0]
     movs    r2, r2
     bxeq    lr
     b       rwlsloop
+#endif
     str     r1, [r0]
     bx      lr
 #endif
@@ -255,10 +357,18 @@ rwleloop:
     bne         rwleslow
     orr         r1, r1, #8
 #ifndef NO_EXCLUSIVES
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    strex       r2, r1, [r0]
+    cmp         r2, #0
+    bne         rwleloop
+    dmb         ish
+    bx          lr
+#else
     strex       r2, r1, [r0]
     movs        r2, r2
     bxeq        lr
     b           rwleloop
+#endif
 #else
     str         r1, [r0]
     msr         cpsr_cf, r12
@@ -277,10 +387,17 @@ EnterARM(lck_rw_done)
     mrs         r9, cpsr
     cpsid       if
 #endif
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb         ish
+#endif
 _lock_done_enter:
     ldrex       r1, [r0]
     ands        r2, r1, #1
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    bne         rwld_interlock
+#else
     bne         rwldpanic
+#endif
     LoadConstantToReg(0xFFFF0000, r3)
     ands        r2, r1, r3
     beq         rwldexcl
@@ -322,6 +439,16 @@ rwldstore:
     ldmfd       sp!,{r0,r3,r7,lr}
     mov         r0, r3
     bx          lr
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+rwld_interlock:
+    clrex
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr         r2, [r2]
+    cmp         r2, #0
+    beq         rwldpanic
+    wfe
+    b           _lock_done_enter
+#endif
 rwldpanic:
     mov         r2, r1
     mov         r1, r0
@@ -355,6 +482,9 @@ EnterARM(lck_rw_lock_shared_to_exclusive)
 #else
     str         r1, [r0]
 #endif
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb         ish
+#endif
     mov         r0, #1
     bx          lr
 rwlsepanic:
@@ -379,9 +509,17 @@ EnterARM(lock_write_to_read)
     orr         r2, r12, #0xc0
     msr         cpsr_cf, r2
 #endif
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb         ish
+#endif
+_lock_write_to_read_retry:
     ldrex       r1, [r0]
     ands        r2, r1, #1
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    bne         rwlst_interlock
+#else
     bne         rwlstexit
+#endif
     and         r2, r1, #2
     ands        r3, r1, #4
     mov         r3, #6
@@ -401,6 +539,16 @@ EnterARM(lock_write_to_read)
     add         r0, r0, #8
     LOAD_ADDR(r12, thread_wakeup)
     bx          r12
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+rwlst_interlock:
+    clrex
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr         r2, [r2]
+    cmp         r2, #0
+    beq         rwlstexit
+    wfe
+    b           _lock_write_to_read_retry
+#endif
 rwlstexit:
     mov         r2, r1
     mov         r1, r0
@@ -421,6 +569,9 @@ EnterARM(lck_mtx_unlock)
 #endif
     mov     r2, #0
     LoadLockHardwareRegister(r12)
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb     ish
+#endif
 mluloop:
     ldrex       r1, [r0]
     ands        r3, r1, #3
@@ -447,21 +598,55 @@ lmuslow:
     add         r7, sp, #8
     LoadLockHardwareRegister(r12)
     IncrementPreemptLevel(r12, r2)
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+lmuslow_ilk:
+    ldrex       r1, [r0]
+    tst         r1, #1
+    bne         lmuslow_ilk_busy
+    orr         r3, r1, #1
+    strex       r2, r3, [r0]
+    cmp         r2, #0
+    bne         lmuslow_ilk
+    dmb         ish
+#else
     ldr         r1, [r0]
     ands        r3, r1, #1
     bne         lmupanic
     orr         r3, r1, #1
     str         r3, [r0]
+#endif
     bics        r1, r1, #3
     ands        r2, r3, #2
     beq         lmupanic
     blx         _lck_mtx_unlock_wakeup
     ldmfd       sp!,{r0,r1,r7,lr}
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb         ish
+lmuslow_clr:
+    ldrex       r1, [r0]
+    and         r3, r1, #2
+    strex       r2, r3, [r0]
+    cmp         r2, #0
+    bne         lmuslow_clr
+    dsb         ish
+    sev
+#else
     ldr         r1, [r0]
     and         r3, r1, #2
     str         r3, [r0]
+#endif
 lmuret:
     b           __enable_preemption
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+lmuslow_ilk_busy:
+    clrex
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr         r2, [r2]
+    cmp         r2, #0
+    beq         lmupanic
+    wfe
+    b           lmuslow_ilk
+#endif
 lmupanic:
     mov         r1, r0
     ldr         r2, [r1]
@@ -488,6 +673,9 @@ mlckretry:
     strex   r1, r12, [r0]
     movs    r1, r1
     bne     mlckretry
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb     ish
+#endif
 #else
     str     r12, [r0]
     msr     cpsr_cf, r2
@@ -501,6 +689,19 @@ mlckslow:
     add     r7, sp, #8
     LoadLockHardwareRegister(r12)
     IncrementPreemptLevel(r12, r2)
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+mlckslow_ilk:
+    ldrex   r3, [r0]
+    tst     r3, #1
+    bne     mlckslow_ilk_busy
+    bics    r1, r3, #2
+    bne     mlckwait
+    orr     r3, r3, #1
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     mlckslow_ilk
+    dmb     ish
+#else
     ldr     r3, [r0]
     ands    r2, r3, #1
     bne     mlckpanic
@@ -508,26 +709,51 @@ mlckslow:
     bne     mlckwait
     orr     r3, r3, #1
     str     r3, [r0]
+#endif
     blx     _lck_mtx_lock_acquire
     ands    r0, r0, r0
     ldmfd   sp!,{r0,r1,r7,lr}
     LoadLockHardwareRegister(r12)
     mov     r3, r12
     orrne   r3, r3, #2
-    str     r3, [r0]
-    b       __enable_preemption
-mlckwait:
-#if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO || BOARD_CONFIG_EXYNOS3475_J1XLTE || BOARD_CONFIG_EXYNOS4210_I9100
-    /* lock_wait requires the interlock; unlock needs bit 1 to wake waiters. */
-    orr     r3, r3, #3
-#else
-    orr     r3, r3, #0
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb     ish
 #endif
     str     r3, [r0]
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dsb     ish
+    sev
+#endif
+    b       __enable_preemption
+mlckwait:
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    orr     r3, r3, #3
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     mlckslow_ilk
+    dmb     ish
+#elif BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO || BOARD_CONFIG_EXYNOS3475_J1XLTE
+    /* lock_wait requires the interlock; unlock needs bit 1 to wake waiters. */
+    orr     r3, r3, #3
+    str     r3, [r0]
+#else
+    orr     r3, r3, #0
+    str     r3, [r0]
+#endif
     blx     _lck_mtx_lock_wait
     ldmfd   sp!,{r0,r1,r7,lr}
     LoadLockHardwareRegister(r12)
     b       mlckretry
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+mlckslow_ilk_busy:
+    clrex
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     mlckpanic
+    wfe
+    b       mlckslow_ilk
+#endif
 mlckpanic:
     mov     r1, r0
     ldr     r2, [r1]
@@ -554,6 +780,9 @@ lmtstart:
     strex       r1, r12, [r0]
     movs        r1, r1
     bne         lmtstart
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb         ish
+#endif
 #else
     str         r12, [r0]
     msr         cpsr_cf, r2
@@ -568,6 +797,19 @@ lmtslow:
     stmfd       sp!, {r0,r1,r7,lr}
     add         r7, sp, #8
     IncrementPreemptLevel(r12, r2)
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+lmtslow_ilk:
+    ldrex       r3, [r0]
+    tst         r3, #1
+    bne         lmtslow_ilk_busy
+    bics        r2, r3, #2
+    bne         lmtslow_clrex_ret
+    orr         r3, r3, #1
+    strex       r2, r3, [r0]
+    cmp         r2, #0
+    bne         lmtslow_ilk
+    dmb         ish
+#else
     ldr         r3, [r0]
     ands        r2, r3, #1
     bne         lmtpanic
@@ -575,21 +817,44 @@ lmtslow:
     bne         lmtret
     orr         r3, r3, #1
     str         r3, [r0]
+#endif
     blx         _lck_mtx_lock_acquire
     ands        r0, r0, r0
     ldmfd       sp!,{r0,r1,r7,lr}
     LoadLockHardwareRegister(r12)
     mov         r3, r12
     orrne       r3, r3, #2
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb         ish
+#endif
     str         r3, [r0]
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dsb         ish
+    sev
+#endif
     mov         r1, #1
     stmfd       sp!,{r0,r1,r7,lr}
     add         r7, sp, #8
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    b           lmtret
+lmtslow_clrex_ret:
+    clrex
+#endif
 lmtret:
     bl          __enable_preemption
     ldmfd       sp!,{r0,r1,r7,lr}
     mov         r0, r1
     bx          lr
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+lmtslow_ilk_busy:
+    clrex
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr         r2, [r2]
+    cmp         r2, #0
+    beq         lmtpanic
+    wfe
+    b           lmtslow_ilk
+#endif
 lmtpanic:
     mov         r1, r0
     ldr         r2, [r1]
@@ -644,9 +909,14 @@ EnterARM(lck_rw_try_lock_shared)
     orr     r1, r9, #0xc0
     msr     cpsr_cf, r1
 #endif
+rwtls_retry:
     ldrex   r1, [r0]
     ands    r2, r1, #1
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    bne     rwtls_interlock
+#else
     bne     rwtlspanic
+#endif
     ands    r2, r1, #0xC
     bne     rwtlsopt
 rwtlsloopres:
@@ -655,6 +925,9 @@ rwtlsloopres:
     strex   r2, r1, [r0]
     movs    r2, r2
     bne     _lck_rw_try_lock_shared
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb     ish
+#endif
 #else
     str     r1, [r0]
     msr     cpsr_cf, r9
@@ -670,6 +943,16 @@ rwtlsopt:
 rwtlsfail:
     mov     r0, #0
     bx      lr
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+rwtls_interlock:
+    clrex
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     rwtlspanic
+    wfe
+    b       rwtls_retry
+#endif
 rwtlspanic:
     mov     r2, r1
     mov     r1, r0
@@ -687,9 +970,14 @@ EnterARM(lck_rw_try_lock_exclusive)
     orr     r1, r9, #0xc0
     msr     cpsr_cf, r1
 #endif
+rwtle_retry:
     ldrex   r1, [r0]
     ands    r2, r1, #1
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    bne     rwtle_interlock
+#else
     bne     rwtlepanic
+#endif
     LoadConstantToReg(0xFFFF0009, r3)
     ands    r2, r1, r3
     bne     rwtlefail
@@ -698,6 +986,9 @@ EnterARM(lck_rw_try_lock_exclusive)
     strex   r2, r1, [r0]
     movs    r2, r2
     bne     _lck_rw_try_lock_exclusive
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb     ish
+#endif
 #else
     str     r1, [r0]
     msr     cpsr_cf, r9
@@ -707,6 +998,16 @@ EnterARM(lck_rw_try_lock_exclusive)
 rwtlefail:
     mov     r0, #0
     bx      lr
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+rwtle_interlock:
+    clrex
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     rwtlepanic
+    wfe
+    b       rwtle_retry
+#endif
 rwtlepanic:
     mov     r2, r1
     mov     r1, r0
@@ -723,11 +1024,47 @@ EnterARM(hw_lock_bit)
     mov     r12, r12, lsl r1
     LoadLockHardwareRegister(r9)
     IncrementPreemptLevel(r9, r2)
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+hw_lock_bit_retry:
+    ldrex   r3, [r0]
+    tst     r3, r12
+    bne     hw_lock_bit_busy
+    orr     r1, r3, r12
+    strex   r2, r1, [r0]
+    cmp     r2, #0
+    bne     hw_lock_bit_retry
+    dmb     ish
+    bx      lr
+hw_lock_bit_busy:
+    clrex
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     hwlbitpanic
+    mov     r2, #0x01000000
+hw_lock_bit_spin:
+    wfe
+    ldrex   r3, [r0]
+    tst     r3, r12
+    beq     hw_lock_bit_take
+    clrex
+    subs    r2, r2, #1
+    bne     hw_lock_bit_spin
+    b       hwlbitpanic
+hw_lock_bit_take:
+    orr     r1, r3, r12
+    strex   r2, r1, [r0]
+    cmp     r2, #0
+    bne     hw_lock_bit_retry
+    dmb     ish
+    bx      lr
+#else
     ldrex    r3, [r0]
     orr     r1, r3, r12
     ands    r2, r12, r3
     streq   r1, [r0]
     bxeq    lr
+#endif
 hwlbitpanic:
     mov     r0, r1
     adr     r0, hwlbitPanicString
@@ -738,9 +1075,21 @@ hwlbitPanicString:
 EnterARM(hw_unlock_bit)
     mov     r12, #1
     mov     r12, r12, lsl r1
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb     ish
+hw_unlock_bit_retry:
+    ldrex   r3, [r0]
+    bic     r3, r3, r12
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     hw_unlock_bit_retry
+    dsb     ish
+    sev
+#else
     ldr     r3, [r0]
     bic     r3, r3, r12
     str     r3, [r0]
+#endif
     b       __enable_preemption
 
 LOAD_ADDR_GEN_DEF(thread_wakeup)

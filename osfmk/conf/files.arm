@@ -19,6 +19,7 @@ osfmk/arm/conf.c		standard
 osfmk/arm/cpu.c			standard
 osfmk/arm/etimer.c		standard
 osfmk/arm/i9100_pl310.c		standard
+osfmk/arm/i9100_smp.c		standard
 osfmk/arm/locks_arm.c		standard
 osfmk/arm/machine_routines.c	standard
 osfmk/arm/model_dep.c		standard

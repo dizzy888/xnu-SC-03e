@@ -76,6 +76,7 @@ extern unsigned int ios7leo_read_mvfr0(void);
 #ifdef BOARD_CONFIG_EXYNOS4210_I9100
 #include <pexpert/arm/i9100_entry.h>
 #include "i9100_pl310.h"
+#include "i9100_smp.h"
 #endif
 void arm_init(boot_args * args)
 {
@@ -191,6 +192,7 @@ void arm_init(boot_args * args)
 #ifdef BOARD_CONFIG_EXYNOS4210_I9100
     ios7i9100_checkpoint(args,8);
     ios7i9100_forget_early_maps();
+    i9100_smp_early_parse_boot_arg();
 #endif
     arm_vm_init(maxMem, args);
 
@@ -225,11 +227,15 @@ void arm_init(boot_args * args)
     if (PE_parse_boot_argn("-no-cache", tempbuf, sizeof(tempbuf))) {
         kprintf("cache: No caching enabled (I+D).\n");
     } else {
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        i9100_smp_stage1_init();
+#endif
         kprintf("cache: initializing i+dcache ... ");
         cache_initialize();
         kprintf("done\n");
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
         i9100_pl310_init();
+        i9100_smp_stage2_wake_cpu1();
 #endif
     }
 

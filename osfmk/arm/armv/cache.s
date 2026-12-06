@@ -225,7 +225,17 @@ EnterARM(invalidate_icache_region)
  */
 EnterARM(invalidate_branch_target_cache)
     mov     r0, #0
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     1f
+    mcr     p15, 0, r0, c7, c1, 6
+    b       2f
+1:
+#endif
     mcr     p15, 0, r0, c7, c5, 6
+2:
 #ifdef _ARM_ARCH_7
     isb     sy
     dsb     sy
@@ -242,8 +252,19 @@ EnterARM(invalidate_branch_target_cache)
  */
 EnterARM(flush_mmu_tlb)
     mov     r0, #0
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     1f
+    mcr     p15, 0, r0, c8, c3, 0
+    mcr     p15, 0, r0, c7, c1, 0
+    b       2f
+1:
+#endif
     mcr     p15, 0, r0, c8, c7, 0
     mcr     p15, 0, r0, c7, c5, 0
+2:
 #ifdef _ARM_ARCH_7
     isb     sy
     dsb     sy

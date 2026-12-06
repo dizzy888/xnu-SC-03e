@@ -46,6 +46,9 @@
 EnterARM(hw_compare_and_store)
 EnterARM(OSCompareAndSwap)
     mov     r12, r0
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb     ish
+#endif
 loop:
     ldrex   r3, [r2]
     mov     r0, #0
@@ -53,8 +56,14 @@ loop:
     bxne    lr
     strex   r0, r1, [r2]
     eors    r0, r0, #1
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    beq     loop
+    dmb     ish
+    bx      lr
+#else
     bxne    lr
     b       loop
+#endif
 
 /*
  * Atomic functions

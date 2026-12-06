@@ -103,6 +103,20 @@
 /*
  * ARM atomic function helper macro.
  */
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#define AtomicMachine(name, instr)  \
+    EnterARM(hw_atomic_ ##name)     \
+        mov     r12, r0         ;   \
+        dmb     ish             ;   \
+    try_ ##name:                ;   \
+        ldrex   r0, [r12]       ;   \
+        instr   r0, r0, r1      ;   \
+        strex   r3, r0, [r12]   ;   \
+        movs    r3, r3          ;   \
+        bne     try_ ##name     ;   \
+        dmb     ish             ;   \
+        bx      lr              ;
+#else
 #define AtomicMachine(name, instr)  \
     EnterARM(hw_atomic_ ##name)     \
         mov     r12, r0         ;   \
@@ -113,6 +127,7 @@
         movs    r3, r3          ;   \
         bxeq    lr              ;   \
         b       try_ ##name     ;
+#endif
 
 /* These are used for platforms that do not support LDREX/STREX properly. */
 #define AtomicPrologue              \

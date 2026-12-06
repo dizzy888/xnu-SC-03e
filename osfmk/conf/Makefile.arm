@@ -23,3 +23,4 @@ ipc_mqueue.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
 ipc_port.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
 pmap.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
 i9100_pl310.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector
+i9100_smp.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector

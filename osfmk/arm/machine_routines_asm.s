@@ -48,9 +48,21 @@
  * lck_mtx_ilk_unlock
  */
 EnterARM(lck_mtx_ilk_unlock)
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    dmb     ish
+lck_mtx_ilk_unlock_retry:
+    ldrex   r2, [r0]
+    bic     r3, r2, #1
+    strex   r1, r3, [r0]
+    cmp     r1, #0
+    bne     lck_mtx_ilk_unlock_retry
+    dsb     ish
+    sev
+#else
     ldr     r2, [r0]
     bic     r3, r2, #1
     str     r3, [r0]
+#endif
     b       __enable_preemption
 
 /**
@@ -329,6 +341,10 @@ EnterARM(current_thread)
 EnterARM(set_mmu_ttb)
 #if BOARD_CONFIG_EXYNOS4210_I9100
     orr     r0, r0, #0x08
+    LoadConstantToReg(_i9100_smp_shareable, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    orrne   r0, r0, #0x03
 #else
     orr     r0, r0, #0x18
 #endif
@@ -337,6 +353,10 @@ EnterARM(set_mmu_ttb)
 EnterARM(set_mmu_ttb_alt)
 #if BOARD_CONFIG_EXYNOS4210_I9100
     orr     r0, r0, #0x08
+    LoadConstantToReg(_i9100_smp_shareable, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    orrne   r0, r0, #0x03
 #else
     orr     r0, r0, #0x18
 #endif
@@ -354,8 +374,19 @@ EnterARM(set_mmu_ttbcr)
  EnterARM(flush_mmu_single)
     /* Gated. */
     mov     r0, #0
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     1f
+    mcr     p15, 0, r0, c8, c3, 0
+    mcr     p15, 0, r0, c7, c1, 0
+    b       2f
+1:
+#endif
     mcr     p15, 0, r0, c8, c7, 0
     mcr     p15, 0, r0, c7, c5, 0
+2:
 #if __ARM_ARCH == 7
     isb     sy
     dsb     sy

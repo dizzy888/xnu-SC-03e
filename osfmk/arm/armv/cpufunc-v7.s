@@ -54,6 +54,10 @@ ENTRY(arm_context_switch)
 	 * I9100_L2_NORMAL_WBWA page tables and allow PL310 L2 hits without
 	 * Shareable/WT attribute mismatch. */
 	orr	r0, r0, #0x08
+	LoadConstantToReg(_i9100_smp_shareable, r2)
+	ldr	r2, [r2]
+	cmp	r2, #0
+	orrne	r0, r0, #0x03		@ i9100smp>=1: 0x0B (S=1, RGN=WBWA, IRGN=WBWA)
 #else
 	mrc	p15, 0, r2, c0, c0, 5	@ get MPIDR
 	cmp	r2, #0
@@ -61,7 +65,17 @@ ENTRY(arm_context_switch)
 	orrge	r0, r0, #0x13		@ ckpt9-A: TTBR0 IRGN=WT,RGN=WT,S=1 (match WT linear map)
 #endif
 	mcr	p15, 0, r0, c2, c0, 0 	@ set the new TTB
-#ifdef MULTIPROCESSOR
+#if BOARD_CONFIG_EXYNOS4210_I9100
+	LoadConstantToReg(_i9100_smp_enabled, r2)
+	ldr	r2, [r2]
+	cmp	r2, #0
+	beq	1f
+	mcr	p15, 0, r0, c8, c3, 0	@ TLBIALLIS (i9100smp>=1)
+	b	2f
+1:
+	mcr	p15, 0, r0, c8, c7, 0	@ flush the I+D (UP default)
+2:
+#elif defined(MULTIPROCESSOR)
 	mcr	p15, 0, r0, c8, c3, 0	@ flush the I+D
 #else
 	mcr	p15, 0, r0, c8, c7, 0	@ flush the I+D
@@ -72,7 +86,17 @@ ENTRY(arm_context_switch)
 END(arm_context_switch)
 
 ENTRY(arm_tlb_flushID_ASID)
-#ifdef MULTIPROCESSOR
+#if BOARD_CONFIG_EXYNOS4210_I9100
+	LoadConstantToReg(_i9100_smp_enabled, r2)
+	ldr	r2, [r2]
+	cmp	r2, #0
+	beq	1f
+	mcr	p15, 0, r0, c8, c3, 2	@ TLBIASIDIS (i9100smp>=1)
+	b	2f
+1:
+	mcr	p15, 0, r0, c8, c7, 2	@ flush I+D tlb per ASID (UP default)
+2:
+#elif defined(MULTIPROCESSOR)
 	mcr	p15, 0, r0, c8, c3, 2	@ flush I+D tlb per ASID inner
 #else
 	mcr	p15, 0, r0, c8, c7, 2	@ flush I+D tlb per ASID
@@ -84,7 +108,17 @@ END(arm_tlb_flushID_ASID)
 
 ENTRY(arm_tlb_flushID)
 	mov r0, #0
-#ifdef MULTIPROCESSOR
+#if BOARD_CONFIG_EXYNOS4210_I9100
+	LoadConstantToReg(_i9100_smp_enabled, r2)
+	ldr	r2, [r2]
+	cmp	r2, #0
+	beq	1f
+	mcr	p15, 0, r0, c8, c3, 0	@ TLBIALLIS (i9100smp>=1)
+	b	2f
+1:
+	mcr	p15, 0, r0, c8, c7, 0	@ flush I+D tlb all (UP default)
+2:
+#elif defined(MULTIPROCESSOR)
 	mcr	p15, 0, r0, c8, c3, 0	@ flush I+D tlb all
 #else
 	mcr	p15, 0, r0, c8, c7, 0	@ flush I+D tlb all
@@ -100,19 +134,43 @@ ENTRY(arm_tlb_flushID_RANGE)
 	mov r1, r1, lsr#12
 	mov r0, r0, lsl#12
 	mov r1, r1, lsl#12
+#if BOARD_CONFIG_EXYNOS4210_I9100
+	LoadConstantToReg(_i9100_smp_enabled, r3)
+	ldr r3, [r3]
+	cmp r3, #0
+	beq 1f
+3:	mcr p15, 0, r0, c8, c3, 1	@ TLBIMVAIS (i9100smp>=1)
+	add r0, r0, #0x1000
+	cmp r0, r1
+	bcc 3b
+	mov r2, #0
+	mcr p15, 0, r2, c7, c1, 6	@ BPIALLIS (i9100smp>=1)
+	b 2f
+#endif
 1:	mcr p15, 0, r0, c8, c7, 1 	@ flush I+D tlb single entry
 	add r0, r0, #0x1000 		@ page size
 	cmp r0, r1
 	bcc 1b
 	mov r2, #0
 	mcr p15, 0, r2, c7, c5, 6 	@ BPIALL
+2:
 	dsb 
 	isb
 	bx lr
 END(arm_tlb_flushID_RANGE)
 
 ENTRY(arm_tlb_flushID_SE)
-#ifdef MULTIPROCESSOR
+#if BOARD_CONFIG_EXYNOS4210_I9100
+	LoadConstantToReg(_i9100_smp_enabled, r2)
+	ldr	r2, [r2]
+	cmp	r2, #0
+	beq	1f
+	mcr	p15, 0, r0, c8, c3, 1	@ TLBIMVAIS (i9100smp>=1)
+	b	2f
+1:
+	mcr	p15, 0, r0, c8, c7, 1	@ flush I+D tlb single entry (UP default)
+2:
+#elif defined(MULTIPROCESSOR)
 	mcr	p15, 0, r0, c8, c3, 1	@ flush I+D tlb single entry
 #else
 	mcr	p15, 0, r0, c8, c7, 1	@ flush I+D tlb single entry
@@ -126,6 +184,10 @@ END(arm_tlb_flushID_SE)
 ENTRY_NP(arm_setttb)
 #if BOARD_CONFIG_EXYNOS4210_I9100
 	orr	r0, r0, #0x08		@ Outer WBWA (RGN=01), S=0
+	LoadConstantToReg(_i9100_smp_shareable, r2)
+	ldr	r2, [r2]
+	cmp	r2, #0
+	orrne	r0, r0, #0x03		@ i9100smp>=1: 0x0B (S=1, RGN=WBWA, IRGN=WBWA)
 #else
 	mrc	p15, 0, r2, c0, c0, 5	@ get MPIDR
 	cmp	r2, #0
@@ -134,7 +196,18 @@ ENTRY_NP(arm_setttb)
 #endif
 	mcr	p15, 0, r0, c2, c0, 0   @ load new TTB
 	cmp	r1, #0
-#ifdef MULTIPROCESSOR
+#if BOARD_CONFIG_EXYNOS4210_I9100
+	beq	2f
+	LoadConstantToReg(_i9100_smp_enabled, r2)
+	ldr	r2, [r2]
+	cmp	r2, #0
+	beq	1f
+	mcr	p15, 0, r0, c8, c3, 0	@ TLBIALLIS (i9100smp>=1)
+	b	2f
+1:
+	mcr	p15, 0, r0, c8, c7, 0	@ invalidate all I+D TLBs (UP default)
+2:
+#elif defined(MULTIPROCESSOR)
 	mcrne	p15, 0, r0, c8, c3, 0	@ invalidate all I+D TLBs
 #else
 	mcrne	p15, 0, r0, c8, c7, 0   @ invalidate all I+D TLBs
@@ -160,8 +233,17 @@ ENTRY_NP(arm_icache_sync_range)
 	push	{r4, lr}
 	bl	_C_LABEL(arm_dcache_wb_range)
 	mov	r0, #0
+	LoadConstantToReg(_i9100_smp_enabled, r2)
+	ldr	r2, [r2]
+	cmp	r2, #0
+	beq	1f
+	mcr	p15, 0, r0, c7, c1, 0	@ ICIALLUIS (i9100smp>=1)
+	mcr	p15, 0, r0, c7, c1, 6	@ BPIALLIS (i9100smp>=1)
+	b	2f
+1:
 	mcr	p15, 0, r0, c7, c5, 0
 	mcr	p15, 0, r0, c7, c5, 6
+2:
 	dsb
 	isb
 	pop	{r4, lr}
@@ -276,8 +358,17 @@ ENTRY(arm_idcache_wbinv_range)
 	push	{r4, lr}
 	bl	_C_LABEL(arm_dcache_wbinv_range)
 	mov	r0, #0
+	LoadConstantToReg(_i9100_smp_enabled, r2)
+	ldr	r2, [r2]
+	cmp	r2, #0
+	beq	1f
+	mcr	p15, 0, r0, c7, c1, 0	@ ICIALLUIS (i9100smp>=1)
+	mcr	p15, 0, r0, c7, c1, 6	@ BPIALLIS (i9100smp>=1)
+	b	2f
+1:
 	mcr	p15, 0, r0, c7, c5, 0
 	mcr	p15, 0, r0, c7, c5, 6
+2:
 	dsb
 	isb
 	pop	{r4, lr}
@@ -313,8 +404,17 @@ ENTRY_NP(arm_idcache_wbinv_all)
     push    {r4, lr}
     bl      _C_LABEL(arm_dcache_wbinv_all)
     mov     r0, #0
+    LoadConstantToReg(_i9100_smp_enabled, r2)
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     1f
+    mcr     p15, 0, r0, c7, c1, 0   @ ICIALLUIS (i9100smp>=1)
+    mcr     p15, 0, r0, c7, c1, 6   @ BPIALLIS (i9100smp>=1)
+    b       2f
+1:
     mcr     p15, 0, r0, c7, c5, 0
     mcr     p15, 0, r0, c7, c5, 6
+2:
     dsb
     isb
     pop     {r4, lr}

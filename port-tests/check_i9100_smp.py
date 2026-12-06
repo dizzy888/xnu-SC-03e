@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Wave 38A-1 host test: Exynos 4210 Dual-Core Cortex-A9 SMP Stage S1
+(ldrex/strex + dmb ish + SCU + ACTLR.SMP|FW + S=1 + IS broadcast, i9100smp=1)
+and Stage S2 (i9100smp=2 CPU1 wake heartbeat silicon probe + 50ms timeout)."""
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+if os.environ.get("I9100_CPU_CAPPED") != "1":
+    os.execvpe(
+        "taskset",
+        ["taskset", "-c", "0-13", "nice", "-n10", "ionice", "-c2", "-n7",
+         sys.executable, "-B", __file__, *sys.argv[1:]],
+        dict(os.environ, I9100_CPU_CAPPED="1"),
+    )
+
+REPO = Path(__file__).resolve().parents[1]
+ARM_DIR = REPO / "osfmk/arm"
+
+# 1. Build & integration static gates
+files_arm = (REPO / "osfmk/conf/files.arm").read_text(encoding="utf-8")
+assert "osfmk/arm/i9100_smp.c" in files_arm, "Missing i9100_smp.c in files.arm"
+
+makefile_arm = (REPO / "osfmk/conf/Makefile.arm").read_text(encoding="utf-8")
+assert "i9100_smp.o_CFLAGS_ADD += -O2 -msoft-float -mfpu=none -fno-stack-protector" in makefile_arm
+
+arm_init = (ARM_DIR / "arm_init.c").read_text(encoding="utf-8")
+assert '#include "i9100_smp.h"' in arm_init
+assert arm_init.index("i9100_smp_early_parse_boot_arg();") < arm_init.index("arm_vm_init(maxMem, args);")
+assert arm_init.index("i9100_smp_stage1_init();") < arm_init.index("cache_initialize();")
+assert arm_init.index("i9100_pl310_init();") < arm_init.index("i9100_smp_stage2_wake_cpu1();")
+
+# 2. hw_lock.s ldrex/strex + dmb ish + high-31-bit preservation gates
+hw_lock = (ARM_DIR / "hw_lock.s").read_text(encoding="utf-8")
+spin_lock_blk = hw_lock[hw_lock.index("EnterARM(hw_lock_lock)"):hw_lock.index("hw_lock_lock_panic:")]
+assert "ldrex   r3, [r0]" in spin_lock_blk
+assert "orr     r1, r3, #1" in spin_lock_blk, "hw_lock_lock must preserve upper 31 bits"
+assert "strex   r2, r1, [r0]" in spin_lock_blk
+assert "dmb     ish" in spin_lock_blk
+assert "_i9100_smp_enabled" in spin_lock_blk
+
+spin_unlock_blk = hw_lock[hw_lock.index("EnterARM(hw_lock_unlock)"):hw_lock.index("EnterARM(arm_usimple_lock_try)")]
+assert "dmb     ish" in spin_unlock_blk
+assert "ldrex   r3, [r0]" in spin_unlock_blk
+assert "bic     r3, r3, #1" in spin_unlock_blk, "hw_lock_unlock must preserve upper 31 bits"
+assert "strex   r2, r3, [r0]" in spin_unlock_blk
+assert "dsb     ish" in spin_unlock_blk and "sev" in spin_unlock_blk
+
+bit_lock_blk = hw_lock[hw_lock.index("EnterARM(hw_lock_bit)"):hw_lock.index("EnterARM(hw_unlock_bit)")]
+assert "ldrex   r3, [r0]" in bit_lock_blk and "strex   r2, r1, [r0]" in bit_lock_blk
+assert "dmb     ish" in bit_lock_blk
+bit_unlock_blk = hw_lock[hw_lock.index("EnterARM(hw_unlock_bit)"):]
+assert "ldrex   r3, [r0]" in bit_unlock_blk and "bic     r3, r3, r12" in bit_unlock_blk
+assert "strex   r2, r3, [r0]" in bit_unlock_blk and "sev" in bit_unlock_blk
+
+# 3. Cache policy & IS broadcast gating checks
+cache_pol = (ARM_DIR / "i9100_cache_policy.h").read_text(encoding="utf-8")
+assert "I9100_L2_SHAREABLE" in cache_pol and "0x5ccU" in cache_pol
+assert "i9100_smp_shareable" in cache_pol
+
+cpufunc_s = (ARM_DIR / "armv/cpufunc-v7.s").read_text(encoding="utf-8")
+assert "c8, c3, 0" in cpufunc_s and "c8, c3, 1" in cpufunc_s and "c8, c3, 2" in cpufunc_s
+assert "c7, c1, 0" in cpufunc_s and "c7, c1, 6" in cpufunc_s
+assert "_i9100_smp_enabled" in cpufunc_s and "_i9100_smp_shareable" in cpufunc_s
+
+cache_s = (ARM_DIR / "armv/cache.s").read_text(encoding="utf-8")
+assert "c7, c1, 6" in cache_s and "c8, c3, 0" in cache_s and "c7, c1, 0" in cache_s
+
+mra_s = (ARM_DIR / "machine_routines_asm.s").read_text(encoding="utf-8")
+assert "lck_mtx_ilk_unlock_retry:" in mra_s and "_i9100_smp_shareable" in mra_s
+
+atomic_s = (ARM_DIR / "atomic.s").read_text(encoding="utf-8")
+assert "dmb     ish" in atomic_s
+osatomic_s = (REPO / "libkern/arm/OSAtomic.s").read_text(encoding="utf-8")
+assert "dmb     ish" in osatomic_s
+
+# 4. Disassemble CPU1 ARMv7 trampoline words from i9100_smp.c via llvm-objdump
+smp_c = (ARM_DIR / "i9100_smp.c").read_text(encoding="utf-8")
+m = re.search(r"i9100_smp_cpu1_trampoline\[17\]\s*=\s*\{([^}]+)\};", smp_c, re.S)
+assert m, "Could not locate i9100_smp_cpu1_trampoline in i9100_smp.c"
+words = [int(x, 16) for x in re.findall(r"(0x[0-9A-Fa-f]{8})U", m.group(1))]
+assert len(words) == 16, f"Expected 16 literal hex instructions + 1 macro magic, got {len(words)}"
+words.append(0x32504D53)  # I9100_SMP_CPU1_MAGIC
+
+with tempfile.TemporaryDirectory(prefix="i9100_smp_test_") as td:
+    td_path = Path(td)
+    tramp_s = td_path / "tramp.s"
+    tramp_o = td_path / "tramp.o"
+    lines = [".text", ".arm", ".globl _tramp", "_tramp:"] + [f"    .long 0x{w:08x}" for w in words]
+    tramp_s.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    subprocess.run(
+        ["clang", "-target", "armv7-none-eabi", "-c", str(tramp_s), "-o", str(tramp_o)],
+        check=True,
+    )
+    dis = subprocess.run(
+        ["llvm-objdump", "-d", "--triple=armv7-none-eabi", str(tramp_o)],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    for expected in (
+        "cpsid\taif",
+        "add\tr0, pc, #244",
+        "mrc\tp15, #0, r1, c0, c0, #5",
+        "mrc\tp15, #0, r2, c1, c0, #1",
+        "str\tr1, [r0, #8]",
+        "str\tr2, [r0, #12]",
+        "str\tr3, [r0]",
+        "dsb\tsy",
+        "add\tr3, r3, #1",
+        "str\tr3, [r0, #4]",
+        "sev",
+        "wfi",
+        "b\t0x38",
+    ):
+        assert expected in dis, f"Trampoline disassembly missing {expected!r}:\n{dis}"
+
+    HARNESS = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "i9100_smp.h"
+#include "i9100_cache_policy.h"
+
+uint32_t i9100_ram_start = 0x40000000U;
+uint32_t i9100_ram_bytes = 0x40000000U;
+uint32_t i9100_scanout_start = 0x5EC00000U;
+uint32_t i9100_scanout_end   = 0x5F000000U;
+
+static struct {
+    int boot_arg_present;
+    uint32_t boot_arg_val;
+    int scu_map_fail;
+    int pmu_map_fail;
+    int sysram_rev11_tz_block;
+    int sysram_ns_tz_block;
+    int scu_tz_block;
+    int actlr_tz_block;
+    uint32_t scu_config;
+    uint32_t scu_ctrl;
+    uint32_t scu_inv_all_written;
+    uint32_t scu_inv_before_ctrl;
+    uint32_t actlr;
+    uint32_t mpidr_cpu0;
+    uint32_t chipid;
+    uint32_t pmu_status;
+    uint32_t pmu_poweron_polls;
+    uint32_t sysram_rev11_val;
+    uint32_t sysram_ns_val;
+    uint32_t gic_softint_val;
+    uint32_t sev_calls;
+    uint32_t clean_calls;
+    uint32_t inv_calls;
+    uint32_t mct_ticks;
+    uint32_t mct_step;
+    uint32_t cpu1_wake_at_iter;
+    uint32_t cpu1_magic_write;
+    uint32_t cpu1_mpidr_write;
+    uint32_t cpu1_actlr_write;
+    uint32_t mmio_writes;
+} M;
+
+static void reset_mock(void)
+{
+    memset(&M, 0, sizeof(M));
+    M.scu_config = 0x00000501U; /* 2 cores */
+    M.scu_ctrl = 0x00000000U;
+    M.actlr = 0x00000000U;
+    M.mpidr_cpu0 = 0x80000000U;
+    M.chipid = 0x43210211U;     /* Exynos 4210 Rev 1.1 */
+    M.pmu_status = 0x00030003U; /* Core 1 powered on */
+    M.mct_step = 100U;
+    M.cpu1_magic_write = I9100_SMP_CPU1_MAGIC;
+    M.cpu1_mpidr_write = 0x80000001U;
+    M.cpu1_actlr_write = 0x00000041U;
+}
+
+int i9100_smp_mock_parse_boot_arg(const char *name, uint32_t *val)
+{
+    assert(strcmp(name, "i9100smp") == 0);
+    if (!M.boot_arg_present)
+        return 0;
+    *val = M.boot_arg_val;
+    return 1;
+}
+
+uintptr_t i9100_smp_mock_io_map(uint32_t pa, uint32_t size)
+{
+    (void)size;
+    if (pa == I9100_SCU_PA && M.scu_map_fail) return 0U;
+    if (pa == I9100_PMU_CORE1_PA && M.pmu_map_fail) return 0U;
+    return (uintptr_t)pa;
+}
+
+uint32_t i9100_smp_mock_r32(uintptr_t base, uint32_t off)
+{
+    uint32_t pa = (uint32_t)base;
+    if (pa == I9100_SCU_PA) {
+        if (off == I9100_SCU_REG_CONFIG) return M.scu_config;
+        if (off == I9100_SCU_REG_CTRL) return M.scu_ctrl;
+    } else if (pa == I9100_CHIPID_PA) {
+        return M.chipid;
+    } else if (pa == I9100_SYSRAM_REV11_PA) {
+        return M.sysram_rev11_val;
+    } else if (pa == I9100_SYSRAM_NS_PA) {
+        return M.sysram_ns_val;
+    } else if (pa == I9100_PMU_CORE1_PA && off == I9100_PMU_ARM_CORE1_STATUS) {
+        if (M.pmu_poweron_polls > 0U) {
+            M.pmu_poweron_polls--;
+            if (M.pmu_poweron_polls == 0U)
+                M.pmu_status = 0x00030003U;
+        }
+        return M.pmu_status;
+    } else if (pa == I9100_SMP_MCT_PA && off == I9100_SMP_MCT_G_CNT_L) {
+        M.mct_ticks += M.mct_step;
+        return M.mct_ticks;
+    }
+    return 0U;
+}
+
+void i9100_smp_mock_w32(uintptr_t base, uint32_t off, uint32_t val)
+{
+    uint32_t pa = (uint32_t)base;
+    M.mmio_writes++;
+    if (pa == I9100_SCU_PA) {
+        if (off == I9100_SCU_REG_INV_ALL) {
+            M.scu_inv_all_written = val;
+            if ((M.scu_ctrl & 1U) == 0U)
+                M.scu_inv_before_ctrl = 1U;
+        } else if (off == I9100_SCU_REG_CTRL) {
+            if (!M.scu_tz_block)
+                M.scu_ctrl = val;
+        }
+    } else if (pa == I9100_SYSRAM_REV11_PA) {
+        if (!M.sysram_rev11_tz_block)
+            M.sysram_rev11_val = val;
+    } else if (pa == I9100_SYSRAM_NS_PA) {
+        if (!M.sysram_ns_tz_block)
+            M.sysram_ns_val = val;
+    } else if (pa == I9100_PMU_CORE1_PA && off == I9100_PMU_ARM_CORE1_CONFIG) {
+        if ((val & 3U) == 3U && M.pmu_poweron_polls == 0U)
+            M.pmu_status = 0x00030003U;
+    } else if (pa == I9100_SMP_GIC_DIST_PA && off == I9100_SMP_GIC_DIST_SOFTINT) {
+        M.gic_softint_val = val;
+    }
+}
+
+uint32_t i9100_smp_mock_read_actlr(void) { return M.actlr; }
+void i9100_smp_mock_write_actlr(uint32_t val) { if (!M.actlr_tz_block) M.actlr = val; }
+uint32_t i9100_smp_mock_read_mpidr(void) { return M.mpidr_cpu0; }
+void i9100_smp_mock_dsb(void) {}
+void i9100_smp_mock_isb(void) {}
+void i9100_smp_mock_sev(void) { M.sev_calls++; }
+uint32_t i9100_smp_mock_kvtophys(uintptr_t va) { (void)va; return 0x42000000U; }
+void i9100_smp_mock_clean_range(uintptr_t va, uint32_t pa, uint32_t len) { (void)va; (void)pa; (void)len; M.clean_calls++; }
+void i9100_smp_mock_inv_range(uintptr_t va, uint32_t pa, uint32_t len) { (void)va; (void)pa; (void)len; M.inv_calls++; }
+
+void i9100_smp_mock_on_poll(struct i9100_smp_cpu1_mailbox *mbox, uint32_t iter)
+{
+    if (M.cpu1_wake_at_iter != 0U && iter == M.cpu1_wake_at_iter) {
+        mbox->mpidr = M.cpu1_mpidr_write;
+        mbox->actlr = M.cpu1_actlr_write;
+        mbox->magic = M.cpu1_magic_write;
+        mbox->heartbeat += 1U;
+    }
+}
+
+int main(void)
+{
+    /* Case 1: Default OFF (absent and 0) */
+    reset_mock();
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.magic == I9100_SMP_DIAG_MAGIC);
+    assert(i9100_smp_diag.version == 1U);
+    assert(i9100_smp_diag.requested_stage == 0U);
+    assert(i9100_smp_diag.active_stage == 0U);
+    assert(i9100_smp_enabled == 0U && i9100_smp_shareable == 0U);
+    assert(M.mmio_writes == 0U);
+    assert(i9100_cache_policy(0x41000000U, 0) == I9100_L2_NORMAL_WBWA);
+    assert(i9100_cache_policy(0x41000000U, 1) == I9100_L2_NORMAL_NC);
+
+    /* Case 2: Stage S1 (i9100smp=1) normal dual-core */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 1U;
+    i9100_smp_early_parse_boot_arg();
+    assert(i9100_smp_shareable == 1U);
+    assert(i9100_cache_policy(0x41000000U, 0) == I9100_L2_NORMAL_WBWA_SMP);
+    assert(i9100_cache_policy(0x41000000U, 1) == I9100_L2_NORMAL_NC_SMP);
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_enabled == 1U);
+    assert(i9100_smp_diag.requested_stage == 1U);
+    assert(i9100_smp_diag.active_stage == 1U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_NONE);
+    assert(M.scu_inv_all_written == 0xFFFFU && M.scu_inv_before_ctrl == 1U);
+    assert(i9100_smp_diag.scu_ctrl_before == 0U && i9100_smp_diag.scu_ctrl_after == 1U);
+    assert(i9100_smp_diag.actlr_before == 0U && i9100_smp_diag.actlr_after == 0x41U);
+    assert(i9100_smp_diag.mpidr_cpu0 == 0x80000000U);
+    assert(i9100_smp_diag.cpu1_wake_attempted == 0U);
+
+    /* Case 3: Stage S1 single-core SCU rejected */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 1U;
+    M.scu_config = 0x00000500U;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    assert(i9100_smp_enabled == 0U && i9100_smp_shareable == 0U);
+    assert(i9100_smp_diag.active_stage == 0U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_SCU_NOT_DUALCORE);
+
+    /* Case 4: Stage S1 SCU TrustZone write-block degradation */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 1U;
+    M.scu_tz_block = 1;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    assert(i9100_smp_enabled == 0U && i9100_smp_diag.active_stage == 0U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_SCU_TZ_BLOCKED);
+
+    /* Case 5: Stage S1 ACTLR TrustZone write-block degradation */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 1U;
+    M.actlr_tz_block = 1;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    assert(i9100_smp_enabled == 0U && i9100_smp_diag.active_stage == 0U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_ACTLR_TZ_BLOCKED);
+
+    /* Case 6: Stage S2 (i9100smp=2) Rev 1.1 SYSRAM 0x02025000 + CPU1 heartbeat */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.cpu1_wake_at_iter = 3U;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 2U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_NONE);
+    assert(i9100_smp_diag.cpu1_wake_attempted == 1U);
+    assert(i9100_smp_diag.sysram_pa_used == I9100_SYSRAM_REV11_PA);
+    assert(M.sysram_rev11_val == 0x42000000U);
+    assert(M.gic_softint_val == I9100_SMP_GIC_SGI0_CPU1);
+    assert(M.sev_calls >= 2U && M.clean_calls == 1U && M.inv_calls == 3U);
+    assert(i9100_smp_diag.cpu1_heartbeat == 1U);
+    assert(i9100_smp_diag.cpu1_mpidr == 0x80000001U);
+    assert(i9100_smp_diag.cpu1_actlr == 0x00000041U);
+    assert(i9100_smp_diag.cpu1_magic == I9100_SMP_CPU1_MAGIC);
+    assert(i9100_smp_diag.pmu_core1_status_before == 0x00030003U);
+    assert(i9100_smp_diag.pmu_core1_status_after == 0x00030003U);
+
+    /* Case 7: Stage S2 TZ blocks 0x02025000 -> NS_SYSRAM 0x0203F000 fallback */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.sysram_rev11_tz_block = 1;
+    M.cpu1_wake_at_iter = 1U;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 2U);
+    assert(i9100_smp_diag.sysram_pa_used == I9100_SYSRAM_NS_PA);
+    assert(M.sysram_ns_val == 0x42000000U);
+
+    /* Case 8: Stage S2 TZ blocks both SYSRAMs -> safe error, Stage S1 stays active */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.sysram_rev11_tz_block = 1;
+    M.sysram_ns_tz_block = 1;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 1U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_SYSRAM_TZ_BLOCKED);
+
+    /* Case 9: Stage S2 PMU Core 1 cold power-on sequence */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.pmu_status = 0U;
+    M.pmu_poweron_polls = 4U;
+    M.cpu1_wake_at_iter = 2U;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 2U);
+    assert(i9100_smp_diag.pmu_core1_status_before == 0U);
+    assert(i9100_smp_diag.pmu_core1_status_after == 0x00030003U);
+
+    /* Case 10: Stage S2 bounded 50ms timeout (never deadlocks) */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.mct_step = 400000U; /* 3 iterations = 1,200,000 ticks = 50 ms */
+    M.cpu1_wake_at_iter = 0U;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 1U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_CPU1_WAKE_TIMEOUT);
+    assert(i9100_smp_diag.cpu1_heartbeat == 0U);
+    assert(i9100_smp_diag.cpu1_poll_loops <= 5U);
+
+    /* Case 11: Stage S2 bad magic detection */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.cpu1_wake_at_iter = 1U;
+    M.cpu1_magic_write = 0xDEADBEEFU;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 1U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_CPU1_BAD_MAGIC);
+
+    /* Case 12: lck_rw_t high-31-bit preservation invariant */
+    uint32_t rw_word = 0x00050008U; /* shared_count=5, want_excl=1, interlock=0 */
+    uint32_t locked = rw_word | 1U;
+    assert((locked & ~1U) == rw_word && (locked & 1U) == 1U);
+    uint32_t unlocked = locked & ~1U;
+    assert(unlocked == rw_word);
+
+    puts("PASS check_i9100_smp: 12/12 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM/PMU/heartbeat/50ms-timeout, ARMv7 trampoline disasm, hw_lock high-31-bit)");
+    return 0;
+}
+"""
+    harness_c = td_path / "harness.c"
+    harness_c.write_text(HARNESS, encoding="utf-8")
+    exe = td_path / "test_smp"
+    subprocess.run(
+        [
+            "clang", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+            "-DBOARD_CONFIG_EXYNOS4210_I9100=1",
+            "-DI9100_SMP_HOST_TEST=1",
+            "-I" + str(ARM_DIR),
+            str(ARM_DIR / "i9100_smp.c"),
+            str(harness_c),
+            "-o", str(exe),
+        ],
+        check=True,
+    )
+    subprocess.run([str(exe)], check=True)

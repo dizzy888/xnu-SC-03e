@@ -1,0 +1,128 @@
+/*
+ * Samsung Galaxy S2 (GT-I9100 / Exynos 4210) Dual-Core Cortex-A9 SMP
+ * Stage S1 (i9100smp=1): SCU + ACTLR.SMP|FW + S=1 + IS broadcast (real_ncpus=1)
+ * Stage S2 (i9100smp=2): CPU1 wake heartbeat probe + safe WFI park (no scheduler)
+ *
+ * Zero-regression guarantee: default i9100smp=0 (OFF), 0 behavior change.
+ */
+#ifndef _ARM_I9100_SMP_H_
+#define _ARM_I9100_SMP_H_
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Exynos 4210 SCU (Snoop Control Unit) */
+#define I9100_SCU_PA                    0x10500000U
+#define I9100_SCU_SIZE                  0x00001000U
+#define I9100_SCU_REG_CTRL              0x000U
+#define I9100_SCU_REG_CONFIG            0x004U
+#define I9100_SCU_REG_CPU_STATUS        0x008U
+#define I9100_SCU_REG_INV_ALL           0x00CU
+#define I9100_SCU_CTRL_ENABLE           (1U << 0)
+#define I9100_SCU_INV_ALL_MASK          0x0000FFFFU
+#define I9100_SCU_CONFIG_NCPU_MASK      0x00000003U /* 0=1cpu, 1=2cpus */
+
+/* Cortex-A9 ACTLR (p15, 0, r0, c1, c0, 1) */
+#define I9100_ACTLR_FW                  (1U << 0)
+#define I9100_ACTLR_SMP                 (1U << 6)
+#define I9100_ACTLR_SMP_MASK            (I9100_ACTLR_SMP | I9100_ACTLR_FW)
+
+/* Exynos 4210 PMU Core 1 Power Control */
+#define I9100_PMU_CORE1_PA              0x10022000U
+#define I9100_PMU_CORE1_SIZE            0x00001000U
+#define I9100_PMU_ARM_CORE1_CONFIG      0x080U /* 0x10022080 */
+#define I9100_PMU_ARM_CORE1_STATUS      0x084U /* 0x10022084 */
+#define I9100_PMU_CORE_LOCAL_PWR_EN     0x00000003U
+
+/* Exynos 4210 Chip ID & Secondary Boot SYSRAM */
+#define I9100_CHIPID_PA                 0x10000000U
+#define I9100_CHIPID_SIZE               0x00001000U
+#define I9100_SYSRAM_REV10_PA           0x02020000U
+#define I9100_SYSRAM_REV11_PA           0x02025000U
+#define I9100_SYSRAM_NS_PA              0x0203F000U
+#define I9100_SYSRAM_SIZE               0x00001000U
+
+/* Exynos 4210 GIC Distributor SGI0 -> CPU1 */
+#define I9100_SMP_GIC_DIST_PA           0x10490000U
+#define I9100_SMP_GIC_DIST_SIZE         0x00001000U
+#define I9100_SMP_GIC_DIST_SOFTINT      0xF00U
+#define I9100_SMP_GIC_SGI0_CPU1         0x00020000U /* Filter=00, Target=CPU1, SGI=0 */
+
+/* Exynos 4210 MCT Global Counter (24 MHz -> 50 ms = 1,200,000 ticks) */
+#define I9100_SMP_MCT_PA                0x10050000U
+#define I9100_SMP_MCT_SIZE              0x00001000U
+#define I9100_SMP_MCT_G_CNT_L           0x100U
+#define I9100_SMP_WAKE_TIMEOUT_TICKS    1200000U    /* 50 ms @ 24 MHz */
+#define I9100_SMP_WAKE_POLL_MAX         2000000U    /* Hard loop cap (never hang) */
+#define I9100_SMP_PMU_POLL_MAX          100000U
+
+/* Little-endian ASCII "SMP1" and CPU1 mailbox magic "SMP2" */
+#define I9100_SMP_DIAG_MAGIC            0x31504D53U /* "SMP1" */
+#define I9100_SMP_DIAG_VERSION          1U
+#define I9100_SMP_CPU1_MAGIC            0x32504D53U /* "SMP2" */
+
+/* Error codes */
+#define I9100_SMP_ERR_NONE                  0U
+#define I9100_SMP_ERR_SCU_MAP               1U
+#define I9100_SMP_ERR_SCU_NOT_DUALCORE      2U
+#define I9100_SMP_ERR_SCU_TZ_BLOCKED        3U
+#define I9100_SMP_ERR_ACTLR_TZ_BLOCKED      4U
+#define I9100_SMP_ERR_STAGE1_INACTIVE       5U
+#define I9100_SMP_ERR_PMU_MAP               6U
+#define I9100_SMP_ERR_SYSRAM_MAP            7U
+#define I9100_SMP_ERR_SYSRAM_TZ_BLOCKED     8U
+#define I9100_SMP_ERR_PMU_POWERON_TIMEOUT   9U
+#define I9100_SMP_ERR_TRAMPOLINE_PA_FAIL    10U
+#define I9100_SMP_ERR_CPU1_WAKE_TIMEOUT     11U
+#define I9100_SMP_ERR_CPU1_BAD_MAGIC        12U
+
+/* CPU1 trampoline mailbox layout (at page_base + 0x100) */
+#define I9100_SMP_CPU1_MAILBOX_OFF          0x100U
+
+struct i9100_smp_cpu1_mailbox {
+	uint32_t magic;      /* +0x00: CPU1 writes I9100_SMP_CPU1_MAGIC ("SMP2") */
+	uint32_t heartbeat;  /* +0x04: CPU1 increments (>= 1) */
+	uint32_t mpidr;      /* +0x08: CPU1 MPIDR */
+	uint32_t actlr;      /* +0x0C: CPU1 ACTLR */
+};
+
+struct i9100_smp_diag {
+	uint32_t magic;                   /* 0x00: "SMP1" (0x31504D53) */
+	uint32_t version;                 /* 0x04: 1 */
+	uint32_t requested_stage;         /* 0x08: boot-arg i9100smp (0/1/2) */
+	uint32_t active_stage;            /* 0x0C: 0=OFF, 1=S1, 2=S1+S2 */
+	uint32_t scu_config;              /* 0x10: SCU_CONFIG (0x10500004) */
+	uint32_t scu_ctrl_before;         /* 0x14: SCU_CTRL before */
+	uint32_t scu_ctrl_after;          /* 0x18: SCU_CTRL after */
+	uint32_t actlr_before;            /* 0x1C: CPU0 ACTLR before */
+	uint32_t actlr_after;             /* 0x20: CPU0 ACTLR after */
+	uint32_t mpidr_cpu0;              /* 0x24: CPU0 MPIDR */
+	uint32_t pmu_core1_status_before; /* 0x28: PMU ARM_CORE1_STATUS before */
+	uint32_t pmu_core1_status_after;  /* 0x2C: PMU ARM_CORE1_STATUS after */
+	uint32_t cpu1_wake_attempted;     /* 0x30: 1 if Stage S2 wake attempted */
+	uint32_t cpu1_heartbeat;          /* 0x34: CPU1 heartbeat count */
+	uint32_t cpu1_mpidr;              /* 0x38: CPU1 MPIDR */
+	uint32_t cpu1_actlr;              /* 0x3C: CPU1 ACTLR */
+	uint32_t error;                   /* 0x40: I9100_SMP_ERR_* */
+	uint32_t sysram_pa_used;          /* 0x44: 0x02025000 / 0x0203F000 / 0x02020000 */
+	uint32_t trampoline_pa;           /* 0x48: physical addr of CPU1 trampoline */
+	uint32_t cpu1_magic;              /* 0x4C: mailbox magic written by CPU1 */
+	uint32_t cpu1_poll_loops;         /* 0x50: poll count until wake/timeout */
+};
+
+extern volatile uint32_t i9100_smp_enabled;
+extern volatile uint32_t i9100_smp_shareable;
+extern volatile struct i9100_smp_diag i9100_smp_diag;
+
+void i9100_smp_early_parse_boot_arg(void);
+void i9100_smp_stage1_init(void);
+void i9100_smp_stage2_wake_cpu1(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ARM_I9100_SMP_H_ */
