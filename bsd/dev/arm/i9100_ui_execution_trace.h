@@ -101,11 +101,21 @@ static void i9100_ui_background_code(uint8_t *out,unsigned header,unsigned slide
     memcpy(out+156,i9100_ui_execution_original[10],8);
     unsigned target=header+0x22bdU;memcpy(out+168,&target,4);
 }
+static int i9100_ui_hooks_needed(int *trace_enabled,int *retina_enabled)
+{
+    int trace=0,retina=0;
+    if(PE_parse_boot_argn("i9100uitrace",&trace,sizeof(trace)) && trace==1)trace=1;
+    else trace=0;
+    if(PE_parse_boot_argn("i9100uiretina",&retina,sizeof(retina)) && retina==1)retina=1;
+    else retina=0;
+    if(trace_enabled)*trace_enabled=trace;
+    if(retina_enabled)*retina_enabled=retina;
+    return trace || retina;
+}
 static void i9100_ui_execution_record(proc_t p,user_addr_t header)
 {
-    int enabled=0;
     if(!p || !p->task || strcmp(p->p_comm,"Setup") ||
-       !PE_parse_boot_argn("i9100uitrace",&enabled,4) || enabled!=1 ||
+       !i9100_ui_hooks_needed(NULL,NULL) ||
        memcmp(p->p_uuid,i9100_ui_execution_uuid,16) ||
        header<4096 || header>0x3ff00000U || (header&4095U))return;
     if(!OSCompareAndSwap(0,1,&i9100_ui_execution_guard))return;
@@ -127,9 +137,9 @@ static int i9100_ui_execution_image_matches(unsigned header)
 }
 int i9100_ui_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cpsr)
 {
-    int enabled=0,abi=0,retina=0,keepawake=0,background=0,native=0;
+    int trace_enabled=0,abi=0,retina=0,keepawake=0,background=0,native=0;
     if(!p || !p->task || strcmp(p->p_comm,"Setup") ||
-       !PE_parse_boot_argn("i9100uitrace",&enabled,4) || enabled!=1 ||
+       !i9100_ui_hooks_needed(&trace_enabled,&retina) ||
        !PE_parse_boot_argn("i9100hidabi",&abi,4) || abi!=6 ||
        current_task()!=p->task || current_map()!=get_task_map(p->task) || get_task_numacts(p->task)!=1 ||
        ml_at_interrupt_context() || !ml_get_interrupts_enabled() || get_preemption_level()!=0)return 0;
@@ -141,10 +151,11 @@ int i9100_ui_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cps
     unsigned header=i9100_ui_execution_pending[2];memset(i9100_ui_execution_pending,0,16);
     d[1]=1;d[2]=p->p_pid;d[3]=(uint32_t)(uintptr_t)p->task;d[4]=header;d[6]++;d[12]=p->p_idversion;
     d[7]=d[8]=d[9]=0;d[11]=1;
-    PE_parse_boot_argn("i9100uiretina",&retina,4);unsigned site_count=retina==1?10U:9U;d[26]=retina==1;
+    d[26]=retina==1;
     PE_parse_boot_argn("i9100uikeepawake",&keepawake,4);keepawake=keepawake==1 && retina==1;d[27]=keepawake;
     PE_parse_boot_argn("i9100setupnative",&native,4);PE_parse_boot_argn("i9100setupbg",&background,4);
-    background=background==1 && native==1 && retina==1;if(background)site_count=11;d[28]=background;d[29]=0;
+    background=background==1 && native==1 && retina==1;d[28]=background;d[29]=0;
+    unsigned site_mask=(trace_enabled?0x1ffU:0U)|(retina?(1U<<9):0U)|(background?(1U<<10):0U);
     vm_map_t map=current_map();vm_map_offset_t address=4096,sites[I9100_UI_SITES];
     uint32_t mh[7],dyld[21];uint8_t original[I9100_UI_SITES][8],code[704+172]={0};unsigned touched=0;
     boolean_t allocated=FALSE;int error=0;
@@ -188,7 +199,8 @@ int i9100_ui_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cps
             d[8]=10;goto failed;
         }
     }
-    for(unsigned n=0;n<site_count;n++){
+    for(unsigned n=0;n<I9100_UI_SITES;n++){
+        if(!(site_mask&(1U<<n)))continue;
         sites[n]=i9100_ui_execution_sites[n]+((n==8 || n==10)?header:slide);
         if(copyin(sites[n],original[n],8) || memcmp(original[n],i9100_ui_execution_original[n],8)){d[8]=1;goto failed;}
     }d[11]=2;
@@ -196,9 +208,11 @@ int i9100_ui_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cps
         VM_PROT_READ|VM_PROT_WRITE,VM_PROT_ALL,VM_INHERIT_COPY);d[7]=result;
     if(result!=KERN_SUCCESS)goto failed;allocated=TRUE;d[5]=address;
     if(address<4096 || address>0x3ffff000U)goto failed;
-    for(unsigned n=0;n<9;n++){
-        memcpy(code+n*64,i9100_ui_execution_prefix,36);code[n*64+14]=n+1;
-        memcpy(code+n*64+36,original[n],8);uint32_t jump[2]={0xf000f8dfU,sites[n]+9U};memcpy(code+n*64+44,jump,8);
+    if(trace_enabled){
+        for(unsigned n=0;n<9;n++){
+            memcpy(code+n*64,i9100_ui_execution_prefix,36);code[n*64+14]=n+1;
+            memcpy(code+n*64+36,original[n],8);uint32_t jump[2]={0xf000f8dfU,sites[n]+9U};memcpy(code+n*64+44,jump,8);
+        }
     }
     if(retina==1)i9100_ui_retina_code(code+9*64,header,slide,keepawake);
     if(background)i9100_ui_background_code(code+704,header,slide);
@@ -206,7 +220,8 @@ int i9100_ui_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cps
     flush_dcache(address,sizeof(code),FALSE);invalidate_icache(address,sizeof(code),FALSE);
     result=vm_map_protect(map,address,address+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);d[7]=result;
     if(result!=KERN_SUCCESS)goto failed;d[11]=3;
-    for(unsigned n=0;n<site_count;n++){
+    for(unsigned n=0;n<I9100_UI_SITES;n++){
+        if(!(site_mask&(1U<<n)))continue;
         unsigned page=sites[n]&~4095U;
         result=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);d[7]=result;
         if(result!=KERN_SUCCESS)goto failed;
@@ -217,9 +232,9 @@ int i9100_ui_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cps
         if(result!=KERN_SUCCESS)goto failed;
     }
     if(background)d[29]=sites[10];
-    d[10]++;d[11]=4;d[30]=sites[0];OSMemoryBarrier();d[1]=2;i9100_ui_execution_guard=0;return 0;
+    d[10]++;d[11]=4;d[30]=trace_enabled?sites[0]:sites[9];OSMemoryBarrier();d[1]=2;i9100_ui_execution_guard=0;return 0;
 failed:
-    for(unsigned n=0;n<site_count;n++)if(touched&(1U<<n)){
+    for(unsigned n=0;n<I9100_UI_SITES;n++)if(touched&(1U<<n)){
         unsigned page=sites[n]&~4095U;
         kern_return_t restore=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);
         if(restore==KERN_SUCCESS)restore=copyout(original[n],sites[n],8);
@@ -239,6 +254,8 @@ void i9100_ui_execution_note(proc_t p,unsigned pc,unsigned sp,unsigned phase)
        p->task!=current_task() || current_map()!=get_task_map(p->task) || memcmp(p->p_uuid,i9100_ui_execution_uuid,16) ||
        pc!=d[5]+(phase-1)*64+22 || sp<4096 || sp>0x3fffffc0 || (sp&3) ||
        ml_at_interrupt_context() || !ml_get_interrupts_enabled() || get_preemption_level()!=0)return;
+    int trace_enabled=0;
+    if(!PE_parse_boot_argn("i9100uitrace",&trace_enabled,sizeof(trace_enabled)) || trace_enabled!=1)return;
     uint32_t saved[16]={0};uint8_t actor[192]={0},event[128]={0};unsigned se=copyin(sp,saved,64);
     unsigned actor_len=phase==1?116:phase==2?80:phase==8?55:192;
     unsigned event_len=(phase==2 || phase==8)?0:(phase==1 || (phase>=5 && phase<=7))?128:32;
@@ -261,9 +278,9 @@ void i9100_ui_execution_note(proc_t p,unsigned pc,unsigned sp,unsigned phase)
     if(!OSCompareAndSwap(0,1,&i9100_ui_execution_guard))return;
     if(d[1]!=2 || d[2]!=(unsigned)p->p_pid || d[12]!=(unsigned)p->p_idversion){i9100_ui_execution_guard=0;return;}
     unsigned seq=d[19]+1;if(!seq)seq=1;volatile uint32_t *r=&i9100_ui_execution_rows[4+((seq-1)&(I9100_UI_CAPACITY-1))*96];
-    memset((void*)r,0,384);r[1]=p->p_pid;r[2]=p->p_idversion;r[3]=d[3];r[4]=phase;r[5]=pc;r[6]=sp;r[7]=se;
-    memcpy((void*)&r[8],saved+2,16);r[12]=ae;r[13]=actor_len;r[14]=ee;r[15]=event_len;
-    memcpy((void*)&r[16],actor,192);memcpy((void*)&r[64],event,128);
+    memset((void*)(uintptr_t)r,0,384);r[1]=p->p_pid;r[2]=p->p_idversion;r[3]=d[3];r[4]=phase;r[5]=pc;r[6]=sp;r[7]=se;
+    memcpy((void*)(uintptr_t)&r[8],saved+2,16);r[12]=ae;r[13]=actor_len;r[14]=ee;r[15]=event_len;
+    memcpy((void*)(uintptr_t)&r[16],actor,192);memcpy((void*)(uintptr_t)&r[64],event,128);
     unsigned counter=phase<=3?15+phase:16+phase;
     if(d[counter]!=UINT32_MAX)d[counter]++;
     i9100_ui_execution_rows[1]=2;i9100_ui_execution_rows[2]=I9100_UI_CAPACITY;i9100_ui_execution_rows[3]=96;

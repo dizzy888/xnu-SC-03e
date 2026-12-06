@@ -128,6 +128,20 @@ int main(int argc,char**argv){
  reset();retina=background=1;install();assert(!i9100_ui_execution_diag[28]&&!i9100_ui_execution_diag[29]);
  reset();retina=native=background=1;exe[0x22b4]^=1;i9100_ui_execution_record(&p,0x65000);assert(!bootstrap()&&!ops&&i9100_ui_execution_diag[8]==1);
  puts("PASS production own-task Setup observer, exact UUID/bytes refusal,30 partial-write transaction rollbacks,unsafe stop,receiver/event bytes,scope and ring wrap");
+ reset();enabled=0;retina=1;install();
+ assert(i9100_ui_execution_diag[26]==1&&!i9100_ui_execution_diag[28]&&i9100_ui_execution_diag[30]==i9100_ui_execution_sites[9]);
+ assert(!memcmp(image+(i9100_ui_execution_sites[9]-0x32f2f000),(uint32_t[]){0xf000f8df,0x1241},8));
+ for(unsigned n=0;n<8;n++)assert(!memcmp(image+(i9100_ui_execution_sites[n]-0x32f2f000),shared+(i9100_ui_execution_sites[n]-0x32f2f000),8));
+ assert(!memcmp(exe,exeshared,sizeof(exe)));
+ i9100_ui_execution_note(&p,0x1016,0x30000,1);assert(!i9100_ui_execution_rows[0]);
+ reset();enabled=0;retina=native=background=1;install();
+ assert(i9100_ui_execution_diag[26]==1&&i9100_ui_execution_diag[28]==1&&i9100_ui_execution_diag[29]==0x672b4);
+ assert(!memcmp(image+(i9100_ui_execution_sites[9]-0x32f2f000),(uint32_t[]){0xf000f8df,0x1241},8));
+ assert(!memcmp(exe+0x22b4,(uint32_t[]){0xf000f8df,0x12c1},8));
+ for(unsigned n=0;n<8;n++)assert(!memcmp(image+(i9100_ui_execution_sites[n]-0x32f2f000),shared+(i9100_ui_execution_sites[n]-0x32f2f000),8));
+ assert(!memcmp(exe+i9100_ui_execution_sites[8],exeshared+i9100_ui_execution_sites[8],8));
+ for(unsigned n=1;n<=9;n++){reset();enabled=0;retina=native=background=1;i9100_ui_execution_record(&p,0x65000);fail_at=n;assert(!bootstrap()&&i9100_ui_execution_diag[1]==3&&!memcmp(image,shared,sizeof(image))&&!memcmp(exe,exeshared,sizeof(exe)));if(n>1)assert(removed&&!allocated);}
+ puts("PASS decoupled i9100uitrace=0 i9100uiretina=1/i9100setupbg=1 installs functional sites only with zero trace writes");
 }
 '''
 (out/'check.c').write_text(source)

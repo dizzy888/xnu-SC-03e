@@ -186,6 +186,28 @@ int main(int argc,char**argv){
  i9100_hid_fixed_cadence(&p,0x50000,event,136);assert(!service[19]);
  uint8_t copy[136];memcpy(copy,event,136);i9100_hid_fixed_cadence(&p,0x50000,event,136);assert(!memcmp(copy,event,136)&&i9100_hid_fixed_cadence_diag[4]==1);
  puts("PASS fixed-cadence scope, exact kernel sender, read/write refusal, unknown capability refusal; packets and requested interval unchanged");
+ reset();memset((void*)i9100_hid_fixed_cadence_diag,0,sizeof(i9100_hid_fixed_cadence_diag));i9100_hid_fixed_cadence_diag[0]=1;
+ enabled=0;cadence=1;install();
+ assert(!i9100_hid_execution_resume_pending);
+ assert(!memcmp(image,shared,sizeof(image))&&!memcmp(plugin_image,plugin_shared,sizeof(plugin_image)));
+ assert(!memcmp(io_image+(i9100_hid_execution_sites[4]-0x31d0e000),io_shared+(i9100_hid_execution_sites[4]-0x31d0e000),8));
+ assert(!memcmp(io_image+(i9100_hid_execution_sites[6]-0x31d0e000),io_shared+(i9100_hid_execution_sites[6]-0x31d0e000),8));
+ assert(!memcmp(io_image+(i9100_hid_execution_sites[5]-0x31d0e000),(uint32_t[]){0xf000f8df,0x1141},8));
+ memcpy(event,&isa,4);memcpy(event+48,&opts,4);memcpy(event+56,sender,8);memcpy(event+80,&transducer,4);
+ service[0]=isa;service[1]=0x7010980;service[3]=0x3703;service[18]=402000;service[19]=1;
+ saved[3]=0x50000;saved[4]=0x20000;
+ i9100_hid_execution_note(&p,0x1016,0x30000,1);
+ assert(!i9100_hid_execution_rows[0]&&!i9100_hid_fixed_cadence_diag[2]);
+ i9100_hid_execution_note(&p,0x1156,0x30000,6);
+ assert(!service[19]&&service[18]==402000&&i9100_hid_fixed_cadence_diag[3]==1);
+ assert(!i9100_hid_execution_rows[0]&&!i9100_hid_execution_diag[19]&&!i9100_hid_execution_diag[25]);
+ for(unsigned n=1;n<=6;n++){
+  reset();enabled=0;cadence=1;i9100_hid_execution_record(&p,0x65000);fail_at=n;
+  assert(!i9100_hid_execution_bootstrap(&p)&&i9100_hid_execution_diag[1]==3);
+  assert(!memcmp(image,shared,sizeof(image))&&!memcmp(io_image,io_shared,sizeof(io_image))&&!memcmp(plugin_image,plugin_shared,sizeof(plugin_image)));
+  if(n>1)assert(removed);
+ }
+ puts("PASS decoupled i9100hidtrace=0 i9100hidcadence=1 installs Phase-6 only, zero ring writes, clears ContainsReportInterval");
 }
 '''
 (out/'check.c').write_text(source)

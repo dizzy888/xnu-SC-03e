@@ -56,7 +56,7 @@ static void i9100_hid_fixed_cadence(proc_t p,unsigned service,const uint8_t *eve
     memcpy(&type,event+36,4);memcpy(&options,event+48,4);memcpy(sender,event+56,8);memcpy(&transducer,event+80,4);
     if(type!=11 || transducer!=35 || (options&0x80011U)!=0x80011U ||
        service<4096 || service>0x3fffffb0U || (service&3U))return;
-    memcpy(identity,(const void*)i9100_touch_sender_identity,16);
+    memcpy(identity,(const void*)(uintptr_t)i9100_touch_sender_identity,16);
     if(identity[0]!=1 || identity[1]!=1 || (!identity[2]&&!identity[3]) ||
        sender[0]!=identity[2] || sender[1]!=identity[3])return;
     volatile uint32_t *d=i9100_hid_fixed_cadence_diag;
@@ -80,11 +80,22 @@ static void i9100_hid_fixed_cadence(proc_t p,unsigned service,const uint8_t *eve
     if(d[3]!=UINT32_MAX)d[3]++;OSMemoryBarrier();
 }
 
+static int i9100_hid_hooks_needed(int *trace_enabled,int *cadence_enabled)
+{
+    int trace=0,cadence=0;
+    if(PE_parse_boot_argn("i9100hidtrace",&trace,sizeof(trace)) && trace==1)trace=1;
+    else trace=0;
+    if(PE_parse_boot_argn("i9100hidcadence",&cadence,sizeof(cadence)) && cadence==1)cadence=1;
+    else cadence=0;
+    if(trace_enabled)*trace_enabled=trace;
+    if(cadence_enabled)*cadence_enabled=cadence;
+    return trace || cadence;
+}
+
 static void i9100_hid_execution_record(proc_t p,user_addr_t header)
 {
-    int enabled=0;
     if(!p || !p->task || strcmp(p->p_comm,"backboardd") ||
-       !PE_parse_boot_argn("i9100hidtrace",&enabled,sizeof(enabled)) || enabled!=1 ||
+       !i9100_hid_hooks_needed(NULL,NULL) ||
        memcmp(p->p_uuid,i9100_hid_execution_uuid,16) ||
        header<4096 || header>0x40000000U-0x60000U || (header&4095U))return;
     if(!OSCompareAndSwap(0,1,&i9100_hid_execution_guard))return;
@@ -114,9 +125,9 @@ static int i9100_hid_execution_image_matches(uint32_t header,const uint8_t *uuid
 
 int i9100_hid_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cpsr)
 {
-    int enabled=0,abi=0;
+    int trace_enabled=0,cadence_enabled=0,abi=0;
     if(!p || strcmp(p->p_comm,"backboardd") ||
-       !PE_parse_boot_argn("i9100hidtrace",&enabled,sizeof(enabled)) || enabled!=1 ||
+       !i9100_hid_hooks_needed(&trace_enabled,&cadence_enabled) ||
        !PE_parse_boot_argn("i9100hidabi",&abi,sizeof(abi)) || abi!=6 ||
        !p->task || current_task()!=(task_t)p->task ||
        current_map()!=get_task_map((task_t)p->task) || get_task_numacts((task_t)p->task)!=1 ||
@@ -143,9 +154,11 @@ int i9100_hid_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cp
         * valid random slide may exceed40MiB; bound the whole cache instead. */
        dyld[0]<12 || dyld[0]>15 || (dyld[20]&4095U) || dyld[20]>0x40000000U-0x3c8a5000U){d[8]=6;goto failed;}
     uint32_t slide=dyld[20];d[31]=slide;
-    if(!i9100_hid_execution_image_matches(0x30242000U+slide,i9100_hid_execution_cache_uuid[0]) ||
+    if((trace_enabled && !i9100_hid_execution_image_matches(0x30242000U+slide,i9100_hid_execution_cache_uuid[0])) ||
        !i9100_hid_execution_image_matches(0x31d0e000U+slide,i9100_hid_execution_cache_uuid[1])){d[8]=7;goto failed;}
+    unsigned site_mask=trace_enabled?0x7fU:(1U<<5);
     for(unsigned n=0;n<7;n++){
+        if(!(site_mask&(1U<<n)))continue;
         sites[n]=n<3?header+i9100_hid_execution_sites[n]-4096U:i9100_hid_execution_sites[n]+slide;
         if(copyin(sites[n],original[n],i9100_hid_execution_width[n]) ||
            memcmp(original[n],i9100_hid_execution_original[n],i9100_hid_execution_width[n])){d[8]=1;goto failed;}
@@ -156,6 +169,7 @@ int i9100_hid_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cp
     if(result!=KERN_SUCCESS)goto failed;allocated=TRUE;d[5]=address;
     if(address<4096 || address>0x3ffff000U)goto failed;
     for(unsigned n=0;n<8;n++){
+        if(n<7?!(site_mask&(1U<<n)):!trace_enabled)continue;
         memcpy(code+n*64,i9100_hid_execution_prefix,36);code[n*64+14]=(uint8_t)(n+1);
         for(unsigned k=36;k<48;k+=2){code[n*64+k]=0;code[n*64+k+1]=0xbf;}
         if(n<7)memcpy(code+n*64+36,original[n],i9100_hid_execution_width[n]);
@@ -168,6 +182,7 @@ int i9100_hid_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cp
     result=vm_map_protect(map,address,address+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);d[7]=result;
     if(result!=KERN_SUCCESS)goto failed;d[11]=3;
     for(unsigned n=0;n<7;n++){
+        if(!(site_mask&(1U<<n)))continue;
         uint32_t page=sites[n]&~4095U;
         result=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);d[7]=result;
         if(result!=KERN_SUCCESS)goto failed;
@@ -177,7 +192,8 @@ int i9100_hid_execution_bootstrap(proc_t p,unsigned return_pc,unsigned return_cp
         result=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);d[7]=result;
         if(result!=KERN_SUCCESS)goto failed;
     }
-    d[10]++;d[11]=4;d[30]=return_pc;i9100_hid_execution_resume_pending=1;
+    d[10]++;d[11]=4;
+    if(trace_enabled){d[30]=return_pc;i9100_hid_execution_resume_pending=1;}
     OSMemoryBarrier();d[1]=2;i9100_hid_execution_guard=0;return 0;
 failed:
     for(unsigned n=0;n<7;n++)if(touched&(1U<<n)){
@@ -211,6 +227,8 @@ void i9100_hid_execution_note(proc_t p,unsigned pc,unsigned sp,unsigned phase)
     if(!p || d[1]!=2 || d[2]!=(uint32_t)p->p_pid ||
        d[3]!=(uint32_t)(uintptr_t)current_task() || d[12]!=(uint32_t)p->p_idversion ||
        strcmp(p->p_comm,"backboardd"))return;
+    int trace_enabled=0,cadence_enabled=0;
+    if(!i9100_hid_hooks_needed(&trace_enabled,&cadence_enabled))return;
     unsigned mask=0;
     if(phase<1 || phase>8)mask|=1U;
     else if(pc!=d[5]+(phase-1)*64U+22U)mask|=2U;
@@ -218,12 +236,13 @@ void i9100_hid_execution_note(proc_t p,unsigned pc,unsigned sp,unsigned phase)
     if(ml_at_interrupt_context())mask|=8U;
     if(!ml_get_interrupts_enabled())mask|=16U;
     if(get_preemption_level()!=0)mask|=32U;
-    if(OSCompareAndSwap(0,1,&i9100_hid_execution_guard)){
+    if(trace_enabled && OSCompareAndSwap(0,1,&i9100_hid_execution_guard)){
         if(d[25]!=UINT32_MAX)d[25]++;
         if(!(mask&3U) && d[26]!=UINT32_MAX)d[26]++;
         d[27]=mask;d[28]=pc;d[29]=phase;OSMemoryBarrier();i9100_hid_execution_guard=0;
     }
     if(mask)return;
+    if(!trace_enabled && phase!=6)return;
     uint32_t saved[16]={0};uint8_t bytes[136]={0};unsigned stack_error=copyin(sp,saved,64);
     /* Five-argument callbacks pass sender/service in r2 and event in r3.
      * C++ dispatch receives (this,event,options); report filter gets r2. */
@@ -244,17 +263,19 @@ void i9100_hid_execution_note(proc_t p,unsigned pc,unsigned sp,unsigned phase)
     }
     if(d[1]!=2 || d[2]!=(uint32_t)p->p_pid || d[3]!=(uint32_t)(uintptr_t)current_task() ||
        d[12]!=(uint32_t)p->p_idversion)return;
-    if(!OSCompareAndSwap(0,1,&i9100_hid_execution_guard))return;
-    unsigned seq=d[19]+1U;if(!seq)seq=1;
-    volatile uint32_t *r=&i9100_hid_execution_rows[4+((seq-1)&31U)*64];
-    memset((void *)r,0,256);r[1]=p->p_pid;r[2]=p->p_idversion;r[3]=d[3];r[4]=phase;r[5]=pc;r[6]=sp;r[7]=stack_error;
-    memcpy((void *)&r[8],saved+2,16);r[12]=pointer;r[13]=data_error;r[14]=length;r[15]=saved[0];
-    memcpy((void *)&r[16],bytes,136);memcpy((void *)&r[50],saved+2,56);
-    unsigned counter=phase<=3?15U+phase:16U+phase;
-    if(d[counter]!=UINT32_MAX)d[counter]++;
-    i9100_hid_execution_rows[1]=2;i9100_hid_execution_rows[2]=32;i9100_hid_execution_rows[3]=64;
-    OSMemoryBarrier();r[0]=seq;i9100_hid_execution_rows[0]=seq;d[19]=seq;
-    i9100_hid_execution_guard=0;
+    if(trace_enabled){
+        if(!OSCompareAndSwap(0,1,&i9100_hid_execution_guard))return;
+        unsigned seq=d[19]+1U;if(!seq)seq=1;
+        volatile uint32_t *r=&i9100_hid_execution_rows[4+((seq-1)&31U)*64];
+        memset((void *)(uintptr_t)r,0,256);r[1]=p->p_pid;r[2]=p->p_idversion;r[3]=d[3];r[4]=phase;r[5]=pc;r[6]=sp;r[7]=stack_error;
+        memcpy((void *)(uintptr_t)&r[8],saved+2,16);r[12]=pointer;r[13]=data_error;r[14]=length;r[15]=saved[0];
+        memcpy((void *)(uintptr_t)&r[16],bytes,136);memcpy((void *)(uintptr_t)&r[50],saved+2,56);
+        unsigned counter=phase<=3?15U+phase:16U+phase;
+        if(d[counter]!=UINT32_MAX)d[counter]++;
+        i9100_hid_execution_rows[1]=2;i9100_hid_execution_rows[2]=32;i9100_hid_execution_rows[3]=64;
+        OSMemoryBarrier();r[0]=seq;i9100_hid_execution_rows[0]=seq;d[19]=seq;
+        i9100_hid_execution_guard=0;
+    }
     if(phase==6 && !stack_error && !data_error)
         i9100_hid_fixed_cadence(p,saved[3],bytes,length);
 }
