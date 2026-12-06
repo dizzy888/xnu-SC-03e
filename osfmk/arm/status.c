@@ -55,6 +55,12 @@
 #include <ipc/ipc_port.h>
 #include <vm/vm_kern.h>
 #include <vm/pmap.h>
+#include <arm/armops.h>
+
+/* ARMv7 VFPv3 (Cortex-A9) does not implement VFPv2 short vectors; non-zero
+ * FPSCR.Len (bits 18:16) or FPSCR.Stride (bits 21:20) causes VFP instructions
+ * on d8-d15 to trap to sleh_undef indefinitely. */
+#define ARM_FPSCR_SHORTVEC_MASK 0x00370000U
 
 #define USRSTACK    0x2FE00000
 
@@ -250,6 +256,10 @@ kern_return_t machine_thread_get_state(thread_t thr_act, thread_flavor_t flavor,
             state = (struct arm_vfp_state *) tstate;
             saved_state = (struct arm_vfp_state *) &thr_act->machine.vfp_regs;
 
+            if (thr_act == current_thread() && thr_act->machine.vfp_enable &&
+                !thr_act->machine.vfp_dirty)
+                vfp_context_save(thr_act->machine.uvfp);
+
             for (i = 0; i < 64; i++)
                 state->r[i] = saved_state->r[i];
             state->fpscr = saved_state->fpscr;
@@ -374,9 +384,14 @@ kern_return_t machine_thread_set_state(thread_t thread, thread_flavor_t flavor,
             new_state = (struct arm_vfp_state *) tstate;
             state = (struct arm_vfp_state *) &thread->machine.vfp_regs;
 
+            if (thread == current_thread() && thread->machine.vfp_enable) {
+                vfp_enable_exception(FALSE);
+                thread->machine.vfp_enable = FALSE;
+            }
+
             for (i = 0; i < 64; i++)
                 state->r[i] = new_state->r[i];
-            state->fpscr = new_state->fpscr;
+            state->fpscr = new_state->fpscr & ~ARM_FPSCR_SHORTVEC_MASK;
 
             break;
         }
@@ -483,6 +498,7 @@ void *act_thread_csave(void)
 
     if (ic == NULL)
         return(NULL);
+    bzero(ic, sizeof(struct arm_act_context));
 
     val = ARM_THREAD_STATE_COUNT;
     if (machine_thread_get_state(thr_act, ARM_THREAD_STATE, (thread_state_t) &ic->ss, &val) != KERN_SUCCESS) {
@@ -491,7 +507,7 @@ void *act_thread_csave(void)
     }
 
     val = ARM_VFP_STATE_COUNT;
-    if (machine_thread_get_state(thr_act, ARM_THREAD_STATE, (thread_state_t) &ic->fs, &val) != KERN_SUCCESS) {
+    if (machine_thread_get_state(thr_act, ARM_VFP_STATE, (thread_state_t) &ic->fs, &val) != KERN_SUCCESS) {
         kfree(ic, sizeof(struct arm_act_context));
         return(NULL);
     }

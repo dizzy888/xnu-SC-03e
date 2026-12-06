@@ -55,14 +55,13 @@ static kern_return_t i9100_audio_property_rx(vm_map_t map,vm_map_offset_t start)
 static void i9100_audio_property_lock_prepare(proc_t p,unsigned code,
     const arm_saved_state_t *state)
 {
-    int abi=0,enabled=0,requested=0;
+    int abi=0,requested=0;
     if(code!=372U || !p || strcmp(p->p_comm,"mediaserverd") ||
        !p->task || get_task_numacts((task_t)p->task)!=1 ||
        (state->cpsr&0x1fU)!=0x10U || ml_at_interrupt_context() ||
        !ml_get_interrupts_enabled() || get_preemption_level()!=0 ||
        !PE_parse_boot_argn("i9100hidabi",&abi,sizeof(abi)) || abi!=6 ||
-       !PE_parse_boot_argn("i9100audiolock",&requested,sizeof(requested)) || requested!=1 ||
-       !PE_parse_boot_argn("i9100xpcdiag",&enabled,sizeof(enabled)) || enabled!=1)return;
+       !PE_parse_boot_argn("i9100audiolock",&requested,sizeof(requested)) || requested!=1)return;
     uint32_t slide=(state->pc&~1U)-0x392cdc34U;
     if(!i9100_audio_property_range(slide))return;
     volatile uint32_t *diag=i9100_audio_property_lock_diag;
