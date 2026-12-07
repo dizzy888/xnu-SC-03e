@@ -592,7 +592,8 @@ typedef struct i9100_mali_v2_gl_probe_req {
     int32_t  open_kr;
     uint32_t first_unknown_get_int_pname;
     int32_t  get_int_fail_rc;
-    uint32_t reserved0;
+    /* Wave 64B: [7:0]=last_slot, [15:8]=prev_slot, [23:16]=last_err_slot (0xFF=none), [31:24]=last_err_rc_s8 */
+    uint32_t last_call_trace;
 } i9100_mali_v2_gl_probe_req_t;
 
 typedef struct i9100_mali_v2_gl_probe_reply {

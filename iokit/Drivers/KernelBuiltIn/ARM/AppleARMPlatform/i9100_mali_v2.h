@@ -257,6 +257,8 @@ struct i9100_mali_gl_shim_diag {
     /* Wave 43A: gldGetInteger first unknown pname & fail return code */
     uint32_t probe_get_int_unknown_pname;
     int32_t  probe_get_int_fail_rc;
+    /* Wave 64B: packed last GLD call/error trajectory ([7:0]=last,[15:8]=prev,[23:16]=err_slot,[31:24]=err_rc) */
+    uint32_t probe_last_call_trace;
 };
 
 extern volatile struct i9100_mali_gl_shim_diag i9100_mali_gl_shim_diag;
