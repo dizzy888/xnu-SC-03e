@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
 EXPECTED_BLOB_SIZE = 58940
-EXPECTED_BLOB_SHA256 = "093672a8132250a2d56d9728e2c61f66ed42d72b555725c4d26ab5a3eb30f37b"
+EXPECTED_BLOB_SHA256 = "b3cb885c54c5e1b7c071e27a89bee07ef2ee6db9ead2191906f877feb7c7a638"
 
 HARNESS = r'''
 #include <assert.h>
@@ -572,6 +572,11 @@ def verify_sources_and_blob():
     assert b"_gldGetQueryInfo\x00" in raw, "_gldGetQueryInfo export missing from blob"
     assert b"_gldGetFenceProfilingInfo\x00" in raw, "_gldGetFenceProfilingInfo export missing from blob"
     assert b"_gldGetDevicePartitionInfo\x00" in raw, "_gldGetDevicePartitionInfo export missing from blob"
+    # Wave 59B: Verify purgeable & test object/memplugin exports exist in blob
+    assert b"_gldObjectPurgeable\x00" in raw, "_gldObjectPurgeable export missing from blob"
+    assert b"_gldObjectUnpurgeable\x00" in raw, "_gldObjectUnpurgeable export missing from blob"
+    assert b"_gldTestObject\x00" in raw, "_gldTestObject export missing from blob"
+    assert b"_gldTestMemoryPlugin\x00" in raw, "_gldTestMemoryPlugin export missing from blob"
 
     # 2. Verify mali_gl_shim=0/1 gating in IOS7LeoDisplay.cpp
     disp = (DRV / "IOS7LeoDisplay.cpp").read_text(encoding="utf-8")
