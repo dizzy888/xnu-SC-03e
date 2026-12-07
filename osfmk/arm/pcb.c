@@ -120,7 +120,9 @@ void machine_set_current_thread(thread_t thread)
         }
     }
 #endif
+#if !defined(BOARD_CONFIG_EXYNOS4210_I9100)
     CurrentThread = thread;
+#endif
 
     arm_set_threadpid_user_readonly((uint32_t *) thread->machine.cthread_self);
     arm_set_threadpid_priv_readwrite((uint32_t *) thread);

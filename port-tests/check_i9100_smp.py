@@ -1186,4 +1186,55 @@ int main(void)
     must_contain("osfmk/arm/commpage/commpage.c", ["processor_avail_count <= MAX_CPUS", "~((uint32_t)kUP)"])
     must_contain("pexpert/arm/i9100_usbcdc.c", ["i9100_usb_lock", "i9100_usbcdc_poll_locked"])
     must_contain("pexpert/arm/i9100_timer.c", ["I9100_MCT_L1_BASE 0x400U", "I9100_timer_init_secondary", "I9100_MCT_L1_IRQ", "i9100_smp_note_cpu1_timer_irq"])
-    print("PASS check_i9100_smp: 29/29 cases (26 SMP + 2 real i9100_timer.c + Stage S3-b gating audit)")
+
+    # Wave 52B Part 4 (Cases 30-32): startup.c S3-b bootstrap hook, slave_machine_init ordering & anti-landmine audit
+    startup_txt = (REPO / "osfmk/kern/startup.c").read_text(encoding="utf-8", errors="replace")
+    iokit_pos = startup_txt.find("PE_init_iokit();")
+    spllo_pos = startup_txt.find("(void) spllo();", iokit_pos)
+    gate_pos = startup_txt.find("i9100_smp_diag.requested_stage >= 4U", spllo_pos)
+    reg_pos = startup_txt.find("i9100_smp_register_cpu1((cpu_id_t)1)", gate_pos)
+    start_pos = startup_txt.find("processor_start(cpu_data_ptr[1]->cpu_processor)", reg_pos)
+    commpage_pos = startup_txt.find("vm_commpage_init();", start_pos)
+    bsd_pos = startup_txt.find("bsd_init();", commpage_pos)
+    assert 0 < iokit_pos < spllo_pos < gate_pos < reg_pos < start_pos < commpage_pos < bsd_pos, (
+        f"Case 30: startup.c S3-b hook ordering invalid: "
+        f"iokit={iokit_pos} spllo={spllo_pos} gate={gate_pos} reg={reg_pos} "
+        f"start={start_pos} commpage={commpage_pos} bsd={bsd_pos}"
+    )
+    assert "i9100_smp_diag.active_stage >= 3U" in startup_txt[gate_pos:reg_pos], "Case 30: missing active_stage >= 3U gate"
+    assert "cpu_data_ptr[1] == NULL" in startup_txt[gate_pos:reg_pos], "Case 30: missing cpu_data_ptr[1] == NULL gate"
+
+    # Case 31: slave_machine_init() ordering + no duplicate ml_cpu_up() + cpu_data_secondary pre-init
+    cpu_txt = (REPO / "osfmk/arm/cpu.c").read_text(encoding="utf-8", errors="replace")
+    smi_start = cpu_txt.find("void slave_machine_init(void *param)")
+    smi_end = cpu_txt.find("\n}", smi_start)
+    assert smi_start > 0 and smi_end > smi_start, "Case 31: slave_machine_init not found"
+    smi_body = cpu_txt[smi_start:smi_end]
+    smi_steps = [
+        "cpu_init();",
+        "pmap_asid_configure();",
+        "I9100_interrupt_init_secondary();",
+        "I9100_timer_init_secondary();",
+        "cdp->cpu_running = TRUE;",
+        "commpage_update_active_cpus();",
+        "i9100_smp_diag.s3b_cpu1_mach_online = 1U;",
+        "ml_set_interrupts_enabled(TRUE);",
+    ]
+    prev_idx = -1
+    for step in smi_steps:
+        idx = smi_body.find(step)
+        assert idx > prev_idx, f"Case 31: slave_machine_init ordering violation at {step!r} (idx={idx}, prev={prev_idx})"
+        prev_idx = idx
+    smi_code_only = re.sub(r"/\*.*?\*/", "", smi_body, flags=re.S)
+    assert "ml_cpu_up(" not in smi_code_only, "Case 31: duplicate ml_cpu_up() in slave_machine_init() would double-count CPUs!"
+    reg_start = cpu_txt.find("kern_return_t i9100_smp_register_cpu1(cpu_id_t cpu_id)")
+    reg_end = cpu_txt.find("\n}", reg_start)
+    reg_body = cpu_txt[reg_start:reg_end]
+    assert "timer_call_initialize_queue(&cpu_data_secondary.rt_timer.queue);" in reg_body, "Case 31: missing rt_timer pre-init"
+    assert "dsb sy" in reg_body, "Case 31: missing dsb sy barrier before publishing cpu_data_ptr[1]"
+
+    # Case 32: CPU1 S3-b handoff barrier/ISB + pcb.c CurrentThread SMP guard + online wait poll cap
+    must_contain("osfmk/arm/i9100_smp.c", ["init_vfp();", "smp_isb();", "slave_main((void *)0);", "I9100_SMP_S3B_ONLINE_POLL_MAX"])
+    must_contain("osfmk/arm/i9100_smp.h", ["I9100_SMP_S3B_ONLINE_POLL_MAX"])
+    must_contain("osfmk/arm/pcb.c", ["#if !defined(BOARD_CONFIG_EXYNOS4210_I9100)\n    CurrentThread = thread;\n#endif"])
+    print("PASS check_i9100_smp: 32/32 cases (26 SMP + 2 real i9100_timer.c + S3-b gating + Wave 52B bootstrap/order audit)")

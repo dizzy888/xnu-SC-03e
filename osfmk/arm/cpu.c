@@ -1089,6 +1089,23 @@ kern_return_t i9100_smp_register_cpu1(cpu_id_t cpu_id)
     cpu_data_secondary.cpu_phys_number = 1;
     cpu_data_secondary.cpu_id = cpu_id;
     cpu_data_secondary.cpu_int_stack_top = (vm_offset_t)i9100_smp_cpu1_irqstack_top;
+    timer_call_initialize_queue(&cpu_data_secondary.rt_timer.queue);
+    cpu_data_secondary.rt_timer.deadline = EndOfAllTime;
+    cpu_data_secondary.cpu_type = CPU_TYPE_ARM;
+#if defined(_ARM_ARCH_7)
+    cpu_data_secondary.cpu_subtype = CPU_SUBTYPE_ARM_V7;
+#elif defined(_ARM_ARCH_V6)
+    cpu_data_secondary.cpu_subtype = CPU_SUBTYPE_ARM_V6;
+#else
+    cpu_data_secondary.cpu_subtype = CPU_SUBTYPE_ARM_ALL;
+#endif
+    cpu_data_secondary.fleh_reset = (uint32_t)&fleh_reset;
+    cpu_data_secondary.fleh_swi = (uint32_t)&fleh_swi;
+    cpu_data_secondary.fleh_undef = (uint32_t)&fleh_undef;
+    cpu_data_secondary.fleh_prefabt = (uint32_t)&fleh_prefabt;
+    cpu_data_secondary.fleh_dataabt = (uint32_t)&fleh_dataabt;
+    cpu_data_secondary.fleh_dataexc = (uint32_t)&fleh_dataexc;
+    cpu_data_secondary.fleh_irq = (uint32_t)&fleh_irq;
 
     proc1 = cpu_processor_alloc(FALSE);
     if (proc1 == PROCESSOR_NULL) {
@@ -1096,7 +1113,9 @@ kern_return_t i9100_smp_register_cpu1(cpu_id_t cpu_id)
         return KERN_RESOURCE_SHORTAGE;
     }
     cpu_data_secondary.cpu_processor = proc1;
+    __asm__ __volatile__("dsb sy" ::: "memory");
     cpu_data_ptr[1] = &cpu_data_secondary;
+    __asm__ __volatile__("dsb sy" ::: "memory");
     processor_init(proc1, 1, processor_pset(master_processor));
     real_ncpus = 2U;
     return KERN_SUCCESS;
@@ -1112,7 +1131,7 @@ void slave_machine_init(void *param)
     I9100_interrupt_init_secondary();
     I9100_timer_init_secondary();
     cdp->cpu_running = TRUE;
-    ml_cpu_up();
+    /* processor_up() in load_context() already increments physical_cpu/logical_cpu via ml_cpu_up. */
     commpage_update_active_cpus();
 
     i9100_smp_diag.s3b_cpu1_mach_online = 1U;

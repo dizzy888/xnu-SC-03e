@@ -660,6 +660,7 @@ void i9100_smp_cpu1_s3a_main(void)
 			i9100_smp_s3b_active = 1U;
 			smp_dsb();
 			init_vfp();
+			smp_isb();
 			slave_main((void *)0);
 		}
 		__asm__ __volatile__("wfi" ::: "memory");
@@ -678,7 +679,7 @@ void i9100_smp_kick_cpu1_s3b(void)
 int i9100_smp_wait_cpu1_online(void)
 {
 	uint32_t iter;
-	for (iter = 1U; iter <= I9100_SMP_S3A_POLL_MAX; iter++) {
+	for (iter = 1U; iter <= I9100_SMP_S3B_ONLINE_POLL_MAX; iter++) {
 #if defined(I9100_SMP_HOST_TEST)
 		i9100_smp_mock_on_s3a_wait(3U, iter);
 #endif

@@ -81,6 +81,7 @@ extern "C" {
 #define I9100_SMP_MAX_STAGE             4U
 #define I9100_SMP_S3A_IPI_TARGET        3U
 #define I9100_SMP_S3A_POLL_MAX          500000U
+#define I9100_SMP_S3B_ONLINE_POLL_MAX   4000000U
 /* ARMv7 1 MiB Section: S=1(b16), TEX=001(b12), AP=PRW(b10), C=1(b3), B=1(b2), Section(b1) */
 #define I9100_SMP_S3A_L1_SECTION_ATTR   0x0001140EU
 /* Required SCTLR bits in Stage S3-a: M(0) | C(2) | Z(11) | I(12) */

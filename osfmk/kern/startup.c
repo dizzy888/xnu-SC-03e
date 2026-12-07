@@ -119,6 +119,12 @@
 #include <pmc/pmc.h>
 #endif
 
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#include <arm/cpu_data.h>
+#include <arm/i9100_smp.h>
+extern kern_return_t i9100_smp_register_cpu1(cpu_id_t cpu_id);
+#endif
+
 #include <i386/pmCPU.h>
 static void		kernel_bootstrap_thread(void);
 
@@ -356,6 +362,25 @@ kernel_bootstrap_thread(void)
 #endif
 	
 	(void) spllo();		/* Allow interruptions */
+
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+	/*
+	 * Wave 52B: GT-I9100 does not instantiate AppleARMCPU, so
+	 * ml_processor_register() / cpu_start(0) never execute. Explicitly
+	 * register and start CPU1 here when Stage S3-b (i9100smp=4) is
+	 * requested and Stage S3-a is active, before vm_commpage_init() and
+	 * bsd_init(). Strictly gated: zero behavior change for i9100smp=0/1/2/3.
+	 */
+	if (i9100_smp_diag.requested_stage >= 4U &&
+	    i9100_smp_diag.active_stage >= 3U &&
+	    cpu_data_ptr[1] == NULL) {
+		if (i9100_smp_register_cpu1((cpu_id_t)1) == KERN_SUCCESS &&
+		    cpu_data_ptr[1] != NULL &&
+		    cpu_data_ptr[1]->cpu_processor != PROCESSOR_NULL) {
+			(void)processor_start(cpu_data_ptr[1]->cpu_processor);
+		}
+	}
+#endif
 
 #if (defined(__i386__) || defined(__x86_64__)) && NCOPY_WINDOWS > 0
 	/*
