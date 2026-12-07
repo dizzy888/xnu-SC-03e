@@ -1237,4 +1237,100 @@ int main(void)
     must_contain("osfmk/arm/i9100_smp.c", ["init_vfp();", "smp_isb();", "slave_main((void *)0);", "I9100_SMP_S3B_ONLINE_POLL_MAX"])
     must_contain("osfmk/arm/i9100_smp.h", ["I9100_SMP_S3B_ONLINE_POLL_MAX"])
     must_contain("osfmk/arm/pcb.c", ["#if !defined(BOARD_CONFIG_EXYNOS4210_I9100)\n    CurrentThread = thread;\n#endif"])
-    print("PASS check_i9100_smp: 32/32 cases (26 SMP + 2 real i9100_timer.c + S3-b gating + Wave 52B bootstrap/order audit)")
+
+    # Wave 54B (Cases 33-34): trap.c per-CPU __abort_count / i9100_user_abort_ctx & dual-core exception/VFP safety
+    trap_txt = (ARM_DIR / "trap.c").read_text(encoding="utf-8", errors="replace")
+    must_contain("osfmk/arm/trap.c", [
+        "#include <arm/mp.h>",
+        "void *i9100_user_abort_ctx[MAX_CPUS] = {0};",
+        "static int __abort_count[MAX_CPUS] = {0};",
+        "if ((unsigned)cpu >= MAX_CPUS)",
+        "i9100_user_abort_ctx[cpu] = ((arm_ctx->cpsr & 0x1f) == 0x10) ? arm_ctx : 0;",
+        "if (__abort_count[cpu] != 0)",
+        "__abort_count[cpu]++;",
+        "__abort_count[cpu]--;",
+        "static unsigned int frame_reports[MAX_CPUS];",
+    ])
+    # Ensure sleh_abort decrements per-CPU __abort_count in all 4 vm_fault paths
+    assert trap_txt.count("__abort_count[cpu]--;") == 4, (
+        f"Case 33: expected 4 __abort_count[cpu]-- sites in trap.c, got {trap_txt.count('__abort_count[cpu]--;')}"
+    )
+    must_contain("osfmk/vm/vm_map.c", [
+        "extern void *i9100_user_abort_ctx[];",
+        "i9100_user_abort_ctx[cpu]",
+    ])
+
+    # Compiled host C simulation of concurrent dual-core sleh_abort per-CPU isolation
+    percpu_trap_test_c = td_path / "percpu_trap_test.c"
+    percpu_trap_test_c.write_text("""
+#include <assert.h>
+#include <stdint.h>
+#define MAX_CPUS 32
+static int __abort_count[MAX_CPUS] = {0};
+static void *i9100_user_abort_ctx[MAX_CPUS] = {0};
+static int enter_abort(int raw_cpu, void *ctx) {
+    int cpu = raw_cpu;
+    if ((unsigned)cpu >= MAX_CPUS) cpu = 0;
+    i9100_user_abort_ctx[cpu] = ctx;
+    if (__abort_count[cpu] != 0) return -1;
+    __abort_count[cpu]++;
+    return 0;
+}
+static void exit_abort_pre_vmfault(int raw_cpu) {
+    int cpu = raw_cpu;
+    if ((unsigned)cpu >= MAX_CPUS) cpu = 0;
+    __abort_count[cpu]--;
+}
+int main(void) {
+    int dummy0 = 1, dummy1 = 2;
+    /* CPU0 enters _copyinmsg abort, CPU1 concurrently enters usermode abort -> NO recursive abort */
+    assert(enter_abort(0, (void *)0) == 0);
+    assert(enter_abort(1, &dummy1) == 0);
+    assert(i9100_user_abort_ctx[0] == (void *)0);
+    assert(i9100_user_abort_ctx[1] == &dummy1);
+    /* Same-CPU re-entry before vm_fault MUST still be caught as recursive abort */
+    assert(enter_abort(0, &dummy0) == -1);
+    assert(enter_abort(1, &dummy1) == -1);
+    exit_abort_pre_vmfault(0);
+    exit_abort_pre_vmfault(1);
+    assert(enter_abort(0, &dummy0) == 0);
+    assert(enter_abort(1, (void *)0) == 0);
+    exit_abort_pre_vmfault(0);
+    exit_abort_pre_vmfault(1);
+    /* Out-of-range CPU index safely clamps to 0 */
+    assert(enter_abort(99, &dummy0) == 0);
+    assert(__abort_count[0] == 1);
+    exit_abort_pre_vmfault(99);
+    assert(__abort_count[0] == 0);
+    return 0;
+}
+""", encoding="utf-8")
+    percpu_trap_exe = td_path / "percpu_trap_test"
+    subprocess.run(
+        ["clang", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+         str(percpu_trap_test_c), "-o", str(percpu_trap_exe)],
+        check=True,
+    )
+    subprocess.run([str(percpu_trap_exe)], check=True)
+
+    # Case 34: Dual-core exception & VFP cross-CPU migration safety audit
+    pcb_txt = (ARM_DIR / "pcb.c").read_text(encoding="utf-8", errors="replace")
+    assert pcb_txt.count("save_vfp_context(old);") >= 2, "Case 34: save_vfp_context(old) must run on both context switch and stack handoff"
+    must_contain("osfmk/arm/pcb.c", [
+        "vfp_context_save(thread->machine.uvfp);",
+        "vfp_enable_exception(FALSE);",
+        "thread->machine.vfp_enable = FALSE;",
+        "thread->machine.cpu_data = cdp;",
+        "cdp->cpu_active_thread = thread;",
+    ])
+    must_contain("osfmk/arm/traps_lo.s", [
+        "i9100_smp_cpu1_irqstack_top",
+        "cpsid   i, #0x13",
+        "msr     cpsr_c, #0x93",
+    ])
+    must_contain("osfmk/arm/cswitch.s", [
+        "#if !defined(BOARD_CONFIG_EXYNOS4210_I9100)",
+        "MACHINE_THREAD_CPU_DATA",
+        "CPU_PENDING_AST",
+    ])
+    print("PASS check_i9100_smp: 34/34 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP audit)")

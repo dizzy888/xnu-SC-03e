@@ -9118,9 +9118,11 @@ submap_recurse:
 					entry->object.vm_object->resident_page_count,
 					(unsigned long long)entry->object.vm_object->vo_size);
 			{
-				extern void *i9100_user_abort_ctx;
+				extern void *i9100_user_abort_ctx[];
 				extern unsigned int ml_phys_read(vm_offset_t);
-				const uint32_t *uc = (const uint32_t *)i9100_user_abort_ctx;
+				int cpu = cpu_number();
+				const uint32_t *uc = ((unsigned)cpu < 32U)
+					? (const uint32_t *)i9100_user_abort_ctx[cpu] : NULL;
 				thread_t th = current_thread();
 				ppnum_t pn;
 				int i;
