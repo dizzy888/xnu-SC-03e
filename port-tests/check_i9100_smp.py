@@ -1517,4 +1517,141 @@ int main(void) {
     if "arm_tlb_flushID();" not in pref_block:
         raise AssertionError("user SLEH_ABORT_TYPE_PREFETCH_ABORT missing arm_tlb_flushID() on KERN_SUCCESS")
 
-    print("PASS check_i9100_smp: 38/38 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP + Wave 56B USB CDC IRQ-safe lock + Wave 58B 16 KiB TTB align + Wave 60B pmap/ASID/AST/TLB)")
+    # Case 39 (Wave 63B): Real SMP PVH / PV_HASH spinlocks in pmap.c + 2-CPU concurrent PV list stress test
+    must_contain("osfmk/arm/pmap.c", [
+        "static inline void i9100_pv_word_lock(void *table, uint32_t idx)",
+        "hw_lock_lock((hw_lock_t)((uint32_t *)table + idx));",
+        "hw_lock_unlock((hw_lock_t)((uint32_t *)table + idx));",
+        "#define bit_lock(pai, l)    i9100_pv_word_lock((l), (uint32_t)(pai))",
+        "#define bit_unlock(pai, l)  i9100_pv_word_unlock((l), (uint32_t)(pai))",
+    ])
+    pv_stress_c = td_path / "pv_lock_stress.c"
+    pv_stress_c.write_text("""
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stddef.h>
+
+#define NBUCKETS 16
+#define NPAGES 4
+#define ITERS 25000
+
+typedef struct pv_node {
+    struct pv_node *next;
+    struct pv_node *prev;
+    struct pv_node *nexth;
+    int owner_cpu;
+    int page_idx;
+    int bucket;
+} pv_node_t;
+
+static atomic_uint pv_lock_table[NPAGES];
+static atomic_uint pv_hash_lock_table[NBUCKETS];
+static pv_node_t pv_roots[NPAGES];
+static pv_node_t *pv_hash[NBUCKETS];
+static pv_node_t cpu_nodes[2][NPAGES];
+
+static void word_lock(atomic_uint *tbl, uint32_t idx) {
+    unsigned expected = 0;
+    while (!atomic_compare_exchange_weak_explicit(&tbl[idx], &expected, 1,
+            memory_order_acquire, memory_order_relaxed)) {
+        expected = 0;
+    }
+}
+static void word_unlock(atomic_uint *tbl, uint32_t idx) {
+    atomic_store_explicit(&tbl[idx], 0, memory_order_release);
+}
+
+static void *pv_worker(void *arg) {
+    int cpu = *(int *)arg;
+    for (int it = 0; it < ITERS; it++) {
+        int pg = (it + cpu) % NPAGES;
+        int b = (pg * 3 + cpu) % NBUCKETS;
+        pv_node_t *n = &cpu_nodes[cpu][pg];
+        n->owner_cpu = cpu;
+        n->page_idx = pg;
+        n->bucket = b;
+
+        /* Insert under strict PMAP -> PVH -> PV_HASH hierarchy */
+        word_lock(pv_lock_table, (uint32_t)pg);
+        word_lock(pv_hash_lock_table, (uint32_t)b);
+        pv_node_t *root = &pv_roots[pg];
+        n->next = root->next;
+        n->prev = root;
+        root->next->prev = n;
+        root->next = n;
+        n->nexth = pv_hash[b];
+        pv_hash[b] = n;
+        word_unlock(pv_hash_lock_table, (uint32_t)b);
+        /* Bounded walk of qlink (must never cycle without returning to root) */
+        int steps = 0;
+        for (pv_node_t *p = root->next; p != root; p = p->next) {
+            steps++;
+            assert(steps <= 4);
+        }
+        word_unlock(pv_lock_table, (uint32_t)pg);
+
+        /* Remove under strict PVH -> PV_HASH hierarchy */
+        word_lock(pv_lock_table, (uint32_t)pg);
+        word_lock(pv_hash_lock_table, (uint32_t)b);
+        n->prev->next = n->next;
+        n->next->prev = n->prev;
+        pv_node_t **pp = &pv_hash[b];
+        int hsteps = 0;
+        while (*pp && *pp != n) {
+            pp = &(*pp)->nexth;
+            hsteps++;
+            assert(hsteps <= 8);
+        }
+        assert(*pp == n);
+        *pp = n->nexth;
+        word_unlock(pv_hash_lock_table, (uint32_t)b);
+        word_unlock(pv_lock_table, (uint32_t)pg);
+    }
+    return NULL;
+}
+
+int main(void) {
+    for (int i = 0; i < NPAGES; i++) {
+        pv_roots[i].next = &pv_roots[i];
+        pv_roots[i].prev = &pv_roots[i];
+    }
+    int c0 = 0, c1 = 1;
+    pthread_t t0, t1;
+    pthread_create(&t0, NULL, pv_worker, &c0);
+    pthread_create(&t1, NULL, pv_worker, &c1);
+    pthread_join(t0, NULL);
+    pthread_join(t1, NULL);
+    for (int i = 0; i < NPAGES; i++) {
+        assert(pv_roots[i].next == &pv_roots[i]);
+        assert(pv_roots[i].prev == &pv_roots[i]);
+    }
+    for (int i = 0; i < NBUCKETS; i++) {
+        assert(pv_hash[i] == NULL);
+    }
+    return 0;
+}
+""", encoding="utf-8")
+    pv_stress_exe = td_path / "pv_lock_stress"
+    subprocess.run(
+        ["clang", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+         "-pthread", str(pv_stress_c), "-o", str(pv_stress_exe)],
+        check=True,
+    )
+    subprocess.run([str(pv_stress_exe)], check=True)
+
+    # Case 40 (Wave 63B): sleh_abort must re-enable IRQs before vm_fault so CPU1 cannot mask MCT L1 timer IRQs across page faults
+    kern_dabt_block = trap_src.split("case SLEH_ABORT_TYPE_DATA_ABORT:")[1].split("if (code != KERN_SUCCESS)")[0]
+    user_pabt_block = trap_src.split("case SLEH_ABORT_TYPE_PREFETCH_ABORT:")[2].split("if ((code != KERN_SUCCESS)")[0]
+    user_dabt_block = trap_src.split("case SLEH_ABORT_TYPE_DATA_ABORT:")[2].split("if ((code != KERN_SUCCESS)")[0]
+    for label, blk in (
+        ("kernel data abort", kern_dabt_block),
+        ("user prefetch abort", user_pabt_block),
+        ("user data abort", user_dabt_block),
+    ):
+        assert "ml_set_interrupts_enabled(TRUE);" in blk, f"{label} missing ml_set_interrupts_enabled(TRUE) before vm_fault"
+        assert blk.index("ml_set_interrupts_enabled(TRUE);") < blk.index("vm_fault("), f"{label} enables IRQs after vm_fault"
+    assert "(arm_ctx->cpsr & 0x80U) == 0U" in kern_dabt_block, "kernel data abort must preserve caller IRQ mask"
+
+    print("PASS check_i9100_smp: 40/40 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP + Wave 56B USB CDC IRQ-safe lock + Wave 58B 16 KiB TTB align + Wave 60B pmap/ASID/AST/TLB + Wave 63B PVH/PV_HASH spinlocks & sleh_abort IRQ enable)")

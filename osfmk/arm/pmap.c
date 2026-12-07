@@ -557,8 +557,23 @@ char *pv_hash_lock_table;
  * Locking protocols
  */
 
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+static inline void i9100_pv_word_lock(void *table, uint32_t idx)
+{
+    if (__probable(table != NULL))
+        hw_lock_lock((hw_lock_t)((uint32_t *)table + idx));
+}
+static inline void i9100_pv_word_unlock(void *table, uint32_t idx)
+{
+    if (__probable(table != NULL))
+        hw_lock_unlock((hw_lock_t)((uint32_t *)table + idx));
+}
+#define bit_lock(pai, l)    i9100_pv_word_lock((l), (uint32_t)(pai))
+#define bit_unlock(pai, l)  i9100_pv_word_unlock((l), (uint32_t)(pai))
+#else
 #define bit_lock(pai, l)    //lck_spin_lock((uint32_t*)(l) + pai);
 #define bit_unlock(pai, l)  //lck_spin_unlock((uint32_t*)(l) + pai);
+#endif
 
 #define lock_pvh_pai(pai)       bit_lock(pai - atop(gPhysBase), (void *)pv_lock_table)
 #define unlock_pvh_pai(pai)     bit_unlock(pai - atop(gPhysBase), (void *)pv_lock_table)

@@ -591,6 +591,8 @@ void sleh_abort(void *context, int reason)
                  */
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
                 __abort_count[cpu]--;
+                if ((arm_ctx->cpsr & 0x80U) == 0U)
+                    ml_set_interrupts_enabled(TRUE);
 #else
                 __abort_count--;
 #endif
@@ -651,6 +653,8 @@ void sleh_abort(void *context, int reason)
                  */
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
                 __abort_count[cpu]--;
+                if ((arm_ctx->cpsr & 0x80U) == 0U)
+                    ml_set_interrupts_enabled(TRUE);
 #else
                 __abort_count--;
 #endif
@@ -750,6 +754,7 @@ void sleh_abort(void *context, int reason)
                 assert(get_preemption_level() == 0);
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
                 __abort_count[cpu]--;
+                ml_set_interrupts_enabled(TRUE);
 #else
                 __abort_count--;
 #endif
@@ -890,6 +895,7 @@ void sleh_abort(void *context, int reason)
                 assert(get_preemption_level() == 0);
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
                 __abort_count[cpu]--;
+                ml_set_interrupts_enabled(TRUE);
 #else
                 __abort_count--;
 #endif
