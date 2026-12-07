@@ -389,12 +389,74 @@ static void test_swapmeta_ios6_and_retina720(void)
         assert(w720[c] > 4U);
 }
 
+static void test_wave44a_surface_page_extraction_and_import(void)
+{
+    /* Simulate IOS7LeoDisplay::ios7i9100_display_lookup_surface_pages on real-silicon
+     * Wave 43B surfaces:
+     *   - id=1  primarySurfaceID (720x1200, stride=2880, bytes=3456000 -> 844 pages)
+     *   - id=17 userBuffer (206x48, stride=832, bytes=39928, tail segLen=3064 -> 10 pages)
+     *   - id=18 userBuffer (170x48, stride=704, bytes=33768, tail segLen=1000 -> 9 pages)
+     *   - id=19 unaligned userBuffer (kva_off=0x800, bytes=33768 -> 10 pages)
+     */
+    static uint32_t pd[1024];
+    static uint32_t pts[4][1024];
+    volatile uint32_t *pt_cpus[4] = {pts[0], pts[1], pts[2], pts[3]};
+    uint32_t pt_pas[4] = {0x45001000U, 0x45002000U, 0x45003000U, 0x45004000U};
+    struct i9100_mali_vm vm;
+    struct i9100_mali_bo_table bt;
+    assert(i9100_mali_vm_init(&vm, pd, 0x45000000U, pt_cpus, pt_pas, 4U) == I9100_MALI_OK);
+    i9100_mali_bo_table_init(&bt);
+
+    struct {
+        uint32_t id, w, h, stride, alloc_bytes, kva_off, expected_pages;
+    } cases[4] = {
+        {1U,  720U, 1200U, 2880U, 3456000U, 0x000U, 844U},
+        {17U, 206U,   48U,  832U,   39928U, 0x000U,  10U},
+        {18U, 170U,   48U,  704U,   33768U, 0x000U,   9U},
+        {19U, 170U,   48U,  704U,   33768U, 0xD00U,  10U},
+    };
+    static uint32_t page_pas[1024];
+    uint32_t next_gpu_va = 0x02000000U;
+    for (unsigned c = 0; c < 4U; c++) {
+        uint32_t kva_start = 0x88000000U + cases[c].kva_off;
+        uint32_t va_pg_start = kva_start & ~4095U;
+        uint32_t va_pg_end = (kva_start + cases[c].alloc_bytes + 4095U) & ~4095U;
+        uint32_t pages = (va_pg_end - va_pg_start) >> 12;
+        assert(pages == cases[c].expected_pages);
+        for (uint32_t p = 0; p < pages; p++) {
+            page_pas[p] = 0x52000000U + c * 0x00400000U + p * 4096U;
+        }
+        i9100_mali_v2_bo_req_t req;
+        uint64_t resolved = 0;
+        memset(&req, 0, sizeof(req));
+        req.version = I9100_MALI_ABI_V2_VERSION;
+        req.op = I9100_MALI_BO_OP_IMPORT_IOSURFACE;
+        req.bo_type = I9100_MALI_BO_TYPE_LINEAR_BGRA8888;
+        req.flags = I9100_MALI_BO_FLAG_CPU_MAPPABLE | I9100_MALI_BO_FLAG_STRIDE_64B;
+        if (cases[c].id == 1U)
+            req.flags |= I9100_MALI_BO_FLAG_IOSURFACE_SCANOUT;
+        req.bo_handle = cases[c].id;
+        req.width = cases[c].w;
+        req.height = cases[c].h;
+        req.stride = cases[c].stride;
+        req.size_bytes = (uint64_t)cases[c].stride * (uint64_t)cases[c].h;
+        assert(i9100_mali_v2_validate_bo_req(&req, &resolved) == I9100_MALI_V2_OK);
+        assert((uint64_t)pages * 4096ULL >= resolved);
+        uint32_t bo_handle = 0;
+        assert(i9100_mali_bo_register(&bt, &vm, next_gpu_va, page_pas, pages,
+                                      I9100_MALI_VM_RW_UNCACHED, &bo_handle) == I9100_MALI_OK);
+        assert(bo_handle != 0U);
+        next_gpu_va += pages * 4096U + 4096U;
+    }
+}
+
 int main(void)
 {
     test_abi_and_import_iosurface();
     test_4pp_hilbert_and_bridge();
     test_shim_blob_and_diag();
     test_swapmeta_ios6_and_retina720();
+    test_wave44a_surface_page_extraction_and_import();
     printf("PASS_C_MALI_GL_G1\n");
     return 0;
 }
@@ -418,6 +480,10 @@ def verify_sources_and_blob():
     assert 'accel->setProperty("IOGLESBundleName", "IMGSGX535GLDriver")' in disp
     assert "ios7i9100_display_lookup_surface_pages" in disp
     assert "i9100_swapmeta_resolve_ios6" in disp
+    assert "addr64_t kvtophys(vm_offset_t va);" in disp
+    assert "surface_id == primarySurfaceID && primaryPixels && primaryBytes" in disp
+    assert "segLen < 4096U" not in disp, "stale segLen < 4096U rejects non-4KiB-multiple IOSurfaces"
+    assert "(pa & 4095ULL)" not in disp, "stale (pa & 4095ULL) rejects unaligned userBuffer IOSurfaces"
 
     # 3. Verify leo_cow staging in bsd/kern/bsd_init.c
     binit = BSD_INIT.read_text(encoding="utf-8")

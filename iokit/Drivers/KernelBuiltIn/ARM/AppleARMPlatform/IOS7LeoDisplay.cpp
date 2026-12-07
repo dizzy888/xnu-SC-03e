@@ -68,6 +68,7 @@ int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
                                            uint32_t *out_phys_base,
                                            void **out_retained_desc);
 #include <vm/pmap.h>
+addr64_t kvtophys(vm_offset_t va);
 void pmap_set_cache_attributes(ppnum_t, unsigned int);
 boolean_t PE_parse_boot_argn(const char *, void *, int);
 #include "i9100_mali_v2.h"
@@ -322,6 +323,11 @@ extern "C" int ios7i9100_display_set_surface_zc(uint32_t surface_id,uint32_t phy
     if (!primaryLock || !surface_id) return 0;
     int ok = 0;
     IOLockLock(primaryLock);
+    if (surface_id == primarySurfaceID && primaryPixels) {
+        ok = 1;
+        IOLockUnlock(primaryLock);
+        return ok;
+    }
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
         IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
         if (v->id == surface_id && v->references) {
@@ -352,28 +358,54 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
         return 0;
     int ok = 0;
     IOLockLock(primaryLock);
-    for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
-        IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
-        if (v->id == surface_id && v->references && v->pixels && v->allocationSize) {
-            uint32_t allocAligned = (v->allocationSize + 4095U) & ~4095U;
-            uint32_t neededPages = allocAligned >> 12;
-            if (neededPages == 0U || neededPages > max_pages) {
+    IOS7LabOffscreenSurface *matchedOff = 0;
+    IOMemoryDescriptor *targetPixels = 0;
+    IOMemoryMap *targetKernelPixels = 0;
+    uint32_t targetW = 0, targetH = 0, targetRow = 0, targetAlloc = 0;
+    if (surface_id == primarySurfaceID && primaryPixels && primaryBytes) {
+        targetPixels = primaryPixels;
+        targetKernelPixels = primaryKernelPixels;
+        targetW = leoWidth;
+        targetH = leoHeight;
+        targetRow = leoRow;
+        targetAlloc = primaryBytes;
+    } else {
+        for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
+            IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
+            if (v->id == surface_id && v->references && v->pixels && v->allocationSize) {
+                matchedOff = v;
+                targetPixels = v->pixels;
+                targetKernelPixels = v->kernelPixels;
+                targetW = v->width;
+                targetH = v->height;
+                targetRow = v->rowBytes;
+                targetAlloc = v->allocationSize;
                 break;
             }
-            uint32_t p = 0;
-            uint32_t firstPa = 0;
-            bool pagesOk = true;
-            while (p < neededPages) {
-                IOByteCount segLen = 0;
-                addr64_t pa = v->pixels->getPhysicalSegment((IOByteCount)(p * 4096U), &segLen);
-                if (!pa || pa > 0xFFFFFFFFULL || (pa & 4095ULL) || segLen < 4096U) {
-                    pagesOk = false;
-                    break;
-                }
-                uint32_t segPages = (uint32_t)(segLen >> 12);
-                if (segPages == 0U) segPages = 1U;
-                for (uint32_t k = 0; k < segPages && p < neededPages; k++, p++) {
-                    uint32_t pagePa = (uint32_t)(pa + (uint64_t)k * 4096ULL);
+        }
+    }
+    if (targetPixels && targetAlloc) {
+        uint32_t p = 0;
+        uint32_t firstPa = 0;
+        bool pagesOk = false;
+        /* Primary path: walk already-mapped kernelPixels via kvtophys().
+         * Handles arbitrary non-4KiB-multiple allocationSize (e.g. 33768B/39928B),
+         * non-page-aligned userBuffer client images, and unwired IOBufferMemoryDescriptor
+         * (primaryPixels / fullscreen 720x1200) without risking IOGMD not-wired panics. */
+        if (targetKernelPixels && targetKernelPixels->getAddress()) {
+            vm_offset_t kvaStart = (vm_offset_t)targetKernelPixels->getAddress();
+            vm_offset_t vaPageStart = kvaStart & ~(vm_offset_t)4095U;
+            vm_offset_t vaPageEnd = (kvaStart + (vm_offset_t)targetAlloc + 4095U) & ~(vm_offset_t)4095U;
+            uint32_t neededPages = (vaPageEnd > vaPageStart) ? (uint32_t)((vaPageEnd - vaPageStart) >> 12) : 0U;
+            if (neededPages > 0U && neededPages <= max_pages) {
+                pagesOk = true;
+                for (p = 0; p < neededPages; p++) {
+                    addr64_t pa = kvtophys(vaPageStart + (vm_offset_t)p * 4096U);
+                    if (!pa || pa > 0xFFFFFFFFULL) {
+                        pagesOk = false;
+                        break;
+                    }
+                    uint32_t pagePa = (uint32_t)(pa & ~4095ULL);
                     if (p == 0U) firstPa = pagePa;
                     if (mark_scanout_nc) {
                         pmap_set_cache_attributes((ppnum_t)(pagePa >> 12),
@@ -382,22 +414,62 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
                     out_page_pas[p] = pagePa;
                 }
             }
-            if (pagesOk && p == neededPages) {
-                if (mark_scanout_nc) {
-                    v->scanoutNonCacheable = true;
-                    if (!v->scanoutPhysical)
-                        v->scanoutPhysical = firstPa;
+        }
+        /* Fallback path: byte-stepped getPhysicalSegment() allowing sub-page tail
+         * segments (segLen >= 1) and non-page-aligned userBuffer starts. */
+        if (!pagesOk) {
+            p = 0;
+            firstPa = 0;
+            pagesOk = true;
+            IOByteCount byteOff = 0;
+            while (byteOff < (IOByteCount)targetAlloc) {
+                IOByteCount segLen = 0;
+                addr64_t pa = targetPixels->getPhysicalSegment(byteOff, &segLen);
+                if (!pa || pa > 0xFFFFFFFFULL || segLen == 0U) {
+                    pagesOk = false;
+                    break;
                 }
-                *out_page_count = neededPages;
-                if (out_width) *out_width = v->width;
-                if (out_height) *out_height = v->height;
-                if (out_stride) *out_stride = v->rowBytes;
-                if (out_alloc_bytes) *out_alloc_bytes = v->allocationSize;
-                if (out_phys_base) *out_phys_base = firstPa;
-                if (out_retained_desc) { v->pixels->retain(); *out_retained_desc = v->pixels; }
-                ok = 1;
+                uint32_t remAlloc = targetAlloc - (uint32_t)byteOff;
+                uint32_t remSeg = (segLen > (IOByteCount)remAlloc) ? remAlloc : (uint32_t)segLen;
+                uint32_t curPa = (uint32_t)pa;
+                while (remSeg > 0U) {
+                    uint32_t pagePa = curPa & ~4095U;
+                    uint32_t inPageOff = curPa & 4095U;
+                    uint32_t chunk = 4096U - inPageOff;
+                    if (chunk > remSeg) chunk = remSeg;
+                    if (p == 0U || out_page_pas[p - 1U] != pagePa) {
+                        if (p >= max_pages) {
+                            pagesOk = false;
+                            break;
+                        }
+                        if (p == 0U) firstPa = pagePa;
+                        if (mark_scanout_nc) {
+                            pmap_set_cache_attributes((ppnum_t)(pagePa >> 12),
+                                VM_MEM_COHERENT | VM_MEM_NOT_CACHEABLE | VM_MEM_GUARDED);
+                        }
+                        out_page_pas[p++] = pagePa;
+                    }
+                    curPa += chunk;
+                    remSeg -= chunk;
+                }
+                if (!pagesOk) break;
+                byteOff += segLen;
             }
-            break;
+        }
+        if (pagesOk && p > 0U) {
+            if (mark_scanout_nc && matchedOff) {
+                matchedOff->scanoutNonCacheable = true;
+                if (!matchedOff->scanoutPhysical)
+                    matchedOff->scanoutPhysical = firstPa;
+            }
+            *out_page_count = p;
+            if (out_width) *out_width = targetW;
+            if (out_height) *out_height = targetH;
+            if (out_stride) *out_stride = targetRow;
+            if (out_alloc_bytes) *out_alloc_bytes = targetAlloc;
+            if (out_phys_base) *out_phys_base = firstPa;
+            if (out_retained_desc) { targetPixels->retain(); *out_retained_desc = targetPixels; }
+            ok = 1;
         }
     }
     IOLockUnlock(primaryLock);

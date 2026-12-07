@@ -48,16 +48,22 @@ extern "C" {
 
 /* Exynos 4210 Samsung TrustZone SMC_CMD_CPU1BOOT (-4) */
 #define I9100_SMC_CMD_CPU1BOOT          0xFFFFFFFCU
+/* Diagnostic smc_ret when MVBAR+0x08 is unmapped in XNU MMU (e.g. Secure SVC SBL MVBAR=0x74066b40) */
+#define I9100_SMC_RET_UNMAPPED_MVBAR    0xDEAD0005U
+/* ARMv7 XNU kernel VA lower bound for cache maintenance VA validation */
+#define I9100_SMP_VA_MIN_KERNEL         0x80000000U
 
 /* Exynos 4210 PMU INFORM6/7 persistent stage markers (survive warm reset into _i9100_previous_boot) */
 #define I9100_SMP_PMU_INFORM_PA         0x10020000U
 #define I9100_SMP_PMU_INFORM_SIZE       0x00001000U
+#define I9100_SMP_PMU_INFORM5_OFF       0x814U
 #define I9100_SMP_PMU_INFORM6_OFF       0x818U
 #define I9100_SMP_PMU_INFORM7_OFF       0x81CU
 #define I9100_SMP_TRACE_PREFIX          0x77660000U
 #define I9100_SMP_TRACE_STAGE_NS_SYSRAM 0x00C1U
 #define I9100_SMP_TRACE_STAGE_SMC_ENTER 0x00C2U
 #define I9100_SMP_TRACE_STAGE_SMC_EXIT  0x00C3U
+#define I9100_SMP_TRACE_STAGE_SMC_SKIP  0x00C4U
 
 /* Exynos 4210 GIC Distributor SGI0 -> CPU1 */
 #define I9100_SMP_GIC_DIST_PA           0x10490000U

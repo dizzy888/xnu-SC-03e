@@ -210,10 +210,16 @@ static struct {
     uint32_t smc_last_cmd;
     uint32_t smc_last_arg1;
     uint32_t smc_ret_val;
+    uint32_t mvbar;
+    uint32_t mvbar_mapped;
+    uintptr_t bad_va_reject;
+    uint32_t inform5_last;
     uint32_t inform6_last;
     uint32_t inform7_last;
     uint32_t inform6_history[8];
     uint32_t inform6_count;
+    uint32_t va_check_calls;
+    uint32_t va_check_rejects;
 } M;
 
 static void reset_mock(void)
@@ -229,6 +235,8 @@ static void reset_mock(void)
     M.cpu1_magic_write = I9100_SMP_CPU1_MAGIC;
     M.cpu1_mpidr_write = 0x80000001U;
     M.cpu1_actlr_write = 0x00000041U;
+    M.mvbar = 0xFFFF0000U;
+    M.mvbar_mapped = 1U;
 }
 
 int i9100_smp_mock_parse_boot_arg(const char *name, uint32_t *val)
@@ -308,7 +316,9 @@ void i9100_smp_mock_w32(uintptr_t base, uint32_t off, uint32_t val)
         }
         M.sysram_writes++;
     } else if (pa == I9100_SMP_PMU_INFORM_PA) {
-        if (off == I9100_SMP_PMU_INFORM6_OFF) {
+        if (off == I9100_SMP_PMU_INFORM5_OFF) {
+            M.inform5_last = val;
+        } else if (off == I9100_SMP_PMU_INFORM6_OFF) {
             M.inform6_last = val;
             if (M.inform6_count < 8U)
                 M.inform6_history[M.inform6_count++] = val;
@@ -342,8 +352,30 @@ void i9100_smp_mock_dsb(void) {}
 void i9100_smp_mock_isb(void) {}
 void i9100_smp_mock_sev(void) { M.sev_calls++; }
 uint32_t i9100_smp_mock_kvtophys(uintptr_t va) { (void)va; return 0x42000000U; }
-void i9100_smp_mock_clean_range(uintptr_t va, uint32_t pa, uint32_t len) { (void)va; (void)pa; (void)len; M.clean_calls++; }
-void i9100_smp_mock_inv_range(uintptr_t va, uint32_t pa, uint32_t len) { (void)va; (void)pa; (void)len; M.inv_calls++; }
+uint32_t i9100_smp_mock_read_mvbar(void) { return M.mvbar; }
+int i9100_smp_mock_va_is_mapped(uintptr_t va)
+{
+    M.va_check_calls++;
+    if (va == 0U || va == 0x74066b48U || (M.bad_va_reject && va == M.bad_va_reject)) {
+        M.va_check_rejects++;
+        return 0;
+    }
+    if (va == (uintptr_t)(M.mvbar + 0x08U) && !M.mvbar_mapped) {
+        M.va_check_rejects++;
+        return 0;
+    }
+    return 1;
+}
+void i9100_smp_mock_clean_range(uintptr_t va, uint32_t pa, uint32_t len)
+{
+    assert(va != 0U && va != 0x74066b48U && pa != 0U && len > 0U);
+    M.clean_calls++;
+}
+void i9100_smp_mock_inv_range(uintptr_t va, uint32_t pa, uint32_t len)
+{
+    assert(va != 0U && va != 0x74066b48U && pa != 0U && len > 0U);
+    M.inv_calls++;
+}
 
 uint32_t i9100_smp_mock_smc(uint32_t cmd, uint32_t arg1, uint32_t arg2, uint32_t arg3)
 {
@@ -636,7 +668,47 @@ int main(void)
     assert(M.gic_ctrl == 0U);
     assert(i9100_smp_diag.cpu1_heartbeat == 1U && i9100_smp_diag.cpu1_magic == I9100_SMP_CPU1_MAGIC);
 
-    puts("PASS check_i9100_smp: 16/16 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM-0x0203F01C/PMU/GIC-enable-restore/StepA+B+C-SMC_CMD_CPU1BOOT/INFORM6-trace/heartbeat/50ms-timeout, ARMv7 trampoline disasm, hw_lock high-31-bit, Wave 41A pmap/TTBR/vec/IS gates)");
+    /* Case 17 (Wave 44A): Real-silicon regression — SBL physical MVBAR=0x74066b40
+     * makes MVBAR+0x08 (0x74066b48) unmapped under XNU MMU; Step C2 must skip smc #0
+     * cleanly, write INFORM5=tramp_pa, record INFORM6=0x776600C4 + INFORM7=mvbar,
+     * set smc_ret=I9100_SMC_RET_UNMAPPED_MVBAR, and never fault. */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.pmu_status = 0x00030003U;
+    M.mct_step = 300000U;
+    M.mvbar = 0x74066b40U;
+    M.mvbar_mapped = 0U;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.smc_attempted == 0U && M.smc_calls == 0U);
+    assert(i9100_smp_diag.smc_ret == I9100_SMC_RET_UNMAPPED_MVBAR);
+    assert(M.inform5_last == 0x42000000U);
+    assert(M.inform6_count == 2U);
+    assert(M.inform6_history[0] == (I9100_SMP_TRACE_PREFIX | I9100_SMP_TRACE_STAGE_NS_SYSRAM));
+    assert(M.inform6_history[1] == (I9100_SMP_TRACE_PREFIX | I9100_SMP_TRACE_STAGE_SMC_SKIP));
+    assert(M.inform7_last == 0x74066b40U);
+    assert(M.va_check_rejects >= 1U);
+    assert(M.clean_calls >= 3U && M.inv_calls >= 1U);
+    assert(M.gic_ctrl == 0U);
+
+    /* Case 18 (Wave 44A): Verify smp_clean_range/smp_inv_range VA guard rejects unmapped VA */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.mct_step = 600000U;
+    M.mvbar = 0x74066b40U;
+    M.mvbar_mapped = 0U;
+    assert(i9100_smp_mock_va_is_mapped(0x74066b48U) == 0);
+    assert(i9100_smp_mock_va_is_mapped(0U) == 0);
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_CPU1_WAKE_TIMEOUT);
+    assert(M.smc_calls == 0U && M.clean_calls > 0U && M.inv_calls > 0U);
+
+    puts("PASS check_i9100_smp: 18/18 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM-0x0203F01C/INFORM5/PMU/GIC-enable-restore/StepA+B+C-SMC_CMD_CPU1BOOT/MVBAR-0x74066b48-unmapped-guard/VA-cache-guard/INFORM6-trace/heartbeat/50ms-timeout, ARMv7 trampoline disasm, hw_lock high-31-bit, Wave 41A pmap/TTBR/vec/IS gates)");
     return 0;
 }
 """

@@ -23,6 +23,8 @@ extern void i9100_smp_mock_clean_range(uintptr_t va, uint32_t pa, uint32_t len);
 extern void i9100_smp_mock_inv_range(uintptr_t va, uint32_t pa, uint32_t len);
 extern void i9100_smp_mock_on_poll(struct i9100_smp_cpu1_mailbox *mbox, uint32_t iter);
 extern uint32_t i9100_smp_mock_smc(uint32_t cmd, uint32_t arg1, uint32_t arg2, uint32_t arg3);
+extern uint32_t i9100_smp_mock_read_mvbar(void);
+extern int i9100_smp_mock_va_is_mapped(uintptr_t va);
 #define smp_kprintf(...) ((void)0)
 #else
 #include <mach/vm_param.h>
@@ -194,8 +196,47 @@ static inline uint32_t smp_kvtophys(uintptr_t va)
 #endif
 }
 
+static inline uint32_t smp_read_mvbar(void)
+{
+#if defined(I9100_SMP_HOST_TEST)
+	return i9100_smp_mock_read_mvbar();
+#elif defined(__arm__)
+	uint32_t val;
+	__asm__ __volatile__("mrc p15, 0, %0, c12, c0, 1" : "=r"(val));
+	return val;
+#else
+	return 0U;
+#endif
+}
+
+static int smp_va_is_mapped(uintptr_t va)
+{
+#if defined(I9100_SMP_HOST_TEST)
+	return i9100_smp_mock_va_is_mapped(va);
+#elif defined(__arm__)
+	uint32_t cpsr, par;
+	if (va < (uintptr_t)I9100_SMP_VA_MIN_KERNEL)
+		return 0;
+	__asm__ __volatile__(
+		"mrs %0, cpsr\n\t"
+		"cpsid if\n\t"
+		"mcr p15, 0, %2, c7, c8, 0\n\t"
+		"isb sy\n\t"
+		"mrc p15, 0, %1, c7, c4, 0\n\t"
+		"msr cpsr_c, %0"
+		: "=&r"(cpsr), "=&r"(par)
+		: "r"((uint32_t)va)
+		: "memory");
+	return ((par & 1U) == 0U) ? 1 : 0;
+#else
+	return (va != 0U) ? 1 : 0;
+#endif
+}
+
 static inline void smp_clean_range(uintptr_t va, uint32_t pa, uint32_t len)
 {
+	if (len == 0U || !smp_va_is_mapped(va))
+		return;
 #if defined(I9100_SMP_HOST_TEST)
 	i9100_smp_mock_clean_range(va, pa, len);
 #else
@@ -206,6 +247,8 @@ static inline void smp_clean_range(uintptr_t va, uint32_t pa, uint32_t len)
 
 static inline void smp_inv_range(uintptr_t va, uint32_t pa, uint32_t len)
 {
+	if (len == 0U || !smp_va_is_mapped(va))
+		return;
 #if defined(I9100_SMP_HOST_TEST)
 	i9100_smp_mock_inv_range(va, pa, len);
 #else
@@ -667,6 +710,7 @@ void i9100_smp_stage2_wake_cpu1(void)
 		/* Sub-step C2: If still asleep, ensure Core 1 is powered on and invoke SMC_CMD_CPU1BOOT (-4). */
 		if (!awake) {
 			uint32_t cur_pmu = smp_r32(pmu_base, I9100_PMU_ARM_CORE1_STATUS);
+			uint32_t mvbar;
 			uint32_t smc_ret;
 			if ((cur_pmu & I9100_PMU_CORE_LOCAL_PWR_EN) != I9100_PMU_CORE_LOCAL_PWR_EN) {
 				uint32_t p;
@@ -685,15 +729,35 @@ void i9100_smp_stage2_wake_cpu1(void)
 				smp_dsb();
 				i9100_smp_diag.ns_sysram_readback = smp_r32(ns_va, I9100_SYSRAM_NS_BOOT_OFF);
 			}
+			if (inform_base) {
+				smp_w32(inform_base, I9100_SMP_PMU_INFORM5_OFF, tramp_pa);
+				smp_dsb();
+			}
 			smp_clean_range((uintptr_t)i9100_smp_cpu1_page, tramp_pa,
 			                I9100_SMP_CPU1_MAILBOX_OFF + sizeof(*mbox));
 			smp_dsb();
 
-			smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_ENTER, I9100_SMC_CMD_CPU1BOOT);
-			i9100_smp_diag.smc_attempted = 1U;
-			smc_ret = smp_exynos_smc(I9100_SMC_CMD_CPU1BOOT, 1U, 0U, 0U);
-			i9100_smp_diag.smc_ret = smc_ret;
-			smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_EXIT, smc_ret);
+			/*
+			 * Wave 44A: Guard SMC_CMD_CPU1BOOT against unmapped MVBAR+0x08.
+			 * In Secure SVC mode with SBL's physical MVBAR (e.g. 0x74066b40),
+			 * executing `smc #0` under XNU's MMU fetches MVBAR+0x08 (0x74066b48)
+			 * and synchronously takes a Section Translation Prefetch Abort
+			 * (PC=IFAR=0x74066b48, IFSR=0x5) while LR_svc still holds the prior
+			 * bl smp_clean_range return address. Verify MVBAR+0x08 translation
+			 * via ATS1CPR before invoking `smc #0`.
+			 */
+			mvbar = smp_read_mvbar();
+			if (smp_va_is_mapped((uintptr_t)(mvbar + 0x08U))) {
+				smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_ENTER, I9100_SMC_CMD_CPU1BOOT);
+				i9100_smp_diag.smc_attempted = 1U;
+				smc_ret = smp_exynos_smc(I9100_SMC_CMD_CPU1BOOT, 1U, 0U, 0U);
+				i9100_smp_diag.smc_ret = smc_ret;
+				smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_EXIT, smc_ret);
+			} else {
+				i9100_smp_diag.smc_attempted = 0U;
+				i9100_smp_diag.smc_ret = I9100_SMC_RET_UNMAPPED_MVBAR;
+				smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_SKIP, mvbar);
+			}
 
 			smp_signal_cpu1(gic_base);
 			awake = smp_poll_cpu1_mailbox(mbox, mbox_pa, mct_base, &c_smc_polls);
