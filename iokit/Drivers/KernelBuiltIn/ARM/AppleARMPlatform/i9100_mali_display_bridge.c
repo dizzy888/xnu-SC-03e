@@ -325,9 +325,17 @@ int i9100_mali_bridge_bind_scanout(struct i9100_mali_display_bridge *bridge,
     idx = i9100_mali_bridge_find_by_surface(bridge, surface_id);
     if (idx != I9100_MALI_BRIDGE_INVALID_SLOT) {
         if (bridge->slots[idx].in_scanout) {
-            if (bridge->slots[idx].bo_handle != bo_handle)
-                return I9100_MALI_BRIDGE_ERR_BUSY;
-            already_pinned = 1;
+            if (bridge->slots[idx].bo_handle != bo_handle) {
+                uint32_t old_bo = bridge->slots[idx].bo_handle;
+                uint64_t old_rel = bridge->slots[idx].release_fence;
+                bridge->slots[idx].in_scanout = 0U;
+                bridge->slots[idx].bo_handle = 0U;
+                if (bridge->active_scanout_count > 0U)
+                    bridge->active_scanout_count--;
+                bridge_unpin_bo(bridge, old_bo, surface_id, old_rel);
+            } else {
+                already_pinned = 1;
+            }
         }
     } else {
         for (i = 0U; i < I9100_MALI_BRIDGE_MAX_SLOTS; i++) {
@@ -339,8 +347,25 @@ int i9100_mali_bridge_bind_scanout(struct i9100_mali_display_bridge *bridge,
                 recycle_idx = i;
         }
         idx = (free_idx != I9100_MALI_BRIDGE_INVALID_SLOT) ? free_idx : recycle_idx;
-        if (idx == I9100_MALI_BRIDGE_INVALID_SLOT)
-            return I9100_MALI_BRIDGE_ERR_FULL;
+        if (idx == I9100_MALI_BRIDGE_INVALID_SLOT) {
+            uint32_t oldest_idx = 0U;
+            for (i = 1U; i < I9100_MALI_BRIDGE_MAX_SLOTS; i++) {
+                if (bridge->slots[i].acquire_fence < bridge->slots[oldest_idx].acquire_fence)
+                    oldest_idx = i;
+            }
+            {
+                uint32_t old_sid = bridge->slots[oldest_idx].surface_id;
+                uint32_t old_bo = bridge->slots[oldest_idx].bo_handle;
+                uint64_t old_rel = bridge->slots[oldest_idx].release_fence;
+                bridge->slots[oldest_idx].in_scanout = 0U;
+                bridge->slots[oldest_idx].bo_handle = 0U;
+                bridge->slots[oldest_idx].surface_id = 0U;
+                if (bridge->active_scanout_count > 0U)
+                    bridge->active_scanout_count--;
+                bridge_unpin_bo(bridge, old_bo, old_sid, old_rel);
+            }
+            idx = oldest_idx;
+        }
     }
 
     if (!already_pinned) {

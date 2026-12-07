@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
 EXPECTED_BLOB_SIZE = 58940
-EXPECTED_BLOB_SHA256 = "e866450132c6a20ae37c5aac547b25165edec6f98d7bdcef4cf2eab5eabd0726"
+EXPECTED_BLOB_SHA256 = "d6f4f56392020d9b5a107ceeabfb1d37512c92cbccd34aa9e27dd235e51863c3"
 
 HARNESS = r'''
 #include <assert.h>
@@ -466,6 +466,66 @@ static void test_wave44a_surface_page_extraction_and_import(void)
     }
 }
 
+static void test_wave55b_bridge_recycle_and_32quad_arena(void)
+{
+    static uint32_t pd[1024] __attribute__((aligned(4096)));
+    static uint32_t pts[4][1024] __attribute__((aligned(4096)));
+    volatile uint32_t *pt_cpus[4] = {pts[0], pts[1], pts[2], pts[3]};
+    uint32_t pt_pas[4] = {0x42001000U, 0x42002000U, 0x42003000U, 0x42004000U};
+    struct i9100_mali_vm vm;
+    struct i9100_mali_bo_table bt;
+    struct i9100_mali_display_bridge bridge;
+    struct i9100_mali_bridge_config bcfg;
+    uint32_t bo1 = 0, bo2 = 0;
+    uint32_t p1 = 0x51000000U, p2 = 0x52000000U;
+
+    assert(I9100_MALI_BRIDGE_MAX_SLOTS == 32U);
+    assert(i9100_mali_vm_init(&vm, pd, 0x42000000U, pt_cpus, pt_pas, 4U) == I9100_MALI_OK);
+    i9100_mali_bo_table_init(&bt);
+    assert(i9100_mali_bo_register(&bt, &vm, 0x02000000U, &p1, 1U, I9100_MALI_VM_RW_UNCACHED, &bo1) == I9100_MALI_OK);
+    assert(i9100_mali_bo_register(&bt, &vm, 0x02002000U, &p2, 1U, I9100_MALI_VM_RW_UNCACHED, &bo2) == I9100_MALI_OK);
+
+    memset(&bcfg, 0, sizeof(bcfg));
+    bcfg.bo_table = &bt;
+    bcfg.vm = &vm;
+    bcfg.set_surface_zc = mock_set_surface_zc;
+    assert(i9100_mali_bridge_init(&bridge, &bcfg) == I9100_MALI_BRIDGE_OK);
+
+    for (uint32_t s = 1U; s <= 35U; s++) {
+        assert(i9100_mali_bridge_bind_scanout(&bridge, s, bo1, p1, (uint64_t)s, (uint64_t)s, 1U) == I9100_MALI_BRIDGE_OK);
+    }
+    assert(bridge.active_scanout_count <= I9100_MALI_BRIDGE_MAX_SLOTS);
+
+    assert(i9100_mali_bridge_bind_scanout(&bridge, 35U, bo2, p2, 36ULL, 36ULL, 1U) == I9100_MALI_BRIDGE_OK);
+    assert(g_disp_bound_sid == 35U && g_disp_bound_phys == p2);
+    i9100_mali_bridge_detach(&bridge);
+
+    struct i9100_mali_quad_desc qds[32];
+    memset(qds, 0, sizeof(qds));
+    for (uint32_t i = 0U; i < 32U; i++) {
+        qds[i].dst_x = 0.0f; qds[i].dst_y = 0.0f; qds[i].dst_w = 64.0f; qds[i].dst_h = 64.0f;
+        qds[i].u0 = 0.0f; qds[i].v0 = 0.0f; qds[i].u1 = 64.0f; qds[i].v1 = 64.0f;
+        qds[i].tex_width = 64U; qds[i].tex_height = 64U;
+        qds[i].uv_in_pixels = 1U;
+        qds[i].rsw_va = 0x01000800U + i * 64U;
+    }
+    static float pos_in[32 * 24], uv_in[32 * 24];
+    static uint32_t vs_cmd[64], plbu_cmd[900], attr_in[4], attr_out[4];
+    struct i9100_mali_quad_batch_addrs addrs = {
+        0x01000100U, 0x01000080U,
+        0x01001000U, 0x01002000U, 0x01003000U, 0x01004000U,
+        0x01000140U, 0x01000160U
+    };
+    struct i9100_mali_quad_batch_out qout = {0};
+    qout.pos_in = pos_in; qout.pos_in_cap = 32U * 24U;
+    qout.uv_in = uv_in; qout.uv_in_cap = 32U * 24U;
+    qout.attr_in = attr_in; qout.attr_out = attr_out;
+    qout.vs_cmd = vs_cmd; qout.vs_cmd_cap = 64U;
+    qout.plbu_cmd = plbu_cmd; qout.plbu_cmd_cap = 900U;
+    assert(i9100_mali_emit_quad_batch(720U, 1200U, qds, 32U, &addrs, &qout) == I9100_MALI_QUAD_OK);
+    assert(qout.vs_cmd_words <= 64U);
+}
+
 int main(void)
 {
     test_abi_and_import_iosurface();
@@ -473,6 +533,7 @@ int main(void)
     test_shim_blob_and_diag();
     test_swapmeta_ios6_and_retina720();
     test_wave44a_surface_page_extraction_and_import();
+    test_wave55b_bridge_recycle_and_32quad_arena();
     printf("PASS_C_MALI_GL_G1\n");
     return 0;
 }
@@ -531,6 +592,8 @@ def verify_sources_and_blob():
     assert "I9100_MALI_SELECTOR_BIND_SCANOUT" in mali_cpp
     assert "i9100_mali_v2_exec_4pp" in mali_cpp
     assert "i9100_mali_bridge_bind_scanout" in mali_cpp
+    assert "allocV2GpuVaLocked" in mali_cpp
+    assert "V2_OFF_UV_OUT       0x04000U" in mali_cpp
 
 def main():
     verify_sources_and_blob()
@@ -553,7 +616,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 58940B blob + Wave 53B ret0/vtx-arena/bind_scanout verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 58940B blob + Wave 55B bridge-recycle/32quad-arena verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

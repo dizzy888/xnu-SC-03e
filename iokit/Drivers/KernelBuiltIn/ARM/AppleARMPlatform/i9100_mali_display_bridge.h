@@ -15,7 +15,7 @@ extern "C" {
  *  ios7i9100_display_set_surface_zc).
  */
 
-#define I9100_MALI_BRIDGE_MAX_SLOTS          8U
+#define I9100_MALI_BRIDGE_MAX_SLOTS          32U
 #define I9100_MALI_BRIDGE_ALIGN_MASK         63U
 #define I9100_MALI_BRIDGE_INVALID_SLOT       0xFFFFFFFFu
 #define I9100_MALI_BRIDGE_DEFAULT_TIMEOUT_MS 50U
