@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 59596
-EXPECTED_BLOB_SHA256 = "9cae2178ab55b608aa39857972afe3e1d2823ea14acfbe323e90c99b6d5fe328"
+EXPECTED_BLOB_SIZE = 59600
+EXPECTED_BLOB_SHA256 = "3003829bd14b9b1c10976f54619eb21e62eb21b8a7f02c2096fa8f8dc90f6736"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 59596U);
+    assert(drv != NULL && drv_len == 59600U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 59596U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 59600U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
 }
 
@@ -582,6 +582,12 @@ def verify_sources_and_blob():
     assert b"_gldGetInteger\x00" in raw and b"_gldSetInteger\x00" in raw, "_gldGet/SetInteger missing from blob"
     assert b"_gldCreateSampler\x00" in raw and b"_gldDestroySampler\x00" in raw, "_gldCreate/DestroySampler missing from blob"
     assert b"_gldDestroyContext\x00" in raw, "_gldDestroyContext export missing from blob"
+    # Wave 65B: Verify pipeline-program / dispatch / VAO exports exist in blob (GLEngine!0x324f5c08 fix)
+    assert b"_gldCreatePipelineProgram\x00" in raw, "_gldCreatePipelineProgram export missing from blob"
+    assert b"_gldGetPipelineProgramInfo\x00" in raw, "_gldGetPipelineProgramInfo export missing from blob"
+    assert b"_gldUpdateDispatch\x00" in raw, "_gldUpdateDispatch export missing from blob"
+    assert b"_gldCreateVertexArray\x00" in raw, "_gldCreateVertexArray export missing from blob"
+    assert b"_gldCreateProgram\x00" in raw, "_gldCreateProgram export missing from blob"
 
     # 2. Verify mali_gl_shim=0/1 gating in IOS7LeoDisplay.cpp
     disp = (DRV / "IOS7LeoDisplay.cpp").read_text(encoding="utf-8")
@@ -637,7 +643,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 59596B blob + Wave 55B/61B/62B/64B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 59600B blob + Wave 55B/61B/62B/64B/65B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":
