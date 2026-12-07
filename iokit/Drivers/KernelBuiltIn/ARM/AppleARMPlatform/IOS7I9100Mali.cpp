@@ -83,6 +83,7 @@ public:
  IOReturn handleV2Submit(const i9100_mali_v2_submit_req_t *,i9100_mali_v2_submit_reply_t *);
  IOReturn handleV2QueryFence(const i9100_mali_v2_query_fence_req_t *,i9100_mali_v2_query_fence_reply_t *);
  IOReturn handleV2BindScanout(const i9100_mali_v2_bind_scanout_req_t *,i9100_mali_v2_bind_scanout_reply_t *);
+ IOReturn handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *,i9100_mali_v2_gl_probe_reply_t *);
 };
 OSDefineMetaClassAndStructors(IOS7I9100Mali,IOService)
 bool IOS7I9100Mali::init(void)
@@ -464,6 +465,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   v2BoStrides[slot]=req->stride;v2BoPhys[slot]=(uint32_t)pa;v2BoGpuVas[slot]=gpuVa;
   v2BoSurfaceIds[slot]=0U;v2BoImported[slot]=false;
   rep->status=I9100_MALI_V2_OK;rep->bo_handle=handle;
+  i9100_mali_gl_shim_diag.bo_create_ok++;
   rep->stride=req->stride;rep->size_bytes=allocBytes;
  }else if(req->op==I9100_MALI_BO_OP_IMPORT_IOSURFACE){
   /* Reuse already-imported IOSurface BO slot to avoid exhausting the 64-BO table
@@ -483,10 +485,10 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
    if(!v2BoHandles[i]){slot=(int)i;break;}
   }
-  if(slot<0){rep->status=I9100_MALI_V2_ERR_TOO_LARGE;IOLockUnlock(submitLock);return kIOReturnSuccess;}
+  if(slot<0){rep->status=I9100_MALI_V2_ERR_TOO_LARGE;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;}
   const uint32_t kMaxImportPages=4096U;
   uint32_t *pagePas=(uint32_t *)IOMalloc(kMaxImportPages*sizeof(uint32_t));
-  if(!pagePas){rep->status=I9100_MALI_V2_ERR_HW_FAIL;IOLockUnlock(submitLock);return kIOReturnSuccess;}
+  if(!pagePas){rep->status=I9100_MALI_V2_ERR_HW_FAIL;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;}
   uint32_t pageCount=0,surfW=0,surfH=0,surfStride=0,surfBytes=0,physBase=0;
   void *retainedDesc=0;
   uint32_t markScanoutNc=(req->flags & I9100_MALI_BO_FLAG_IOSURFACE_SCANOUT)?1U:0U;
@@ -494,13 +496,13 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
    pagePas,kMaxImportPages,&pageCount,&surfW,&surfH,&surfStride,&surfBytes,&physBase,&retainedDesc);
   if(!found || pageCount==0U){
    IOFree(pagePas,kMaxImportPages*sizeof(uint32_t));
-   rep->status=I9100_MALI_V2_ERR_BAD_SURFACE_ID;IOLockUnlock(submitLock);return kIOReturnSuccess;
+   rep->status=I9100_MALI_V2_ERR_BAD_SURFACE_ID;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
   uint32_t allocBytes=pageCount*I9100_MALI_PAGE_SIZE;
   if(allocBytes<resolvedBytes){
    IOFree(pagePas,kMaxImportPages*sizeof(uint32_t));
    if(retainedDesc)((IOMemoryDescriptor *)retainedDesc)->release();
-   rep->status=I9100_MALI_V2_ERR_BAD_SIZE;IOLockUnlock(submitLock);return kIOReturnSuccess;
+   rep->status=I9100_MALI_V2_ERR_BAD_SIZE;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
   uint32_t gpuVa=v2NextGpuVa;
   uint32_t handle=0;
@@ -508,7 +510,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   IOFree(pagePas,kMaxImportPages*sizeof(uint32_t));
   if(rc!=I9100_MALI_OK){
    if(retainedDesc)((IOMemoryDescriptor *)retainedDesc)->release();
-   rep->status=I9100_MALI_V2_ERR_HW_FAIL;IOLockUnlock(submitLock);return kIOReturnSuccess;
+   rep->status=I9100_MALI_V2_ERR_HW_FAIL;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
   v2NextGpuVa=gpuVa+allocBytes+I9100_MALI_PAGE_SIZE;
   v2BoDescs[slot]=(IOBufferMemoryDescriptor *)retainedDesc;
@@ -547,9 +549,9 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  bzero(rep,sizeof(*rep));
  rep->version=I9100_MALI_ABI_V2_VERSION;
  int vrc=i9100_mali_v2_validate_submit_req(req);
- if(vrc!=I9100_MALI_V2_OK){rep->status=vrc;return kIOReturnSuccess;}
+ if(vrc!=I9100_MALI_V2_OK){rep->status=vrc;i9100_mali_gl_shim_diag.submit_last_err=vrc;return kIOReturnSuccess;}
  IOLockLock(submitLock);
- if(!v2Ready){rep->status=I9100_MALI_V2_ERR_HW_FAIL;IOLockUnlock(submitLock);return kIOReturnSuccess;}
+ if(!v2Ready){rep->status=I9100_MALI_V2_ERR_HW_FAIL;i9100_mali_gl_shim_diag.submit_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;}
  uint64_t nowMs=bridgeNowTicks(this);
  int pmrc=i9100_mali_pm_acquire_job(&v2Pm,nowMs);
  if(pmrc!=I9100_MALI_PM_OK){
@@ -728,6 +730,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
   i9100_mali_user_error=hwErr;
   rep->status=eres.stop_bus_failed?I9100_MALI_V2_ERR_QUARANTINED:
               (hwErr==-11 || hwErr==-12)?I9100_MALI_V2_ERR_TIMEOUT:I9100_MALI_V2_ERR_HW_FAIL;
+  i9100_mali_gl_shim_diag.submit_last_err=rep->status;
   rep->fence_seq=0ULL;
  }
  rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
@@ -758,15 +761,17 @@ IOReturn IOS7I9100Mali::handleV2BindScanout(const i9100_mali_v2_bind_scanout_req
  bzero(rep,sizeof(*rep));
  rep->version=I9100_MALI_ABI_V2_VERSION;
  int vrc=i9100_mali_v2_validate_bind_scanout_req(req);
- if(vrc!=I9100_MALI_V2_OK){rep->status=vrc;return kIOReturnSuccess;}
+ if(vrc!=I9100_MALI_V2_OK){rep->status=vrc;i9100_mali_gl_shim_diag.bind_last_err=vrc;return kIOReturnSuccess;}
  IOLockLock(submitLock);
  if(!v2Ready || !v2Bridge.initialized){
   rep->status=I9100_MALI_V2_ERR_HW_FAIL;
+  i9100_mali_gl_shim_diag.bind_last_err=rep->status;
   IOLockUnlock(submitLock);return kIOReturnSuccess;
  }
  int dstSlot=findV2BoSlotLocked(req->dst_bo_handle);
  if(dstSlot<0){
   rep->status=I9100_MALI_V2_ERR_BAD_HANDLE;
+  i9100_mali_gl_shim_diag.bind_last_err=rep->status;
   IOLockUnlock(submitLock);return kIOReturnSuccess;
  }
  uint32_t phys=v2BoPhys[dstSlot];
@@ -784,7 +789,35 @@ IOReturn IOS7I9100Mali::handleV2BindScanout(const i9100_mali_v2_bind_scanout_req
  }else{
   rep->status=I9100_MALI_V2_ERR_HW_FAIL;
  }
+ if(rep->status!=I9100_MALI_V2_OK)i9100_mali_gl_shim_diag.bind_last_err=rep->status;
  IOLockUnlock(submitLock);
+ return kIOReturnSuccess;
+}
+IOReturn IOS7I9100Mali::handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *req,
+                                        i9100_mali_v2_gl_probe_reply_t *rep)
+{
+ if(!req || !rep)return kIOReturnBadArgument;
+ bzero(rep,sizeof(*rep));
+ rep->version=I9100_MALI_ABI_V2_VERSION;
+ if(req->version!=I9100_MALI_ABI_V2_VERSION){
+  rep->status=I9100_MALI_V2_ERR_BAD_VERSION;
+  return kIOReturnSuccess;
+ }
+ i9100_mali_gl_shim_diag.probe_calls++;
+ i9100_mali_gl_shim_diag.probe_flags |= req->flags;
+ if(req->create_dev_hits>i9100_mali_gl_shim_diag.probe_create_dev)i9100_mali_gl_shim_diag.probe_create_dev=req->create_dev_hits;
+ if(req->create_ctx_hits>i9100_mali_gl_shim_diag.probe_create_ctx)i9100_mali_gl_shim_diag.probe_create_ctx=req->create_ctx_hits;
+ if(req->load_tex_hits>i9100_mali_gl_shim_diag.probe_load_tex)i9100_mali_gl_shim_diag.probe_load_tex=req->load_tex_hits;
+ if(req->load_fb_hits>i9100_mali_gl_shim_diag.probe_load_fb)i9100_mali_gl_shim_diag.probe_load_fb=req->load_fb_hits;
+ if(req->set_int_707_hits>i9100_mali_gl_shim_diag.probe_set_int_707)i9100_mali_gl_shim_diag.probe_set_int_707=req->set_int_707_hits;
+ if(req->set_int_910_hits>i9100_mali_gl_shim_diag.probe_set_int_910)i9100_mali_gl_shim_diag.probe_set_int_910=req->set_int_910_hits;
+ if(req->flush_hits>i9100_mali_gl_shim_diag.probe_flush)i9100_mali_gl_shim_diag.probe_flush=req->flush_hits;
+ if(req->draw_hits>i9100_mali_gl_shim_diag.probe_draw)i9100_mali_gl_shim_diag.probe_draw=req->draw_hits;
+ if(req->last_set_int_pname)i9100_mali_gl_shim_diag.probe_last_pname=req->last_set_int_pname;
+ if(req->last_surf_id)i9100_mali_gl_shim_diag.probe_last_surf_id=req->last_surf_id;
+ i9100_mali_gl_shim_diag.probe_open_kr=req->open_kr;
+ rep->status=I9100_MALI_V2_OK;
+ rep->probe_calls=i9100_mali_gl_shim_diag.probe_calls;
  return kIOReturnSuccess;
 }
 class IOS7I9100MaliClient : public IOUserClient {
@@ -848,19 +881,37 @@ IOReturn IOS7I9100MaliClient::externalMethod(uint32_t selector,IOExternalMethodA
   return gpu->handleV2BindScanout((const i9100_mali_v2_bind_scanout_req_t *)a->structureInput,
                                   (i9100_mali_v2_bind_scanout_reply_t *)a->structureOutput);
  }
+ if(selector==I9100_MALI_SELECTOR_GL_PROBE){
+  if(a->scalarInputCount || a->scalarOutputCount ||
+     a->structureInputDescriptor || a->structureOutputDescriptor ||
+     !a->structureInput || !a->structureOutput)return kIOReturnBadArgument;
+  if(a->structureInputSize!=sizeof(i9100_mali_v2_gl_probe_req_t) ||
+     a->structureOutputSize!=sizeof(i9100_mali_v2_gl_probe_reply_t))return kIOReturnBadArgument;
+  return gpu->handleV2GlProbe((const i9100_mali_v2_gl_probe_req_t *)a->structureInput,
+                              (i9100_mali_v2_gl_probe_reply_t *)a->structureOutput);
+ }
  return kIOReturnUnsupported;
 }
 IOReturn IOS7I9100Mali::newUserClient(task_t task,void *security,UInt32 type,
  OSDictionary *properties,IOUserClient **handler)
 {
- if(!task || !handler || type)return kIOReturnBadArgument;
+ if(!task || !handler || type){
+  i9100_mali_gl_shim_diag.uc_open_fail++;
+  return kIOReturnBadArgument;
+ }
  *handler=0;
  IOS7I9100MaliClient *client=new IOS7I9100MaliClient;
- if(!client)return kIOReturnNoMemory;
- if(!client->initWithTask(task,security,type,properties)){client->release();return kIOReturnError;}
- if(!client->attach(this)){client->release();return kIOReturnError;}
- if(!client->start(this)){client->detach(this);client->release();return kIOReturnError;}
- *handler=client;return kIOReturnSuccess;
+ if(!client){i9100_mali_gl_shim_diag.uc_open_fail++;return kIOReturnNoMemory;}
+ if(!client->initWithTask(task,security,type,properties)){client->release();i9100_mali_gl_shim_diag.uc_open_fail++;return kIOReturnError;}
+ if(!client->attach(this)){client->release();i9100_mali_gl_shim_diag.uc_open_fail++;return kIOReturnError;}
+ if(!client->start(this)){client->detach(this);client->release();i9100_mali_gl_shim_diag.uc_open_fail++;return kIOReturnError;}
+ *handler=client;
+ i9100_mali_gl_shim_diag.uc_open_ok++;
+ if(i9100_mali_gl_shim_diag.uc_open_ok<=4U){
+  IOLog("IOS7I9100Mali: newUserClient ok=%u v2Enabled=%u v2Ready=%u\n",
+        (unsigned)i9100_mali_gl_shim_diag.uc_open_ok,(unsigned)v2Enabled,(unsigned)v2Ready);
+ }
+ return kIOReturnSuccess;
 }
 void ios7i9100_register_mali(IOService *platform)
 {

@@ -47,7 +47,9 @@ volatile struct i9100_smp_diag i9100_smp_diag = {
 	0U, 0U,
 	0U, 0U, 0U, 0U,
 	I9100_SMP_ERR_NONE,
-	0U, 0U, 0U, 0U
+	0U, 0U, 0U, 0U,
+	0U, 0U, 0U, 0U,
+	0U, 0U
 };
 
 static uint32_t i9100_smp_boot_arg_parsed = 0U;
@@ -240,6 +242,12 @@ void i9100_smp_early_parse_boot_arg(void)
 	i9100_smp_diag.trampoline_pa = 0U;
 	i9100_smp_diag.cpu1_magic = 0U;
 	i9100_smp_diag.cpu1_poll_loops = 0U;
+	i9100_smp_diag.gic_dist_ctrl_before = 0U;
+	i9100_smp_diag.gic_dist_ctrl_after = 0U;
+	i9100_smp_diag.pmu_power_cycled = 0U;
+	i9100_smp_diag.step_a_polls = 0U;
+	i9100_smp_diag.step_b_polls = 0U;
+	i9100_smp_diag.sysram_readback = 0U;
 
 #if defined(I9100_SMP_HOST_TEST)
 	if (!i9100_smp_mock_parse_boot_arg("i9100smp", &stage) || stage == 0U)
@@ -340,7 +348,7 @@ void i9100_smp_stage1_init(void)
 	            i9100_smp_diag.mpidr_cpu0);
 }
 
-static int smp_write_sysram_vector(uint32_t sysram_pa, uint32_t tramp_pa)
+static int smp_write_sysram_vector(uint32_t sysram_pa, uint32_t tramp_pa, uint32_t *rb_out)
 {
 	uintptr_t va = smp_io_map(sysram_pa, I9100_SYSRAM_SIZE);
 	uint32_t rb;
@@ -349,15 +357,61 @@ static int smp_write_sysram_vector(uint32_t sysram_pa, uint32_t tramp_pa)
 	smp_w32(va, 0U, tramp_pa);
 	smp_dsb();
 	rb = smp_r32(va, 0U);
+	if (rb_out)
+		*rb_out = rb;
 	return (rb == tramp_pa) ? 1 : 0;
+}
+
+static void smp_signal_cpu1(uintptr_t gic_base)
+{
+	smp_dsb();
+	smp_sev();
+	if (gic_base) {
+		smp_w32(gic_base, I9100_SMP_GIC_DIST_SOFTINT, I9100_SMP_GIC_SGI0_CPU1);
+		smp_dsb();
+	}
+	smp_sev();
+}
+
+static int smp_poll_cpu1_mailbox(volatile struct i9100_smp_cpu1_mailbox *mbox,
+                                 uint32_t mbox_pa,
+                                 uintptr_t mct_base,
+                                 uint32_t *polls_out)
+{
+	uint32_t start_tick = mct_base ? smp_r32(mct_base, I9100_SMP_MCT_G_CNT_L) : 0U;
+	uint32_t iter;
+
+	for (iter = 1U; iter <= I9100_SMP_WAKE_POLL_MAX; iter++) {
+#if defined(I9100_SMP_HOST_TEST)
+		i9100_smp_mock_on_poll((struct i9100_smp_cpu1_mailbox *)(uintptr_t)mbox, iter);
+#endif
+		/* Invalidate L2 then L1 (DCIMVAC + DSB) before reading MMU-off CPU1 DRAM writes. */
+		smp_inv_range((uintptr_t)mbox, mbox_pa, sizeof(*mbox));
+		smp_dsb();
+		if (mbox->heartbeat != 0U) {
+			if (polls_out)
+				*polls_out = iter;
+			return 1;
+		}
+		if (mct_base) {
+			uint32_t now = smp_r32(mct_base, I9100_SMP_MCT_G_CNT_L);
+			if ((uint32_t)(now - start_tick) >= I9100_SMP_WAKE_TIMEOUT_TICKS)
+				break;
+		}
+	}
+	if (polls_out)
+		*polls_out = (iter > I9100_SMP_WAKE_POLL_MAX) ? I9100_SMP_WAKE_POLL_MAX : iter;
+	return 0;
 }
 
 void i9100_smp_stage2_wake_cpu1(void)
 {
 	uintptr_t pmu_base, gic_base, mct_base, chipid_base;
 	uint32_t tramp_pa, mbox_pa, pro_id, primary_sysram;
-	uint32_t pmu_before, pmu_after, start_tick, iter;
-	int sr_rc;
+	uint32_t pmu_before, pmu_after, rb = 0U;
+	uint32_t gic_ctrl_before = 0U, gic_ctrl_modified = 0U;
+	uint32_t step_a_polls = 0U, step_b_polls = 0U;
+	int sr_rc, awake = 0;
 	volatile struct i9100_smp_cpu1_mailbox *mbox;
 	uint32_t i;
 
@@ -403,13 +457,15 @@ void i9100_smp_stage2_wake_cpu1(void)
 	}
 
 	/* Write trampoline PA to primary SYSRAM; fallback to NS_SYSRAM if TZ blocks. */
-	sr_rc = smp_write_sysram_vector(primary_sysram, tramp_pa);
+	sr_rc = smp_write_sysram_vector(primary_sysram, tramp_pa, &rb);
 	if (sr_rc == 1) {
 		i9100_smp_diag.sysram_pa_used = primary_sysram;
+		i9100_smp_diag.sysram_readback = rb;
 	} else {
-		int ns_rc = smp_write_sysram_vector(I9100_SYSRAM_NS_PA, tramp_pa);
+		int ns_rc = smp_write_sysram_vector(I9100_SYSRAM_NS_PA, tramp_pa, &rb);
 		if (ns_rc == 1) {
 			i9100_smp_diag.sysram_pa_used = I9100_SYSRAM_NS_PA;
+			i9100_smp_diag.sysram_readback = rb;
 		} else if (sr_rc < 0 && ns_rc < 0) {
 			i9100_smp_diag.error = I9100_SMP_ERR_SYSRAM_MAP;
 			return;
@@ -448,56 +504,115 @@ void i9100_smp_stage2_wake_cpu1(void)
 		i9100_smp_diag.pmu_core1_status_after = pmu_before;
 	}
 
-	/* Signal CPU1 via SEV + GIC Distributor SGI0 (CPUTargetList = bit 1). */
-	smp_sev();
+	/*
+	 * Enable GIC Distributor bit 0 temporarily if disabled during early boot
+	 * so GIC_DIST_SOFTINT (SGI0 -> CPU1) is actually delivered; restore before exit.
+	 */
 	gic_base = smp_io_map(I9100_SMP_GIC_DIST_PA, I9100_SMP_GIC_DIST_SIZE);
 	if (gic_base) {
-		smp_w32(gic_base, I9100_SMP_GIC_DIST_SOFTINT, I9100_SMP_GIC_SGI0_CPU1);
-		smp_dsb();
-	}
-	smp_sev();
-
-	/* Bounded poll up to 50 ms (MCT 24 MHz ticks + hard loop cap). */
-	mct_base = smp_io_map(I9100_SMP_MCT_PA, I9100_SMP_MCT_SIZE);
-	start_tick = mct_base ? smp_r32(mct_base, I9100_SMP_MCT_G_CNT_L) : 0U;
-
-	for (iter = 1U; iter <= I9100_SMP_WAKE_POLL_MAX; iter++) {
-#if defined(I9100_SMP_HOST_TEST)
-		i9100_smp_mock_on_poll((struct i9100_smp_cpu1_mailbox *)(uintptr_t)mbox, iter);
-#endif
-		smp_inv_range((uintptr_t)mbox, mbox_pa, sizeof(*mbox));
-		if (mbox->heartbeat != 0U) {
-			uint32_t magic = mbox->magic;
-			uint32_t hb = mbox->heartbeat;
-			uint32_t mpidr = mbox->mpidr;
-			uint32_t actlr = mbox->actlr;
-			i9100_smp_diag.cpu1_poll_loops = iter;
-			i9100_smp_diag.cpu1_magic = magic;
-			i9100_smp_diag.cpu1_heartbeat = hb;
-			i9100_smp_diag.cpu1_mpidr = mpidr;
-			i9100_smp_diag.cpu1_actlr = actlr;
-			if (magic == I9100_SMP_CPU1_MAGIC) {
-				i9100_smp_diag.active_stage = 2U;
-				i9100_smp_diag.error = I9100_SMP_ERR_NONE;
-				smp_kprintf("i9100 SMP S2: CPU1 awake! hb=%u mpidr=0x%08x actlr=0x%08x loops=%u\n",
-				            hb, mpidr, actlr, iter);
-			} else {
-				i9100_smp_diag.error = I9100_SMP_ERR_CPU1_BAD_MAGIC;
-				smp_kprintf("i9100 SMP S2: CPU1 bad magic=0x%08x hb=%u\n", magic, hb);
-			}
-			return;
+		gic_ctrl_before = smp_r32(gic_base, I9100_SMP_GIC_DIST_CTRL);
+		i9100_smp_diag.gic_dist_ctrl_before = gic_ctrl_before;
+		if ((gic_ctrl_before & I9100_SMP_GIC_DIST_CTRL_ENABLE) == 0U) {
+			smp_w32(gic_base, I9100_SMP_GIC_DIST_CTRL,
+			        gic_ctrl_before | I9100_SMP_GIC_DIST_CTRL_ENABLE);
+			smp_dsb();
+			gic_ctrl_modified = 1U;
 		}
-		if (mct_base) {
-			uint32_t now = smp_r32(mct_base, I9100_SMP_MCT_G_CNT_L);
-			if ((uint32_t)(now - start_tick) >= I9100_SMP_WAKE_TIMEOUT_TICKS)
+		i9100_smp_diag.gic_dist_ctrl_after = smp_r32(gic_base, I9100_SMP_GIC_DIST_CTRL);
+	}
+
+	mct_base = smp_io_map(I9100_SMP_MCT_PA, I9100_SMP_MCT_SIZE);
+
+	/* Step A (Warm wake): SEV + GIC SGI0 -> CPU1 + bounded poll with DCIMVAC. */
+	smp_signal_cpu1(gic_base);
+	awake = smp_poll_cpu1_mailbox(mbox, mbox_pa, mct_base, &step_a_polls);
+	i9100_smp_diag.step_a_polls = step_a_polls;
+
+	/*
+	 * Step B (Cold PMU power-cycle wake): If Step A timed out and Core 1 was
+	 * already powered on (0x00030003, e.g. stuck in SBL/iROM holding pen),
+	 * power-cycle ARM_CORE1_CONFIGURATION (0 -> 3), re-write SYSRAM vector,
+	 * clean trampoline/mailbox, and signal SEV + SGI0 again.
+	 */
+	if (!awake && (pmu_before & I9100_PMU_CORE_LOCAL_PWR_EN) == I9100_PMU_CORE_LOCAL_PWR_EN) {
+		uint32_t p;
+		smp_w32(pmu_base, I9100_PMU_ARM_CORE1_CONFIG, 0U);
+		smp_dsb();
+		for (p = 0U; p < I9100_SMP_PMU_POLL_MAX; p++) {
+			if ((smp_r32(pmu_base, I9100_PMU_ARM_CORE1_STATUS) & I9100_PMU_CORE_LOCAL_PWR_EN) == 0U)
 				break;
 		}
+		/* Re-write SYSRAM vector and re-clean trampoline + mailbox before power-on. */
+		(void)smp_write_sysram_vector(i9100_smp_diag.sysram_pa_used, tramp_pa, &rb);
+		i9100_smp_diag.sysram_readback = rb;
+		smp_clean_range((uintptr_t)i9100_smp_cpu1_page, tramp_pa,
+		                I9100_SMP_CPU1_MAILBOX_OFF + sizeof(*mbox));
+		smp_dsb();
+
+		smp_w32(pmu_base, I9100_PMU_ARM_CORE1_CONFIG, I9100_PMU_CORE_LOCAL_PWR_EN);
+		smp_dsb();
+		for (p = 0U; p < I9100_SMP_PMU_POLL_MAX; p++) {
+			if ((smp_r32(pmu_base, I9100_PMU_ARM_CORE1_STATUS) & I9100_PMU_CORE_LOCAL_PWR_EN) ==
+			    I9100_PMU_CORE_LOCAL_PWR_EN)
+				break;
+		}
+		pmu_after = smp_r32(pmu_base, I9100_PMU_ARM_CORE1_STATUS);
+		i9100_smp_diag.pmu_core1_status_after = pmu_after;
+		i9100_smp_diag.pmu_power_cycled = 1U;
+		if ((pmu_after & I9100_PMU_CORE_LOCAL_PWR_EN) != I9100_PMU_CORE_LOCAL_PWR_EN) {
+			if (gic_base && gic_ctrl_modified) {
+				smp_w32(gic_base, I9100_SMP_GIC_DIST_CTRL, gic_ctrl_before);
+				smp_dsb();
+			}
+			i9100_smp_diag.cpu1_poll_loops = step_a_polls;
+			i9100_smp_diag.error = I9100_SMP_ERR_PMU_POWERON_TIMEOUT;
+			return;
+		}
+		smp_signal_cpu1(gic_base);
+		awake = smp_poll_cpu1_mailbox(mbox, mbox_pa, mct_base, &step_b_polls);
+		i9100_smp_diag.step_b_polls = step_b_polls;
 	}
 
-	i9100_smp_diag.cpu1_poll_loops = iter;
+	/* Always restore GIC_DIST_CTRL if we temporarily enabled it. */
+	if (gic_base && gic_ctrl_modified) {
+		smp_w32(gic_base, I9100_SMP_GIC_DIST_CTRL, gic_ctrl_before);
+		smp_dsb();
+	}
+
+	i9100_smp_diag.cpu1_poll_loops = step_a_polls + step_b_polls;
+
+	if (awake) {
+		uint32_t magic = mbox->magic;
+		uint32_t hb = mbox->heartbeat;
+		uint32_t mpidr = mbox->mpidr;
+		uint32_t actlr = mbox->actlr;
+		i9100_smp_diag.cpu1_magic = magic;
+		i9100_smp_diag.cpu1_heartbeat = hb;
+		i9100_smp_diag.cpu1_mpidr = mpidr;
+		i9100_smp_diag.cpu1_actlr = actlr;
+		if (magic == I9100_SMP_CPU1_MAGIC) {
+			i9100_smp_diag.active_stage = 2U;
+			i9100_smp_diag.error = I9100_SMP_ERR_NONE;
+			smp_kprintf("i9100 SMP S2: CPU1 awake! hb=%u mpidr=0x%08x actlr=0x%08x stepA=%u stepB=%u pmu_cyc=%u\n",
+			            hb, mpidr, actlr, step_a_polls, step_b_polls,
+			            i9100_smp_diag.pmu_power_cycled);
+		} else {
+			i9100_smp_diag.error = I9100_SMP_ERR_CPU1_BAD_MAGIC;
+			smp_kprintf("i9100 SMP S2: CPU1 bad magic=0x%08x hb=%u\n", magic, hb);
+		}
+		return;
+	}
+
+	/* Final cache-invalidated snapshot on timeout to catch partial writes. */
+	smp_inv_range((uintptr_t)mbox, mbox_pa, sizeof(*mbox));
+	smp_dsb();
+	i9100_smp_diag.cpu1_magic = mbox->magic;
+	i9100_smp_diag.cpu1_heartbeat = mbox->heartbeat;
 	i9100_smp_diag.error = I9100_SMP_ERR_CPU1_WAKE_TIMEOUT;
-	smp_kprintf("i9100 SMP S2: CPU1 wake timeout (sysram=0x%08x tramp=0x%08x loops=%u)\n",
-	            i9100_smp_diag.sysram_pa_used, tramp_pa, iter);
+	smp_kprintf("i9100 SMP S2: CPU1 wake timeout (sysram=0x%08x rb=0x%08x tramp=0x%08x gic=0x%x->0x%x stepA=%u stepB=%u pmu_cyc=%u)\n",
+	            i9100_smp_diag.sysram_pa_used, i9100_smp_diag.sysram_readback, tramp_pa,
+	            i9100_smp_diag.gic_dist_ctrl_before, i9100_smp_diag.gic_dist_ctrl_after,
+	            step_a_polls, step_b_polls, i9100_smp_diag.pmu_power_cycled);
 }
 
 #endif /* BOARD_CONFIG_EXYNOS4210_I9100 */

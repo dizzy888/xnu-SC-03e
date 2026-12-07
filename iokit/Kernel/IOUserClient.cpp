@@ -2986,7 +2986,7 @@ kern_return_t is_io_service_open_extended(
 	    proc_selfname(who, sizeof(who) - 1);
 	    if (i9100_has(svc, "CLCD") || i9100_has(svc, "Framebuffer") ||
 		i9100_has(svc, "CoreSurface") || i9100_has(svc, "Touch") ||
-		i9100_has(svc, "HID") || i9100_has(who, "backboard") ||
+		i9100_has(svc, "HID") || i9100_has(svc, "Mali") || i9100_has(who, "backboard") ||
 		i9100_has(who, "SpringBoard"))
 		IOLog("i9100open %s svc=%s type=%u\n", who, svc ? svc : "?",
 		    (unsigned)connect_type);

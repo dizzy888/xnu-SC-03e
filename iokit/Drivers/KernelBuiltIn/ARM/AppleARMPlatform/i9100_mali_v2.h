@@ -234,6 +234,26 @@ struct i9100_mali_gl_shim_diag {
     uint32_t bind_ok;
     uint32_t driver_bytes;
     int32_t  cow_error;
+    /* Wave 42A: UserClient open/error & userspace GL entrypoint probe counters */
+    uint32_t uc_open_ok;
+    uint32_t uc_open_fail;
+    uint32_t bo_create_ok;
+    int32_t  bo_import_last_err;
+    int32_t  submit_last_err;
+    int32_t  bind_last_err;
+    uint32_t probe_calls;
+    uint32_t probe_flags;
+    uint32_t probe_create_dev;
+    uint32_t probe_create_ctx;
+    uint32_t probe_load_tex;
+    uint32_t probe_load_fb;
+    uint32_t probe_set_int_707;
+    uint32_t probe_set_int_910;
+    uint32_t probe_flush;
+    uint32_t probe_draw;
+    uint32_t probe_last_pname;
+    uint32_t probe_last_surf_id;
+    int32_t  probe_open_kr;
 };
 
 extern volatile struct i9100_mali_gl_shim_diag i9100_mali_gl_shim_diag;

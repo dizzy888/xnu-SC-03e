@@ -48,6 +48,8 @@ extern "C" {
 /* Exynos 4210 GIC Distributor SGI0 -> CPU1 */
 #define I9100_SMP_GIC_DIST_PA           0x10490000U
 #define I9100_SMP_GIC_DIST_SIZE         0x00001000U
+#define I9100_SMP_GIC_DIST_CTRL         0x000U
+#define I9100_SMP_GIC_DIST_CTRL_ENABLE  (1U << 0)
 #define I9100_SMP_GIC_DIST_SOFTINT      0xF00U
 #define I9100_SMP_GIC_SGI0_CPU1         0x00020000U /* Filter=00, Target=CPU1, SGI=0 */
 
@@ -111,6 +113,12 @@ struct i9100_smp_diag {
 	uint32_t trampoline_pa;           /* 0x48: physical addr of CPU1 trampoline */
 	uint32_t cpu1_magic;              /* 0x4C: mailbox magic written by CPU1 */
 	uint32_t cpu1_poll_loops;         /* 0x50: poll count until wake/timeout */
+	uint32_t gic_dist_ctrl_before;    /* 0x54: GIC_DIST_CTRL before S2 */
+	uint32_t gic_dist_ctrl_after;     /* 0x58: GIC_DIST_CTRL during S2 (after enable) */
+	uint32_t pmu_power_cycled;        /* 0x5C: 1 if Step B PMU Core1 0->3 ran */
+	uint32_t step_a_polls;            /* 0x60: Step A warm wake poll iterations */
+	uint32_t step_b_polls;            /* 0x64: Step B cold PMU wake poll iterations */
+	uint32_t sysram_readback;         /* 0x68: SYSRAM vector readback value */
 };
 
 extern volatile uint32_t i9100_smp_enabled;

@@ -43,6 +43,21 @@ extern "C" {
 #define I9100_MALI_SELECTOR_QUERY_FENCE    3u
 /* Phase G1 / Wave 37B extension selector */
 #define I9100_MALI_SELECTOR_BIND_SCANOUT   4u
+/* Wave 42A lightweight zero-side-effect GL entrypoint probe selector */
+#define I9100_MALI_SELECTOR_GL_PROBE       5u
+
+/* GL probe entrypoint flag bits */
+#define I9100_MALI_GL_PROBE_INIT_LIB       (1u << 0)
+#define I9100_MALI_GL_PROBE_CREATE_DEV     (1u << 1)
+#define I9100_MALI_GL_PROBE_CREATE_CTX     (1u << 2)
+#define I9100_MALI_GL_PROBE_LOAD_TEX       (1u << 3)
+#define I9100_MALI_GL_PROBE_LOAD_FB        (1u << 4)
+#define I9100_MALI_GL_PROBE_SET_707        (1u << 5)
+#define I9100_MALI_GL_PROBE_SET_910        (1u << 6)
+#define I9100_MALI_GL_PROBE_FLUSH          (1u << 7)
+#define I9100_MALI_GL_PROBE_DRAW           (1u << 8)
+#define I9100_MALI_GL_PROBE_TEX_IOSURF     (1u << 9)
+#define I9100_MALI_GL_PROBE_SET_OTHER      (1u << 10)
 
 /* =========================================================================
  * Wire Limits & Alignment Constraints
@@ -557,6 +572,38 @@ static inline int i9100_mali_v2_validate_bind_scanout_req(
     }
     return I9100_MALI_V2_OK;
 }
+
+/* =========================================================================
+ * Selector 5: GL_PROBE (Wave 42A zero-side-effect entrypoint telemetry)
+ * ========================================================================= */
+typedef struct i9100_mali_v2_gl_probe_req {
+    uint32_t version;
+    uint32_t flags;
+    uint32_t create_dev_hits;
+    uint32_t create_ctx_hits;
+    uint32_t load_tex_hits;
+    uint32_t load_fb_hits;
+    uint32_t set_int_707_hits;
+    uint32_t set_int_910_hits;
+    uint32_t flush_hits;
+    uint32_t draw_hits;
+    uint32_t last_set_int_pname;
+    uint32_t last_surf_id;
+    int32_t  open_kr;
+    uint32_t reserved[3];
+} i9100_mali_v2_gl_probe_req_t;
+
+typedef struct i9100_mali_v2_gl_probe_reply {
+    uint32_t version;
+    int32_t  status;
+    uint32_t probe_calls;
+    uint32_t reserved;
+} i9100_mali_v2_gl_probe_reply_t;
+
+I9100_MALI_V2_STATIC_ASSERT(gl_probe_req_size,
+                            sizeof(i9100_mali_v2_gl_probe_req_t) == 64u);
+I9100_MALI_V2_STATIC_ASSERT(gl_probe_rep_size,
+                            sizeof(i9100_mali_v2_gl_probe_reply_t) == 16u);
 
 #ifdef __cplusplus
 }
