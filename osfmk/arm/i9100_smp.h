@@ -178,6 +178,7 @@ struct i9100_smp_diag {
 	uint32_t ipi_rx_count;            /* 0x90: SGI1 IPIs received & EOI'd by CPU1 */
 	uint32_t s3a_error;               /* 0x94: Stage S3-a specific error (0=OK) */
 	uint32_t inform5_fast_polls;      /* 0x98: INFORM5 fast-path wake poll count */
+	uint32_t cpu1_gic_ctrl_readback;  /* 0x9C: CPU1 GIC_CPU_CTRL (+0x8000) readback */
 };
 
 extern volatile uint32_t i9100_smp_enabled;

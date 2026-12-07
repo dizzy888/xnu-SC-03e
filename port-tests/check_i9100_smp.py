@@ -136,11 +136,34 @@ assert "bl      _i9100_smp_cpu1_s3a_main" in locore_s, "Missing _i9100_smp_cpu1_
 
 timer_c = (REPO / "pexpert/arm/i9100_timer.c").read_text(encoding="utf-8")
 assert "void I9100_interrupt_init_secondary(void)" in timer_c, "Missing I9100_interrupt_init_secondary in i9100_timer.c"
-assert "write_reg(i9100_gic_cpu, I9100_GIC_CPU_PRIMASK, 0xf0U);" in timer_c
-assert "write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_SET, 0x0000000fU);" in timer_c
+m_gic_sz = re.search(r"#define\s+I9100_GIC_IO_BYTES\s+(0x[0-9A-Fa-f]+)", timer_c)
+assert m_gic_sz and int(m_gic_sz.group(1), 16) >= 0x10000, "GIC IO map size must be >= 0x10000 for Exynos 4210 CPU1 offsets"
+assert "#define I9100_GIC_CPU_PERCPU_OFFSET 0x8000U" in timer_c, "Missing Exynos 4210 GIC CPU +0x8000 per-CPU offset"
+assert "#define I9100_GIC_DIST_PERCPU_OFFSET 0x4000U" in timer_c, "Missing Exynos 4210 GIC DIST +0x4000 per-CPU offset"
+assert "#define I9100_GIC_CPU_BINPOINT 0x08U" in timer_c, "Missing GIC_CPU_BINPOINT register definition"
+assert "ml_io_map(I9100_GIC_DIST_PA,I9100_GIC_IO_BYTES)" in timer_c, "GIC DIST must map I9100_GIC_IO_BYTES (>=0x10000)"
+assert "ml_io_map(I9100_GIC_CPU_PA,I9100_GIC_IO_BYTES)" in timer_c, "GIC CPU must map I9100_GIC_IO_BYTES (>=0x10000)"
+assert "static inline uint32_t i9100_gic_cpu_id(void)" in timer_c
+assert "static inline vm_offset_t i9100_gic_cpu_base(uint32_t cpu)" in timer_c
+assert "static inline vm_offset_t i9100_gic_dist_percpu_base(uint32_t cpu)" in timer_c
+sec_blk = timer_c[timer_c.index("void I9100_interrupt_init_secondary(void)"):timer_c.index("void I9100_timebase_init(void)")]
+assert "dist = i9100_gic_dist_percpu_base(cpu);" in sec_blk
+assert "cpu_if = i9100_gic_cpu_base(cpu);" in sec_blk
+assert "write_reg(dist, I9100_GIC_DIST_ENABLE_SET, 0x0000000fU);" in sec_blk
+assert "write_reg(cpu_if, I9100_GIC_CPU_PRIMASK, 0xf0U);" in sec_blk
+assert "write_reg(cpu_if, I9100_GIC_CPU_BINPOINT, 0x0U);" in sec_blk
+assert "write_reg(cpu_if, I9100_GIC_CPU_CTRL, 1U);" in sec_blk
+assert "i9100_cpu1_gic_ctrl_readback = read_reg(cpu_if, I9100_GIC_CPU_CTRL);" in sec_blk
 handle_blk = timer_c[timer_c.index("void I9100_handle_interrupt("):timer_c.index("void I9100_timer_snapshot(")]
+assert "cpu=i9100_gic_cpu_id();" in handle_blk and "cpu_if=i9100_gic_cpu_base(cpu);" in handle_blk
+assert "read_reg(cpu_if, I9100_GIC_CPU_INTACK)" in handle_blk
+assert "write_reg(cpu_if, I9100_GIC_CPU_EOI, ack)" in handle_blk
 assert "if(irq<16U){" in handle_blk and "i9100_smp_handle_sgi(irq);" in handle_blk
+assert "if(cpu!=0U){" in handle_blk
 assert handle_blk.index("if(irq<16U){") < handle_blk.index("I9100_MCT_G_INT_CSTAT"), "SGI fast-path must precede MCT check"
+assert handle_blk.index("if(cpu!=0U){") < handle_blk.index("I9100_MCT_G_INT_CSTAT"), "CPU1 non-SGI guard must precede MCT check"
+sgi_blk = smp_c[smp_c.index("void i9100_smp_send_sgi("):smp_c.index("void i9100_smp_handle_sgi(")]
+assert "smp_dsb();" in sgi_blk and sgi_blk.index("smp_dsb();") < sgi_blk.index("I9100_SMP_GIC_DIST_SOFTINT")
 
 m_s3a = re.search(r"i9100_smp_cpu1_s3a_trampoline\[18\]\s*=\s*\{([^}]+)\};", smp_c, re.S)
 assert m_s3a, "Could not locate i9100_smp_cpu1_s3a_trampoline in i9100_smp.c"
@@ -273,6 +296,7 @@ static struct {
     uint32_t sctlr_cpu1;
     uint32_t vbar_cpu1;
     uint32_t sec_gic_init_calls;
+    uint32_t cpu1_gic_ctrl_readback;
     uint32_t irq_enable_calls;
     uint32_t sgi1_tx_count;
     int s3a_cpu1_run_main;
@@ -441,6 +465,7 @@ int i9100_smp_mock_get_kernel_l1(uint32_t **l1_virt_out, uint32_t *l1_phys_out)
     return 1;
 }
 void i9100_smp_mock_init_secondary_gic(void) { M.sec_gic_init_calls++; }
+uint32_t i9100_smp_mock_read_cpu1_gic_ctrl(void) { return M.cpu1_gic_ctrl_readback; }
 void i9100_smp_mock_enable_irq(void) { M.irq_enable_calls++; }
 void i9100_smp_mock_on_s3a_wait(uint32_t phase, uint32_t iter)
 {
@@ -823,6 +848,7 @@ int main(void)
     M.cpu1_wake_at_iter = 2U;
     M.s3a_cpu1_run_main = 1;
     M.s3a_cpu1_ack_sgi1 = 1;
+    M.cpu1_gic_ctrl_readback = 1U;
     i9100_smp_early_parse_boot_arg();
     assert(i9100_smp_diag.requested_stage == 3U);
     i9100_smp_stage1_init();
@@ -838,6 +864,7 @@ int main(void)
     assert((i9100_smp_diag.cpu1_sctlr & I9100_SMP_S3A_SCTLR_MASK) == I9100_SMP_S3A_SCTLR_MASK);
     assert(i9100_smp_diag.cpu1_vbar == 0x80001000U);
     assert(M.sec_gic_init_calls == 1U && M.irq_enable_calls == 1U);
+    assert(i9100_smp_diag.cpu1_gic_ctrl_readback == 1U);
     assert(i9100_smp_diag.ipi_tx_count == I9100_SMP_S3A_IPI_TARGET);
     assert(i9100_smp_diag.ipi_rx_count == I9100_SMP_S3A_IPI_TARGET);
     assert(M.sgi1_tx_count == I9100_SMP_S3A_IPI_TARGET);
@@ -914,7 +941,14 @@ int main(void)
     assert(i9100_smp_diag.s3a_error == I9100_SMP_ERR_S3A_IPI_TIMEOUT);
     assert(M.gic_ctrl == 0U);
 
-    puts("PASS check_i9100_smp: 24/24 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM-0x0203F01C/INFORM5-fast-path/PMU/GIC-enable-restore/StepA+B+C-SMC_CMD_CPU1BOOT/MVBAR-guard/VA-guard, S3-a 16KiB-boot-TTB/identity-section/MMU-virt-entry/per-CPU-IRQ-stack/banked-GIC/3x-SGI1-IPI-ack/all-timeout-fallbacks, ARMv7 S2+S3a trampoline disasm, hw_lock/pmap/TTBR/IS gates)");
+    /* Case 25 (Wave 48B): Direct i9100_smp_send_sgi encoding verification for CPU1 SGI1 */
+    reset_mock();
+    M.gic_ctrl = 1U;
+    i9100_smp_send_sgi(1U, I9100_SMP_SGI_TEST_IPI);
+    assert(M.gic_softint_val == 0x00020001U);
+    assert(M.sgi1_tx_count == 1U);
+
+    puts("PASS check_i9100_smp (part 1): 25/25 SMP cases");
     return 0;
 }
 """
@@ -935,3 +969,149 @@ int main(void)
         check=True,
     )
     subprocess.run([str(exe)], check=True)
+
+    # Wave 48B Part 2 (Cases 26-27): Compile real pexpert/arm/i9100_timer.c under ASan/UBSan
+    # and verify Exynos 4210 non-banked GIC per-CPU offsets (+0x8000 CPU / +0x4000 DIST, 64KiB map).
+    stub_inc = td_path / "stub_inc"
+    for sub in ("mach/arm", "pexpert/arm", "machine", "kern"):
+        (stub_inc / sub).mkdir(parents=True, exist_ok=True)
+    (stub_inc / "mach/mach_types.h").write_text(
+        "#include <stdint.h>\ntypedef uintptr_t vm_offset_t;\ntypedef uintptr_t vm_size_t;\n"
+        "typedef int boolean_t;\n#define TRUE 1\n#define FALSE 0\n",
+        encoding="utf-8",
+    )
+    (stub_inc / "mach/arm/thread_status.h").write_text(
+        "typedef struct { uint32_t pc; uint32_t cpsr; } arm_saved_state_t;\n",
+        encoding="utf-8",
+    )
+    (stub_inc / "pexpert/pexpert.h").write_text(
+        "struct pe_clock_freq { uint64_t timebase_frequency_hz; uint64_t dec_clock_rate_hz; };\n"
+        "extern struct pe_clock_freq gPEClockFrequencyInfo;\n",
+        encoding="utf-8",
+    )
+    (stub_inc / "pexpert/arm/protos.h").write_text("", encoding="utf-8")
+    (stub_inc / "machine/machine_routines.h").write_text(
+        "extern boolean_t ml_set_interrupts_enabled(boolean_t enable);\n"
+        "extern vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size);\n",
+        encoding="utf-8",
+    )
+    (stub_inc / "kern/debug.h").write_text(
+        "extern void panic(const char *fmt, ...);\n",
+        encoding="utf-8",
+    )
+
+    TIMER_HARNESS = r"""
+#include <assert.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "mach/mach_types.h"
+#include "mach/arm/thread_status.h"
+#include "pexpert/pexpert.h"
+#include "i9100_timer.h"
+
+struct pe_clock_freq gPEClockFrequencyInfo;
+static uint32_t gic_dist_mem[0x10000U / 4U];
+static uint32_t gic_cpu_mem[0x10000U / 4U];
+static uint32_t mct_mem[0x1000U / 4U];
+static uint32_t mock_cpu_id = 0U;
+static uint32_t dist_map_size = 0U;
+static uint32_t cpu_map_size = 0U;
+static uint32_t sgi_rx_count = 0U;
+static uint32_t last_sgi_id = 0xFFFFFFFFU;
+static uint32_t cpu0_route_calls = 0U;
+static uint32_t cpu0_rtclock_calls = 0U;
+static uint32_t cpu0_usb_calls = 0U;
+
+uint32_t i9100_timer_mock_cpu_id(void) { return mock_cpu_id; }
+boolean_t ml_set_interrupts_enabled(boolean_t enable) { (void)enable; return FALSE; }
+vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size)
+{
+    if (phys == 0x10490000U) { dist_map_size = (uint32_t)size; return (vm_offset_t)gic_dist_mem; }
+    if (phys == 0x10480000U) { cpu_map_size = (uint32_t)size; return (vm_offset_t)gic_cpu_mem; }
+    if (phys == 0x10050000U) { return (vm_offset_t)mct_mem; }
+    return 0U;
+}
+void panic(const char *fmt, ...) { (void)fmt; abort(); }
+void rtc_configure(uint64_t hz) { (void)hz; }
+void rtclock_intr(arm_saved_state_t *regs) { (void)regs; cpu0_rtclock_calls++; }
+void ios7i9100_timer_observe(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { (void)a;(void)b;(void)c;(void)d; }
+void ios7i9100_debug_putc(char c) { (void)c; }
+void i9100_usbcdc_poll(void) { cpu0_usb_calls++; }
+void i9100_usbcdc_control_init(void) {}
+void ios7i9100_wdt_live_kick(uint32_t tick) { (void)tick; }
+int i9100_irq_route(uint32_t iar) { (void)iar; cpu0_route_calls++; return 0; }
+void i9100_smp_handle_sgi(uint32_t sgi_id) { sgi_rx_count++; last_sgi_id = sgi_id; }
+
+int main(void)
+{
+    arm_saved_state_t regs = {0x80001000U, 0x13U};
+    memset(gic_dist_mem, 0, sizeof(gic_dist_mem));
+    memset(gic_cpu_mem, 0, sizeof(gic_cpu_mem));
+    memset(mct_mem, 0, sizeof(mct_mem));
+
+    /* Case 26: CPU0 init maps >= 0x10000; CPU1 init writes ONLY +0x4000 DIST / +0x8000 CPU */
+    mock_cpu_id = 0U;
+    I9100_interrupt_init();
+    assert(dist_map_size >= 0x10000U);
+    assert(cpu_map_size >= 0x10000U);
+    assert(gic_cpu_mem[0x00U / 4U] == 1U);
+    assert(gic_cpu_mem[0x04U / 4U] == 0xf0U);
+    assert(gic_cpu_mem[(0x8000U + 0x00U) / 4U] == 0U);
+    assert(gic_dist_mem[(0x4000U + 0x100U) / 4U] == 0U);
+
+    mock_cpu_id = 1U;
+    I9100_interrupt_init_secondary();
+    assert(gic_dist_mem[(0x4000U + 0x280U) / 4U] == 0xffffffffU);
+    assert(gic_dist_mem[(0x4000U + 0x180U) / 4U] == 0xffff0000U);
+    assert(gic_dist_mem[(0x4000U + 0x400U) / 4U] == 0x80808080U);
+    assert(gic_dist_mem[(0x4000U + 0x40CU) / 4U] == 0x80808080U);
+    assert(gic_dist_mem[(0x4000U + 0x100U) / 4U] == 0x0000000fU);
+    assert(gic_dist_mem[0x100U / 4U] == 0U); /* CPU0 DIST SGI enable untouched */
+    assert(gic_cpu_mem[(0x8000U + 0x04U) / 4U] == 0xf0U);
+    assert(gic_cpu_mem[(0x8000U + 0x08U) / 4U] == 0x0U);
+    assert(gic_cpu_mem[(0x8000U + 0x00U) / 4U] == 1U);
+    assert(i9100_cpu1_gic_ctrl_readback == 1U);
+
+    /* Case 27: CPU1 handle_interrupt reads INTACK & writes EOI at +0x8000 for SGI1 and guards non-SGI */
+    mock_cpu_id = 1U;
+    gic_cpu_mem[(0x8000U + 0x0cU) / 4U] = 0x00000001U; /* SGI1 from CPU0 */
+    gic_cpu_mem[(0x8000U + 0x10U) / 4U] = 0U;
+    gic_cpu_mem[0x10U / 4U] = 0U;
+    I9100_handle_interrupt(&regs);
+    assert(sgi_rx_count == 1U && last_sgi_id == 1U);
+    assert(gic_cpu_mem[(0x8000U + 0x10U) / 4U] == 0x00000001U);
+    assert(gic_cpu_mem[0x10U / 4U] == 0U); /* CPU0 EOI untouched */
+    assert(cpu0_route_calls == 0U && cpu0_rtclock_calls == 0U && cpu0_usb_calls == 0U);
+
+    /* Unexpected non-SGI (IRQ 89) on CPU1 must EOI at +0x8000 and NEVER touch CPU0 MCT/WDT/USB */
+    gic_cpu_mem[(0x8000U + 0x0cU) / 4U] = 89U;
+    gic_cpu_mem[(0x8000U + 0x10U) / 4U] = 0U;
+    I9100_handle_interrupt(&regs);
+    assert(gic_cpu_mem[(0x8000U + 0x10U) / 4U] == 89U);
+    assert(cpu0_route_calls == 0U && cpu0_rtclock_calls == 0U && cpu0_usb_calls == 0U);
+
+    puts("PASS check_i9100_smp: 27/27 cases (25 SMP + 2 real i9100_timer.c Exynos4210 non-banked GIC +0x8000/+0x4000 64KiB map & CPU1 SGI1/non-SGI guard)");
+    return 0;
+}
+"""
+    timer_harness_c = td_path / "timer_harness.c"
+    timer_harness_c.write_text(TIMER_HARNESS, encoding="utf-8")
+    timer_exe = td_path / "test_timer_gic"
+    subprocess.run(
+        [
+            "clang", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+            "-DBOARD_CONFIG_EXYNOS4210_I9100=1",
+            "-DI9100_TIMER_HOST_TEST=1",
+            "-I" + str(stub_inc),
+            "-I" + str(REPO / "pexpert/arm"),
+            str(REPO / "pexpert/arm/i9100_timer.c"),
+            str(timer_harness_c),
+            "-o", str(timer_exe),
+        ],
+        check=True,
+    )
+    subprocess.run([str(timer_exe)], check=True)

@@ -30,6 +30,7 @@ extern uint32_t i9100_smp_mock_read_sctlr(void);
 extern uint32_t i9100_smp_mock_read_vbar(void);
 extern int i9100_smp_mock_get_kernel_l1(uint32_t **l1_virt_out, uint32_t *l1_phys_out);
 extern void i9100_smp_mock_init_secondary_gic(void);
+extern uint32_t i9100_smp_mock_read_cpu1_gic_ctrl(void);
 extern void i9100_smp_mock_enable_irq(void);
 extern void i9100_smp_mock_on_s3a_wait(uint32_t phase, uint32_t iter);
 #define smp_kprintf(...) ((void)0)
@@ -48,6 +49,7 @@ extern char i9100_smp_cpu1_svcstack_top[];
 extern char i9100_smp_cpu1_irqstack_top[];
 extern char ExceptionVectorsBase[];
 extern void I9100_interrupt_init_secondary(void);
+extern volatile uint32_t i9100_cpu1_gic_ctrl_readback;
 #define smp_kprintf kprintf
 #endif
 
@@ -68,7 +70,8 @@ volatile struct i9100_smp_diag i9100_smp_diag = {
 	0U, 0U,
 	0U, 0U, 0U, 0U,
 	0U, 0U, 0U, 0U,
-	0U, 0U, 0U, 0U
+	0U, 0U, 0U, 0U,
+	0U
 };
 
 static uint32_t i9100_smp_boot_arg_parsed = 0U;
@@ -290,6 +293,15 @@ static inline void smp_init_secondary_gic(void)
 	i9100_smp_mock_init_secondary_gic();
 #else
 	I9100_interrupt_init_secondary();
+#endif
+}
+
+static inline uint32_t smp_read_cpu1_gic_ctrl_readback(void)
+{
+#if defined(I9100_SMP_HOST_TEST)
+	return i9100_smp_mock_read_cpu1_gic_ctrl();
+#else
+	return i9100_cpu1_gic_ctrl_readback;
 #endif
 }
 
@@ -599,6 +611,7 @@ void i9100_smp_cpu1_s3a_main(void)
 	smp_sev();
 
 	smp_init_secondary_gic();
+	i9100_smp_diag.cpu1_gic_ctrl_readback = smp_read_cpu1_gic_ctrl_readback();
 	smp_enable_irq();
 	i9100_smp_diag.cpu1_gic_ready = 1U;
 	smp_dsb();
@@ -1094,10 +1107,11 @@ void i9100_smp_stage2_wake_cpu1(void)
 						i9100_smp_diag.active_stage = 3U;
 						i9100_smp_diag.s3a_error = I9100_SMP_ERR_NONE;
 						i9100_smp_diag.error = I9100_SMP_ERR_NONE;
-						smp_kprintf("i9100 SMP S3-a: CPU1 virt+GIC+SGI1 OK! sctlr=0x%08x vbar=0x%08x actlr=0x%08x ipi=%u/%u fast=%u\n",
+						smp_kprintf("i9100 SMP S3-a: CPU1 virt+GIC+SGI1 OK! sctlr=0x%08x vbar=0x%08x actlr=0x%08x gic_ctrl=0x%x ipi=%u/%u fast=%u\n",
 						            i9100_smp_diag.cpu1_sctlr,
 						            i9100_smp_diag.cpu1_vbar,
 						            i9100_smp_diag.cpu1_actlr,
+						            i9100_smp_diag.cpu1_gic_ctrl_readback,
 						            i9100_smp_diag.ipi_rx_count,
 						            i9100_smp_diag.ipi_tx_count,
 						            i9100_smp_diag.inform5_fast_polls);

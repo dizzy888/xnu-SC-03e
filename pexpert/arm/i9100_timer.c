@@ -17,6 +17,13 @@
 #define I9100_GIC_DIST_PA 0x10490000U
 #define I9100_GIC_CPU_PA 0x10480000U
 #define I9100_IO_BYTES 0x1000U
+/* Exynos 4210 PL390 GIC uses non-banked per-CPU alias regions:
+ * CPU interface: +0x8000 * cpu (CPU0=0x10480000, CPU1=0x10488000)
+ * Distributor SGI/PPI: +0x4000 * cpu (CPU0=0x10490000, CPU1=0x10494000)
+ * Map at least 64 KiB (0x10000) for both regions so CPU1 aliases stay mapped. */
+#define I9100_GIC_IO_BYTES 0x10000U
+#define I9100_GIC_CPU_PERCPU_OFFSET 0x8000U
+#define I9100_GIC_DIST_PERCPU_OFFSET 0x4000U
 
 /* MCT global block registers. */
 #define I9100_MCT_G_CTL 0x010U
@@ -50,6 +57,7 @@
 #define I9100_GIC_DIST_CONFIG 0xc00U
 #define I9100_GIC_CPU_CTRL 0x00U
 #define I9100_GIC_CPU_PRIMASK 0x04U
+#define I9100_GIC_CPU_BINPOINT 0x08U
 #define I9100_GIC_CPU_INTACK 0x0cU
 #define I9100_GIC_CPU_EOI 0x10U
 
@@ -66,6 +74,7 @@ extern void i9100_smp_handle_sgi(uint32_t sgi_id);
 
 uint64_t clock_decrementer;
 static vm_offset_t i9100_mct, i9100_gic_dist, i9100_gic_cpu;
+volatile uint32_t i9100_cpu1_gic_ctrl_readback;
 volatile uint32_t i9100_idle_mct_map;
 volatile uint32_t i9100_idle_wait_diag[8]={1};
 volatile struct i9100_idle_observation i9100_idle_observation;
@@ -78,7 +87,38 @@ static uint32_t read_reg(vm_offset_t base, uint32_t off)
 { return *(volatile uint32_t *)(base+off); }
 static void write_reg(vm_offset_t base, uint32_t off, uint32_t v)
 { *(volatile uint32_t *)(base+off)=v; }
-static void drain(void) { __asm__ volatile("dsb sy" ::: "memory"); }
+static void drain(void)
+{
+#if defined(I9100_TIMER_HOST_TEST)
+    __sync_synchronize();
+#else
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+}
+
+static inline uint32_t i9100_gic_cpu_id(void)
+{
+#if defined(I9100_TIMER_HOST_TEST)
+    extern uint32_t i9100_timer_mock_cpu_id(void);
+    return i9100_timer_mock_cpu_id() & 3U;
+#elif defined(__arm__)
+    uint32_t mpidr;
+    __asm__ volatile("mrc p15, 0, %0, c0, c0, 5" : "=r"(mpidr));
+    return mpidr & 3U;
+#else
+    return 0U;
+#endif
+}
+
+static inline vm_offset_t i9100_gic_cpu_base(uint32_t cpu)
+{
+    return i9100_gic_cpu + ((vm_offset_t)(cpu & 1U) * I9100_GIC_CPU_PERCPU_OFFSET);
+}
+
+static inline vm_offset_t i9100_gic_dist_percpu_base(uint32_t cpu)
+{
+    return i9100_gic_dist + ((vm_offset_t)(cpu & 1U) * I9100_GIC_DIST_PERCPU_OFFSET);
+}
 
 /* MCT register write with the WSTAT handshake. */
 static void mct_write(uint32_t value, uint32_t offset, uint32_t wstat_mask)
@@ -125,8 +165,8 @@ void I9100_interrupt_init(void)
     boolean_t was_enabled;
     if(controller_ready) return;
     was_enabled=ml_set_interrupts_enabled(FALSE);
-    i9100_gic_dist=ml_io_map(I9100_GIC_DIST_PA,I9100_IO_BYTES);
-    i9100_gic_cpu=ml_io_map(I9100_GIC_CPU_PA,I9100_IO_BYTES);
+    i9100_gic_dist=ml_io_map(I9100_GIC_DIST_PA,I9100_GIC_IO_BYTES);
+    i9100_gic_cpu=ml_io_map(I9100_GIC_CPU_PA,I9100_GIC_IO_BYTES);
     if(!i9100_gic_dist||!i9100_gic_cpu) panic("i9100 GIC IO mapping failed");
 
     write_reg(i9100_gic_dist, I9100_GIC_DIST_CTRL, 0);
@@ -170,20 +210,26 @@ void I9100_interrupt_init(void)
 
 void I9100_interrupt_init_secondary(void)
 {
-    uint32_t i;
+    uint32_t i, cpu;
+    vm_offset_t dist, cpu_if;
     if (!controller_ready || !i9100_gic_dist || !i9100_gic_cpu)
         return;
-    /* Banked GIC Distributor registers for this secondary CPU (SGI 0..15 / PPI 16..31). */
-    write_reg(i9100_gic_dist, I9100_GIC_DIST_PENDING_CLEAR, 0xffffffffU);
-    write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_CLEAR, 0xffff0000U);
+    cpu = i9100_gic_cpu_id();
+    /* Non-banked Exynos 4210 GIC Distributor per-CPU alias (+0x4000 for CPU1). */
+    dist = i9100_gic_dist_percpu_base(cpu);
+    cpu_if = i9100_gic_cpu_base(cpu);
+    write_reg(dist, I9100_GIC_DIST_PENDING_CLEAR, 0xffffffffU);
+    write_reg(dist, I9100_GIC_DIST_ENABLE_CLEAR, 0xffff0000U);
     for (i = 0; i < 16; i += 4)
-        write_reg(i9100_gic_dist, I9100_GIC_DIST_PRI + i, 0x80808080U);
+        write_reg(dist, I9100_GIC_DIST_PRI + i, 0x80808080U);
     /* Enable SGI0..SGI3 on this CPU. */
-    write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_SET, 0x0000000fU);
-    /* Banked GIC CPU interface for this secondary CPU. */
-    write_reg(i9100_gic_cpu, I9100_GIC_CPU_PRIMASK, 0xf0U);
-    write_reg(i9100_gic_cpu, I9100_GIC_CPU_CTRL, 1U);
+    write_reg(dist, I9100_GIC_DIST_ENABLE_SET, 0x0000000fU);
+    /* Non-banked Exynos 4210 GIC CPU interface per-CPU alias (+0x8000 for CPU1). */
+    write_reg(cpu_if, I9100_GIC_CPU_PRIMASK, 0xf0U);
+    write_reg(cpu_if, I9100_GIC_CPU_BINPOINT, 0x0U);
+    write_reg(cpu_if, I9100_GIC_CPU_CTRL, 1U);
     drain();
+    i9100_cpu1_gic_ctrl_readback = read_reg(cpu_if, I9100_GIC_CPU_CTRL);
 }
 
 void I9100_timebase_init(void)
@@ -307,18 +353,31 @@ uint64_t I9100_timer_value(void)
 
 void I9100_handle_interrupt(void *context)
 {
-    uint32_t ack, irq, pending;
+    uint32_t cpu, ack, irq, pending;
+    vm_offset_t cpu_if;
     arm_saved_state_t *regs=(arm_saved_state_t *)context;
     if(!controller_ready) return;
-    ack=read_reg(i9100_gic_cpu, I9100_GIC_CPU_INTACK);
+    cpu=i9100_gic_cpu_id();
+    cpu_if=i9100_gic_cpu_base(cpu);
+    ack=read_reg(cpu_if, I9100_GIC_CPU_INTACK);
     irq=ack & 0x3ffU;
-    if(irq==1023U){ spurious_irq_count++; return; }
-    /* Fast-path SGI (< 16): EOI immediately and dispatch SMP IPI without
-     * touching CPU0 global MCT/WDT/USB-CDC state. */
+    if(irq==1023U){
+        if(cpu==0U) spurious_irq_count++;
+        return;
+    }
+    /* Fast-path SGI (< 16): EOI immediately on this CPU's GIC CPU interface
+     * and dispatch SMP IPI without touching CPU0 global MCT/WDT/USB-CDC state. */
     if(irq<16U){
-        write_reg(i9100_gic_cpu, I9100_GIC_CPU_EOI, ack);
+        write_reg(cpu_if, I9100_GIC_CPU_EOI, ack);
         drain();
         i9100_smp_handle_sgi(irq);
+        return;
+    }
+    /* Secondary CPU safety guard: EOI any unexpected non-SGI on CPU1's own
+     * interface and return immediately without touching CPU0 MCT/WDT/USB. */
+    if(cpu!=0U){
+        write_reg(cpu_if, I9100_GIC_CPU_EOI, ack);
+        drain();
         return;
     }
     last_vector=irq;
@@ -337,7 +396,7 @@ void I9100_handle_interrupt(void *context)
         if(irq_count%100U==0)i9100_idle_publish(&i9100_idle_observation,i9100_idle_wait_diag,
             observed_ticks,irq_count,i9100_idle_mct_map!=0);
         last_irq_counter=last_count_lo;
-        write_reg(i9100_gic_cpu, I9100_GIC_CPU_EOI, ack);
+        write_reg(cpu_if, I9100_GIC_CPU_EOI, ack);
         drain();
         /* Observe before etimer callbacks: a stuck callback must not hide
          * the final interrupt that entered it. */
@@ -347,7 +406,7 @@ void I9100_handle_interrupt(void *context)
         rtclock_intr(regs);
         return;
     }
-    write_reg(i9100_gic_cpu, I9100_GIC_CPU_EOI, ack);
+    write_reg(cpu_if, I9100_GIC_CPU_EOI, ack);
     drain();
 }
 
