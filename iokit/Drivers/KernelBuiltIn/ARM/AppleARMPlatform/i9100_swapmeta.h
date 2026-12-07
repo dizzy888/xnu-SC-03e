@@ -31,7 +31,9 @@ enum {
  *                           during lock->home transition); caller retains active scanout
  *                           and completes transaction with kIOReturnSuccess instead of
  *                           returning kIOReturnUnsupported (0xe00002c7).
- *   I9100_SWAPMETA_INVALID: unsupported layer mask bits outside 0x7.
+ *                           Bit 31 (0x80000000, e.g. words[46]=0x80000007 on display
+ *                           blank/cancel-all-layers) is a valid iOS 6 control flag.
+ *   I9100_SWAPMETA_INVALID: unsupported layer mask bits outside 0x80000007.
  */
 static inline int i9100_swapmeta_resolve_ios6(const uint32_t *words,
                                               uint32_t *out_surface,
@@ -44,7 +46,7 @@ static inline int i9100_swapmeta_resolve_ios6(const uint32_t *words,
         return I9100_SWAPMETA_INVALID;
     }
     mask = words[46];
-    if ((mask & ~0x7U) != 0U) {
+    if ((mask & ~0x80000007U) != 0U) {
         if (out_surface) *out_surface = 0U;
         if (out_mismatch) *out_mismatch = mask;
         return I9100_SWAPMETA_INVALID;

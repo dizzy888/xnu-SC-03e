@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 42220
-EXPECTED_BLOB_SHA256 = "282e47ae463b417d3a36fac6b9e058a62d03e6bc6ca872957b7b0b2b9cdd576f"
+EXPECTED_BLOB_SIZE = 42224
+EXPECTED_BLOB_SHA256 = "447ad8de852a87722e6332278c3cb50f1e018766a431f306e9fb63e6a6abe2d5"
 
 HARNESS = r'''
 #include <assert.h>
@@ -338,7 +338,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 42220U);
+    assert(drv != NULL && drv_len == 42224U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -346,7 +346,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 42220U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 42224U);
 }
 
 static void test_swapmeta_ios6_and_retina720(void)
@@ -372,6 +372,17 @@ static void test_swapmeta_ios6_and_retina720(void)
     words[46] = 0x3U;
     assert(i9100_swapmeta_resolve_ios6(words, &surf, &mismatch) == I9100_SWAPMETA_PRESENT);
     assert(surf == 5U);
+
+    /* 3b. Wave 44B Flight 1 residual case: words[46]=0x80000007 (bit 31 blank/cancel) + surf=0 -> NOOP */
+    memset(words, 0, sizeof(words));
+    words[0] = 247U;
+    words[46] = 0x80000007U;
+    words[47] = 0x80000007U;
+    assert(i9100_swapmeta_resolve_ios6(words, &surf, &mismatch) == I9100_SWAPMETA_NOOP);
+    assert(surf == 0U);
+    words[1] = 3U;
+    assert(i9100_swapmeta_resolve_ios6(words, &surf, &mismatch) == I9100_SWAPMETA_PRESENT);
+    assert(surf == 3U);
 
     /* 4. Invalid mask outside bits 0..2 rejected cleanly */
     words[46] = 0x8U;
@@ -520,7 +531,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 42220B blob verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 42224B blob verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

@@ -718,6 +718,9 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  i9100_mali_io io={this,read,write,delay,barrier,pmicRead,pmicWrite};
  struct i9100_mali_v2_exec_result eres;
  int hwErr=i9100_mali_v2_exec_4pp(&io,&ep,&eres);
+ if(eres.gp_irq)i9100_mali_observation.gp_irq++;
+ if(eres.pp_done_mask)i9100_mali_observation.pp_irq++;
+ if(eres.mmu_fault_mask)i9100_mali_observation.mmu_fault|=eres.mmu_fault_mask;
  uint32_t freedCount=0;
  (void)i9100_mali_job_complete(&v2BoTable,&v2Vm,fenceSeq,eres.stop_bus_failed?1:0,&freedCount);
  i9100_mali_pm_release_job(&v2Pm,nowMs);
