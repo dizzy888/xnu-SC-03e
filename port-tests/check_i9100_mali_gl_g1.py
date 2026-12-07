@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 42336
-EXPECTED_BLOB_SHA256 = "df5e3df77ba8a49b0bd9de5350a938d39381b50710935e715da071d4894941f7"
+EXPECTED_BLOB_SIZE = 58856
+EXPECTED_BLOB_SHA256 = "7062ef0f4fac418efd0197285272883d7eaa70671fb0a63ac89d2540fb746213"
 
 HARNESS = r'''
 #include <assert.h>
@@ -338,7 +338,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 42336U);
+    assert(drv != NULL && drv_len == 58856U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -346,7 +346,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 42336U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 58856U);
 }
 
 static void test_swapmeta_ios6_and_retina720(void)
@@ -484,6 +484,20 @@ def verify_sources_and_blob():
     sha = hashlib.sha256(raw).hexdigest()
     assert sha == EXPECTED_BLOB_SHA256, f"parsed blob sha {sha} != {EXPECTED_BLOB_SHA256}"
 
+    # 1b. Wave 51B: verify g_mali_vtx_format_desc inside ARMv7 Mach-O blob has num_attribs >= 1
+    #     word0 = 0x00040001 (num_attribs=1, stride_dwords=4 -> 16B)
+    #     word1 = 0x000a1800 (dst_off=0, type_cls=0, comps-1=3, slot_id=40 -> copier 0x325082b3)
+    vtx_desc_bytes = (0x00040001).to_bytes(4, "little") + (0x000a1800).to_bytes(4, "little")
+    idx = raw.find(vtx_desc_bytes)
+    assert idx != -1, "Wave 51B g_mali_vtx_format_desc {0x00040001, 0x000a1800} not found in blob"
+    w0 = int.from_bytes(raw[idx:idx + 4], "little")
+    w1 = int.from_bytes(raw[idx + 4:idx + 8], "little")
+    assert (w0 & 0xFF) >= 1, f"num_attribs must be >= 1, got {w0 & 0xFF}"
+    assert ((w0 >> 16) & 0xFF) == 4, f"stride_dwords must be 4 (16B), got {(w0 >> 16) & 0xFF}"
+    assert (w1 & 0xFF) == 0 and ((w1 >> 8) & 0x7) == 0 and ((w1 >> 11) & 0x7) == 3 and ((w1 >> 14) & 0x3F) == 40
+    # Verify gldFinishObject symbol is exported
+    assert b"_gldFinishObject\x00" in raw, "_gldFinishObject export missing from blob"
+
     # 2. Verify mali_gl_shim=0/1 gating in IOS7LeoDisplay.cpp
     disp = (DRV / "IOS7LeoDisplay.cpp").read_text(encoding="utf-8")
     assert 'PE_parse_boot_argn("mali_gl_shim"' in disp
@@ -531,7 +545,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 42336B blob verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 58856B blob + Wave 51B vtx_format_desc verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":
