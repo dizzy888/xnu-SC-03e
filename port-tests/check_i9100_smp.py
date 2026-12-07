@@ -1498,4 +1498,23 @@ int main(void) {
     )
     subprocess.run([str(ttb_align_exe)], check=True)
 
-    print("PASS check_i9100_smp: 37/37 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP + Wave 56B USB CDC IRQ-safe lock + Wave 58B 16 KiB TTB align)")
+    # Wave 60B: Dual-core user_pmap invalidation, per-CPU ASID switch/flush,
+    # atomic SGI1 AST delivery, and prefetch-abort stale-TLB guard.
+    must_contain("osfmk/arm/pmap.c", [
+        "__sync_bool_compare_and_swap(&cdp->user_pmap, pmap, NULL)",
+        "current_cpu_datap()->cpu_active_asid : new_pmap->pm_asid",
+        "asid_for_pmap_cpu_tuple(pmap, (int)c)",
+    ])
+    must_contain("osfmk/arm/mp.c", [
+        "i9100_smp_send_sgi((uint32_t)target_cpu, I9100_SMP_SGI_AST);",
+    ])
+    mp_src = (REPO / "osfmk/arm/mp.c").read_text(encoding="utf-8", errors="ignore")
+    cause_ast_block = mp_src.split("void cause_ast_check(")[1].split("int cpu_signal_handler(")[0]
+    if "cpu_pending_ast |=" in cause_ast_block:
+        raise AssertionError("cause_ast_check must not perform non-atomic remote cpu_pending_ast |= RMW")
+    trap_src = (REPO / "osfmk/arm/trap.c").read_text(encoding="utf-8", errors="ignore")
+    pref_block = trap_src.split("case SLEH_ABORT_TYPE_PREFETCH_ABORT:")[2].split("case SLEH_ABORT_TYPE_DATA_ABORT:")[0]
+    if "arm_tlb_flushID();" not in pref_block:
+        raise AssertionError("user SLEH_ABORT_TYPE_PREFETCH_ABORT missing arm_tlb_flushID() on KERN_SUCCESS")
+
+    print("PASS check_i9100_smp: 38/38 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP + Wave 56B USB CDC IRQ-safe lock + Wave 58B 16 KiB TTB align + Wave 60B pmap/ASID/AST/TLB)")

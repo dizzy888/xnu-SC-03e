@@ -58,9 +58,7 @@ void cause_ast_check(processor_t processor)
     target_cpu = processor->cpu_id;
     if (target_cpu < 0 || target_cpu >= MAX_CPUS || target_cpu == cpu_number())
         return;
-    if (cpu_datap(target_cpu) != NULL) {
-        cpu_datap(target_cpu)->cpu_pending_ast |= AST_PREEMPT;
-    }
+    __asm__ __volatile__("dsb sy" ::: "memory");
     i9100_smp_send_sgi((uint32_t)target_cpu, I9100_SMP_SGI_AST);
 #else
     (void)processor;

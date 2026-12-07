@@ -769,6 +769,12 @@ void sleh_abort(void *context, int reason)
                     vm_fault(map, vm_map_trunc_page(arm_ctx->pc) + PAGE_SIZE,
                              (VM_PROT_EXECUTE | VM_PROT_READ), FALSE,
                              THREAD_UNINT, NULL, vm_map_trunc_page(0));
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+                if (code == KERN_SUCCESS) {
+                    extern void arm_tlb_flushID(void);
+                    arm_tlb_flushID();
+                }
+#endif
 
                 if ((code != KERN_SUCCESS) && (code != KERN_ABORTED)) {
                     exception_type = EXC_BAD_ACCESS;

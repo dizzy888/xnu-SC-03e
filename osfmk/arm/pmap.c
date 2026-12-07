@@ -1466,17 +1466,38 @@ pmap_flush_tlbs(pmap_t  pmap, vm_map_offset_t startv, vm_map_offset_t endv)
             pmap_asid_validate_cpu(pmap, my_cpu);
             if (pmap_is_shared)
                 arm_tlb_flushID();
-            else
+            else {
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+                unsigned int c;
+                for (c = 0; c < real_ncpus; c++) {
+                    asid_t asid = asid_for_pmap_cpu_tuple(pmap, (int)c);
+                    if (asid != 0U && asid < 256U)
+                        arm_tlb_flushID_ASID(asid & 0xFF);
+                }
+#else
                 arm_tlb_flushID_ASID(pmap->pm_asid & 0xFF);
+#endif
+            }
         }
         else
             arm_tlb_flushID();
     }
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
-    else if (i9100_smp_enabled != 0U && real_ncpus > 1U && !pmap_is_shared && pmap->pm_asid != 0) {
-        /* Hardware Inner-Shareable TLBIASIDIS broadcast to flush stale user
-         * TLB entries on CPU1 even when this pmap is not active on my_cpu. */
-        arm_tlb_flushID_ASID(pmap->pm_asid & 0xFF);
+    else if (i9100_smp_enabled != 0U && real_ncpus > 1U) {
+        if (pmap_is_shared) {
+            arm_tlb_flushID();
+        } else if (pmap_asid_ncpus) {
+            unsigned int c;
+            for (c = 0; c < real_ncpus; c++) {
+                asid_t asid = asid_for_pmap_cpu_tuple(pmap, (int)c);
+                if (asid != 0U && asid < 256U)
+                    arm_tlb_flushID_ASID(asid & 0xFF);
+            }
+        } else if (pmap->pm_asid != 0) {
+            /* Hardware Inner-Shareable TLBIASIDIS broadcast to flush stale user
+             * TLB entries on CPU1 even when this pmap is not active on my_cpu. */
+            arm_tlb_flushID_ASID(pmap->pm_asid & 0xFF);
+        }
     }
 #endif
 
@@ -2827,7 +2848,11 @@ void pmap_switch(pmap_t new_pmap)
             pmap_asid_activate(new_pmap, cpu_number());
         }
         current_cpu_datap()->user_pmap = new_pmap;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        arm_set_context_id((pmap_asid_ncpus ? current_cpu_datap()->cpu_active_asid : new_pmap->pm_asid) & 0xFF);
+#else
         arm_set_context_id(new_pmap->pm_asid & 0xFF);
+#endif
         arm_context_switch(new_pmap->pm_l1_phys);
     }
 
@@ -4683,6 +4708,14 @@ void pmap_destroy(pmap_t pmap)
      */
     refcnt = --pmap->pm_refcnt;
     if (refcnt == 0) {
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        for (i = 0; i < MAX_CPUS; i++) {
+            cpu_data_t *cdp = cpu_datap(i);
+            if (cdp != NULL && cdp->user_pmap == pmap) {
+                (void)__sync_bool_compare_and_swap(&cdp->user_pmap, pmap, NULL);
+            }
+        }
+#endif
         pmap_flush_tlbs(pmap, 0, 0xFFFFFFFF);
         if (pmap_asid_ncpus)
             pmap_destroy_asid_sync(pmap);
