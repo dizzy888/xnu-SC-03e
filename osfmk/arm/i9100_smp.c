@@ -85,11 +85,20 @@ volatile struct i9100_smp_diag i9100_smp_diag = {
 static uint32_t i9100_smp_boot_arg_parsed = 0U;
 static uintptr_t i9100_smp_gic_dist_va = 0U;
 
-/* 16 KiB-aligned Stage S3-a CPU1 boot L1 translation table (cloned kernel_pmap + identity sections). */
-static uint32_t i9100_smp_cpu1_ttb[4096] __attribute__((aligned(16384)));
+/*
+ * 32 KiB backing buffer so runtime 16 KiB alignment holds even when
+ * Mach-O __DATA,__bss is only 4 KiB-aligned.
+ */
+static uint32_t i9100_smp_cpu1_ttb_backing[8192] __attribute__((aligned(4096)));
+
+static inline uint32_t *i9100_smp_cpu1_ttb_ptr(void)
+{
+	return (uint32_t *)(((uintptr_t)i9100_smp_cpu1_ttb_backing + 0x3FFFU) & ~(uintptr_t)0x3FFFU);
+}
 
 #if defined(I9100_SMP_HOST_TEST)
-uint32_t *i9100_smp_test_get_boot_ttb(void) { return i9100_smp_cpu1_ttb; }
+uint32_t *i9100_smp_test_get_boot_ttb(void) { return i9100_smp_cpu1_ttb_ptr(); }
+uint32_t *i9100_smp_test_get_boot_ttb_backing(void) { return i9100_smp_cpu1_ttb_backing; }
 #endif
 
 /*
@@ -773,28 +782,29 @@ static int smp_prepare_s3a_boot_ttb(uint32_t tramp_pa,
 {
 	uint32_t *kernel_l1 = 0;
 	uint32_t kernel_l1_phys = 0U;
+	uint32_t *boot_ttb = i9100_smp_cpu1_ttb_ptr();
 	uint32_t boot_ttb_pa;
 	uint32_t i, sec_idx;
 
 	if (!smp_get_kernel_l1(&kernel_l1, &kernel_l1_phys) || !kernel_l1 || kernel_l1_phys == 0U)
 		return I9100_SMP_ERR_S3A_KERNEL_PMAP_NULL;
 
-	boot_ttb_pa = smp_kvtophys((uintptr_t)i9100_smp_cpu1_ttb);
+	boot_ttb_pa = smp_kvtophys((uintptr_t)boot_ttb);
 	if (boot_ttb_pa == 0U || (boot_ttb_pa & 0x3FFFU) != 0U)
 		return I9100_SMP_ERR_S3A_TTB_PA_FAIL;
 
 	for (i = 0U; i < 4096U; i++)
-		i9100_smp_cpu1_ttb[i] = kernel_l1[i];
+		boot_ttb[i] = kernel_l1[i];
 
 	/* Install temporary 1 MiB identity sections covering trampoline_pa and s3a_phys_entry. */
 	sec_idx = tramp_pa >> 20;
-	i9100_smp_cpu1_ttb[sec_idx] = (tramp_pa & 0xFFF00000U) | I9100_SMP_S3A_L1_SECTION_ATTR;
+	boot_ttb[sec_idx] = (tramp_pa & 0xFFF00000U) | I9100_SMP_S3A_L1_SECTION_ATTR;
 	if (s3a_phys_entry != 0U) {
 		uint32_t phys_idx = s3a_phys_entry >> 20;
-		i9100_smp_cpu1_ttb[phys_idx] = (s3a_phys_entry & 0xFFF00000U) | I9100_SMP_S3A_L1_SECTION_ATTR;
+		boot_ttb[phys_idx] = (s3a_phys_entry & 0xFFF00000U) | I9100_SMP_S3A_L1_SECTION_ATTR;
 	}
 
-	smp_clean_range((uintptr_t)i9100_smp_cpu1_ttb, boot_ttb_pa, sizeof(i9100_smp_cpu1_ttb));
+	smp_clean_range((uintptr_t)boot_ttb, boot_ttb_pa, 4096U * (uint32_t)sizeof(uint32_t));
 	smp_dsb();
 
 	*boot_ttb_pa_out = boot_ttb_pa;

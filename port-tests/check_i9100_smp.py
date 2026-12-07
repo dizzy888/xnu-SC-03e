@@ -307,6 +307,7 @@ static struct {
 
 static uint32_t mock_kernel_l1[4096];
 extern uint32_t *i9100_smp_test_get_boot_ttb(void);
+extern uint32_t *i9100_smp_test_get_boot_ttb_backing(void);
 
 static void reset_mock(void)
 {
@@ -979,6 +980,19 @@ int main(void)
     i9100_smp_early_parse_boot_arg();
     assert(i9100_smp_diag.requested_stage == 3U && i9100_smp_s3b_active == 0U && i9100_smp_s3b_go == 0U);
 
+    /* Case 37a (Wave 58B): Verify 32 KiB backing buffer + 16 KiB aligned pointer in-bounds */
+    {
+        uint32_t *ttb = i9100_smp_test_get_boot_ttb();
+        uint32_t *backing = i9100_smp_test_get_boot_ttb_backing();
+        uintptr_t ttb_va = (uintptr_t)ttb;
+        uintptr_t back_va = (uintptr_t)backing;
+        assert((ttb_va & 0x3FFFU) == 0U);
+        assert(ttb_va >= back_va);
+        assert((ttb_va + 16384U) <= (back_va + 32768U));
+        for (uint32_t k = 0U; k < 4096U; k++)
+            ttb[k] = 0xA5A50000U | k;
+    }
+
     puts("PASS check_i9100_smp (part 1): 26/26 SMP cases");
     return 0;
 }
@@ -1452,4 +1466,36 @@ int main(void) {
     )
     subprocess.run([str(usb_lock_exe)], check=True)
 
-    print("PASS check_i9100_smp: 36/36 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP + Wave 56B USB CDC IRQ-safe lock audit)")
+    # Case 37 (Wave 58B): 32 KiB backing buffer + runtime 16 KiB alignment for i9100_smp_cpu1_ttb
+    must_contain("osfmk/arm/i9100_smp.c", [
+        "i9100_smp_cpu1_ttb_backing[8192]",
+        "i9100_smp_cpu1_ttb_ptr(void)",
+        "4096U * (uint32_t)sizeof(uint32_t)",
+    ])
+    ttb_align_test_c = td_path / "ttb_align_test.c"
+    ttb_align_test_c.write_text("""
+#include <assert.h>
+#include <stdint.h>
+int main(void) {
+    /* Simulate all 4 possible 4 KiB-aligned __DATA,__bss offsets (including Wave 57A 0x80625000) */
+    for (uintptr_t off = 0U; off < 0x4000U; off += 0x1000U) {
+        uintptr_t base = 0x80624000U + off;
+        uintptr_t aligned = (base + 0x3FFFU) & ~(uintptr_t)0x3FFFU;
+        uintptr_t pa = aligned - 0x40000000U;
+        assert((aligned & 0x3FFFU) == 0U);
+        assert((pa & 0x3FFFU) == 0U);
+        assert(aligned >= base && (aligned + 16384U) <= (base + 32768U));
+    }
+    return 0;
+}
+""", encoding="utf-8")
+    ttb_align_exe = td_path / "ttb_align_test"
+    subprocess.run(
+        ["clang", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+         str(ttb_align_test_c),
+         "-o", str(ttb_align_exe)],
+        check=True,
+    )
+    subprocess.run([str(ttb_align_exe)], check=True)
+
+    print("PASS check_i9100_smp: 37/37 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP + Wave 56B USB CDC IRQ-safe lock + Wave 58B 16 KiB TTB align)")
