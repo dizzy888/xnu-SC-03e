@@ -1162,7 +1162,10 @@ void sleh_undef(arm_saved_state_t * state)
                       arm_ctx->pc, arm_ctx->cpsr);
     } else if (cpsr == 0x10) {
         vm_map_t map;
-        uint32_t instruction, thumb_offset;
+        uint32_t instruction = 0;
+        boolean_t is_thumb;
+        boolean_t is_trap = FALSE;
+        int copyin_err;
         /*
          * Get the current thread map. 
          */
@@ -1170,49 +1173,59 @@ void sleh_undef(arm_saved_state_t * state)
 
         /*
          * Get the current instruction. Do not let the pmaps change.
+         * Wave 68B: traps_lo.s already adjusts lr by -2 (Thumb) or -4 (ARM),
+         * so arm_ctx->pc points directly at the faulting instruction (never +1).
          */
         spl_t spl = splhigh();
-        thumb_offset = (arm_ctx->cpsr & (1 << 5)) ? 1 : 0;
+        is_thumb = (arm_ctx->cpsr & (1 << 5)) ? TRUE : FALSE;
 
 /* IOS7LEO_DYLD_BEGIN */
 #if defined(BOARD_CONFIG_QSD8250_LEO)
         leo_instruction_error =
 #endif
 /* IOS7LEO_DYLD_END */
-        copyin((uint8_t *) (arm_ctx->pc + thumb_offset), &instruction,
-               sizeof(uint32_t));
+        copyin_err = copyin((uint8_t *) arm_ctx->pc, &instruction,
+                            is_thumb ? sizeof(uint16_t) : sizeof(uint32_t));
         splx(spl);
 
-        /* i should really fix this crap properly........ */
+        if (copyin_err == 0) {
+            if (is_thumb) {
+                /* Thumb __builtin_trap() / libobjc _objc_trap: 0xdefe (UDF #254) */
+                if ((instruction & 0xFFFFU) == 0xDEFEU) {
+                    is_trap = TRUE;
+                }
+            } else {
+                /* ARM __builtin_trap(): 0xe7ffdefe or 0xe7f000f0 */
+                if (instruction == 0xE7FFDEFEU || instruction == 0xE7F000F0U) {
+                    is_trap = TRUE;
+                }
+            }
+        }
 
         /*
-         * Check the instruction encoding to see if it's a coprocessor instruction.
+         * Wave 68B: Lazy VFP/NEON enable is ONLY valid when VFP is currently
+         * disabled on this thread (!thread->machine.vfp_enable) and the faulting
+         * opcode is not an explicit trap (__builtin_trap / _objc_trap 0xdefe).
+         * Previously, sleh_undef checked only (OSSwapInt32(insn) != 0xfedeffe7)
+         * and returned even when vfp_enable was already TRUE, turning Thumb
+         * 0xdefe (e.g. libobjc!_objc_fatal -> __objc_trap) into an infinite
+         * kernel-user UNDEF trap spin loop.
          */
-        instruction = OSSwapInt32(instruction);
-
-        /*
-         * dyld's faulting one. I really just need to redo all of the VFP detection
-         * code, which will happen one day... I just hate myself for this.
-         */
-        if(instruction != 0xfedeffe7)
+        if (copyin_err == 0 && !is_trap && !thread->machine.vfp_enable)
         {
             /*
-             * NEON instruction.
+             * Lazy VFP/NEON enable on first use in this time slice.
+             * If the instruction is genuinely undefined, the immediate retry
+             * will see thread->machine.vfp_enable == TRUE and deliver
+             * EXC_BAD_INSTRUCTION instead of spinning.
              */
             thread->machine.vfp_dirty = 0;
-            if (!thread->machine.vfp_enable) {
-                /*
-                 * Enable VFP.
-                 */
-                vfp_enable_exception(TRUE);
-                vfp_context_load(&thread->machine.vfp_regs);
-                /*
-                 * Continue user execution.
-                 */
-                thread->machine.vfp_enable = TRUE;
-            }
+            vfp_enable_exception(TRUE);
+            vfp_context_load(&thread->machine.vfp_regs);
+            thread->machine.vfp_enable = TRUE;
             return;
         }
+        instruction = OSSwapInt32(instruction);
 
 
 /* IOS7LEO_DYLD_BEGIN */
