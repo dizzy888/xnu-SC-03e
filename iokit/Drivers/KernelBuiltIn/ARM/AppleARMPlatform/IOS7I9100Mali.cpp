@@ -548,6 +548,15 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
    if(retainedDesc)((IOMemoryDescriptor *)retainedDesc)->release();
    rep->status=I9100_MALI_V2_ERR_BAD_SIZE;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
+  /* Wave 66B: Ensure CPU<->Mali DMA cache coherency for non-scanout imported
+   * IOSurface textures (e.g. SpringBoard UI surfaces written by CPU cached path).
+   * pmap_set_cache_attributes drains dirty L1/L2 lines and sets Normal NC. */
+  if(!markScanoutNc){
+   for(uint32_t p=0;p<pageCount;p++){
+    pmap_set_cache_attributes((ppnum_t)(pagePas[p]>>12),
+     VM_MEM_COHERENT|VM_MEM_NOT_CACHEABLE|VM_MEM_GUARDED);
+   }
+  }
   uint32_t gpuVa=allocV2GpuVaLocked(allocBytes);
   uint32_t handle=0;
   int rc=gpuVa?i9100_mali_bo_register(&v2BoTable,&v2Vm,gpuVa,pagePas,pageCount,I9100_MALI_VM_RW_UNCACHED,&handle):I9100_MALI_ERR_NOMEM;

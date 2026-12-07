@@ -26,6 +26,7 @@ extern unsigned i9ctl_fault_log_dump(char *buf, unsigned cap);
 extern unsigned i9ctl_stackshot_dump(char *buf, unsigned cap, const char *want);
 extern unsigned i9ctl_ipc_wait_dump(char *buf, unsigned cap, const char *want);
 extern unsigned int i9100_fb_physical;
+extern unsigned int ios7i9100_display_active_scanout_pa(void);
 extern unsigned i9100_hid_swipe(unsigned x0,unsigned y0,unsigned x1,unsigned y1,unsigned ms);
 extern unsigned i9100_hid_home(unsigned ms);
 extern unsigned i9100_hid_power(unsigned ms);
@@ -532,14 +533,15 @@ static void uctl_command(void)
 					answer = "ERR no-fb";
 #else
 					unsigned int fb_bytes = I9100_FRM2_FB_W * I9100_FRM2_FB_H * 4U;
-					if (!i9100_fb_physical || i9100_fb_physical < i9100_ram_start ||
+					unsigned int scanout_pa = ios7i9100_display_active_scanout_pa();
+					if (!scanout_pa || scanout_pa < i9100_ram_start ||
 					    fb_bytes > i9100_ram_bytes ||
-					    i9100_fb_physical - i9100_ram_start > i9100_ram_bytes - fb_bytes) {
+					    scanout_pa - i9100_ram_start > i9100_ram_bytes - fb_bytes) {
 						answer = "ERR no-fb";
 					} else {
 						unsigned int rows = 0U;
 						unsigned int total = i9100_frame2_encode_band(
-							(const uint32_t *)phystokv(i9100_fb_physical),
+							(const uint32_t *)phystokv(scanout_pa),
 							I9100_FRM2_FB_W, I9100_FRM2_FB_H,
 							scale, y0, uctl_data, sizeof(uctl_data), &rows);
 						static char hdr[26];

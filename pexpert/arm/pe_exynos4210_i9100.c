@@ -1100,6 +1100,14 @@ unsigned ios7i9100_display_zc_enabled(void)
     return (i9100_display_zc_enabled == 1U && !i9100_zc_quarantined) ? 1U : 0U;
 }
 
+unsigned int ios7i9100_display_active_scanout_pa(void)
+{
+    if (i9100_scanout_pa && i9100_scanout_stride == 1920U) {
+        return i9100_scanout_pa;
+    }
+    return i9100_fb_physical;
+}
+
 void ios7i9100_display_zc_note_fallback(void)
 {
     i9100_zc_fallbacks++;
