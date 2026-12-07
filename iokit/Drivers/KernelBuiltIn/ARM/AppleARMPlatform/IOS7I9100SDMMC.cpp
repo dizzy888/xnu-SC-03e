@@ -17,6 +17,7 @@
 #include "i9100_sdmmc.h"
 #include "IOS7LabStoragePersonalities.h"
 #include "i9100_gpio2_shared.h"
+#include "i9100_sd_por.h"
 
 extern "C" {
 #include <mach/mach_time.h>
@@ -28,6 +29,7 @@ extern int PE_parse_boot_argn(const char *,void *,int);
 extern "C" {
 volatile uint32_t i9100_perf_sd_kib, i9100_perf_sd_ms;
 volatile uint32_t i9100_perf_sd_div, i9100_perf_sd_errors;
+struct i9100_sd_por_diag i9100_sd_por_diag;
 }
 
 class IOS7I9100SDMMC : public IOBlockStorageDevice {
@@ -54,6 +56,10 @@ class IOS7I9100SDMMC : public IOBlockStorageDevice {
 	static uint64_t nowNS(void *, int);
 
 public:
+	void resetCardState();
+	void stopHostClockAndPower();
+	int probeCardOnce(int *out_sdhc, uint32_t *out_ocr, uint64_t *out_sectors);
+
 	virtual bool init(OSDictionary *properties = 0);
 	virtual bool start(IOService *provider);
 	virtual void free();
@@ -180,9 +186,8 @@ int IOS7I9100SDMMC::delayUS(void *, uint32_t us)
 	return 1;
 }
 
-bool IOS7I9100SDMMC::init(OSDictionary *p)
+void IOS7I9100SDMMC::resetCardState()
 {
-	mmio = 0; map = 0; regs = 0; mutex = 0; multiBuf = 0; initialized = false;
 	struct i9100_sd_io io = {
 		this,
 		readMMIO32, writeMMIO32,
@@ -192,6 +197,27 @@ bool IOS7I9100SDMMC::init(OSDictionary *p)
 	};
 	i9100_sd_init(&card, &io);
 	card.read_fifo512 = readFIFO512;
+}
+
+void IOS7I9100SDMMC::stopHostClockAndPower()
+{
+	writeMMIO16(this, 0x2c, 0);
+	writeMMIO8(this, 0x29, 0x00);
+}
+
+int IOS7I9100SDMMC::probeCardOnce(int *out_sdhc, uint32_t *out_ocr, uint64_t *out_sectors)
+{
+	int rc = i9100_sd_probe(&card);
+	if (out_sdhc) *out_sdhc = card.sdhc;
+	if (out_ocr) *out_ocr = card.ocr;
+	if (out_sectors) *out_sectors = card.sectors;
+	return rc;
+}
+
+bool IOS7I9100SDMMC::init(OSDictionary *p)
+{
+	mmio = 0; map = 0; regs = 0; mutex = 0; multiBuf = 0; initialized = false;
+	resetCardState();
 	return IOBlockStorageDevice::init(p);
 }
 
@@ -273,34 +299,6 @@ public:
  }
 };
 
-static void i9100_sd_slot_power()
-{
- IOMemoryDescriptor *desc = IOMemoryDescriptor::withPhysicalAddress(0x11400000U, 0x1000, kIODirectionInOut);
- if (!desc) return;
- IOMemoryMap *mapping = desc->map(kIOMapInhibitCache);
- if (mapping && mapping->getAddress()) {
-  volatile UInt32 *gpb = (volatile UInt32 *)(mapping->getAddress() + 0x40U);
-  UInt32 con = gpb[0], dat = gpb[1], pud = gpb[2];
-  gpb[2] = (pud & ~0xf000U) | 0xf000U;
-  I9100SDPowerBus bus(gpb);
-  UInt8 before = 0, after = 0;
-  bool ok = bus.recoverBus() && bus.read(0x4b, &before);
-  /* MAX8997 LDO17 is VTF: 3.0V, normal enabled mode. */
-  if (ok && before != 0xecU) ok = bus.write(0x4b, 0xecU);
-  if (ok) ok = bus.read(0x4b, &after) && after == 0xecU;
-  /* Restore just the two pins used by this transaction. */
-  gpb[1] = (gpb[1] & ~0xc0U) | (dat & 0xc0U);
-  gpb[2] = (gpb[2] & ~0xf000U) | (pud & 0xf000U);
-  gpb[0] = (gpb[0] & ~0xff000000U) | (con & 0xff000000U);
-  OSSynchronizeIO();
-  IOLog("i9100 SD: MAX8997 LDO17 before=%02x after=%02x verified=%u\n", before, after, (unsigned)ok);
-  if (ok) IODelay(25000);
-  else IOLog("i9100 SD: PMIC unavailable, using inherited slot power\n");
- }
- if (mapping) mapping->release();
- desc->release();
-}
-
 /* >>> i9100_sd2_gpio2_setup extract begin >>> */
 enum {I9100_GSH_PART_SD2_SETUP=2};
 /* The three GPK2 RMWs run inside ONE common-gate window when the boot
@@ -337,6 +335,137 @@ static int i9100_sd2_gpio2_setup(volatile UInt32 *gpio)
  return i9100_gpio2_shared_leave(&ticket);
 }
 /* <<< i9100_sd2_gpio2_setup extract end <<< */
+
+/* Anti-back-powering drain on SD2 pins GPK2[0,1,3,4,5,6] ONLY inside the
+ * same common-gate contract as i9100_sd2_gpio2_setup. GPK2[2] (ALS SDA)
+ * and GPK2[7] are never touched. */
+static int i9100_sd2_gpio2_drain_low(
+	volatile UInt32 *gpio,
+	uint32_t *saved_con, uint32_t *saved_dat, uint32_t *saved_pud,
+	uint32_t *drained_con, uint32_t *drained_dat, uint32_t *drained_pud)
+{
+	struct i9100_gpio2_shared_ticket ticket;
+	int enable = 0, rc;
+	unsigned value = 0;
+	memset(&ticket, 0, sizeof(ticket));
+	if (PE_parse_boot_argn("i9100gpio2shared", &value, sizeof(value))) {
+		if (value == 1U) enable = 1;
+		else if (value) return I9100_GSH_ARGUMENT;
+	}
+	rc = i9100_gpio2_shared_prepare(enable);
+	if (rc < 0) return rc;
+	rc = i9100_gpio2_shared_enter(&ticket, I9100_GSH_MODE_SD_ONLY,
+	                              I9100_GSH_PART_SD2_SETUP);
+	if (rc < 0) return rc;
+	i9100_sd_gpk2_drain_apply((volatile uint32_t *)gpio,
+	                          saved_con, saved_dat, saved_pud,
+	                          drained_con, drained_dat, drained_pud);
+	OSSynchronizeIO();
+	if (rc > 0) return 0;
+	return i9100_gpio2_shared_leave(&ticket);
+}
+
+struct I9100SDPORCtx {
+	IOS7I9100SDMMC *self;
+	volatile UInt32 *gpio;
+	IOMemoryDescriptor *gpbDesc;
+	IOMemoryMap *gpbMap;
+	volatile UInt32 *gpb;
+	UInt32 gpbCon, gpbDat, gpbPud;
+};
+
+static void porStopHost(void *v)
+{
+	I9100SDPORCtx *c = (I9100SDPORCtx *)v;
+	c->self->stopHostClockAndPower();
+}
+
+static int porDrainGPK2(
+	void *v,
+	uint32_t *sc, uint32_t *sd, uint32_t *sp,
+	uint32_t *dc, uint32_t *dd, uint32_t *dp)
+{
+	I9100SDPORCtx *c = (I9100SDPORCtx *)v;
+	return i9100_sd2_gpio2_drain_low(c->gpio, sc, sd, sp, dc, dd, dp);
+}
+
+static int porRestoreGPK2(void *v, uint32_t *rc_con, uint32_t *rc_dat, uint32_t *rc_pud)
+{
+	I9100SDPORCtx *c = (I9100SDPORCtx *)v;
+	int rc = i9100_sd2_gpio2_setup(c->gpio);
+	if (rc_con) *rc_con = (uint32_t)c->gpio[0x80 / 4];
+	if (rc_dat) *rc_dat = (uint32_t)c->gpio[0x84 / 4];
+	if (rc_pud) *rc_pud = (uint32_t)c->gpio[0x88 / 4];
+	return rc;
+}
+
+static int porPmicBegin(void *v)
+{
+	I9100SDPORCtx *c = (I9100SDPORCtx *)v;
+	c->gpbDesc = IOMemoryDescriptor::withPhysicalAddress(0x11400000U, 0x1000, kIODirectionInOut);
+	if (!c->gpbDesc) return -1;
+	c->gpbMap = c->gpbDesc->map(kIOMapInhibitCache);
+	if (!c->gpbMap || !c->gpbMap->getAddress()) {
+		if (c->gpbMap) { c->gpbMap->release(); c->gpbMap = 0; }
+		c->gpbDesc->release(); c->gpbDesc = 0;
+		return -1;
+	}
+	c->gpb = (volatile UInt32 *)(c->gpbMap->getAddress() + 0x40U);
+	c->gpbCon = c->gpb[0];
+	c->gpbDat = c->gpb[1];
+	c->gpbPud = c->gpb[2];
+	c->gpb[2] = (c->gpbPud & ~0xf000U) | 0xf000U;
+	I9100SDPowerBus bus(c->gpb);
+	if (!bus.recoverBus()) {
+		c->gpb[1] = (c->gpb[1] & ~0xc0U) | (c->gpbDat & 0xc0U);
+		c->gpb[2] = (c->gpb[2] & ~0xf000U) | (c->gpbPud & 0xf000U);
+		c->gpb[0] = (c->gpb[0] & ~0xff000000U) | (c->gpbCon & 0xff000000U);
+		OSSynchronizeIO();
+		c->gpbMap->release(); c->gpbMap = 0;
+		c->gpbDesc->release(); c->gpbDesc = 0;
+		c->gpb = 0;
+		return -1;
+	}
+	return 0;
+}
+
+static int porPmicRead(void *v, uint8_t reg, uint8_t *val)
+{
+	I9100SDPORCtx *c = (I9100SDPORCtx *)v;
+	I9100SDPowerBus bus(c->gpb);
+	UInt8 tmp = 0;
+	if (!bus.read(reg, &tmp)) return -1;
+	*val = tmp;
+	return 0;
+}
+
+static int porPmicWrite(void *v, uint8_t reg, uint8_t val)
+{
+	I9100SDPORCtx *c = (I9100SDPORCtx *)v;
+	I9100SDPowerBus bus(c->gpb);
+	return bus.write(reg, val) ? 0 : -1;
+}
+
+static void porPmicEnd(void *v)
+{
+	I9100SDPORCtx *c = (I9100SDPORCtx *)v;
+	if (c->gpb) {
+		c->gpb[1] = (c->gpb[1] & ~0xc0U) | (c->gpbDat & 0xc0U);
+		c->gpb[2] = (c->gpb[2] & ~0xf000U) | (c->gpbPud & 0xf000U);
+		c->gpb[0] = (c->gpb[0] & ~0xff000000U) | (c->gpbCon & 0xff000000U);
+		OSSynchronizeIO();
+		c->gpb = 0;
+	}
+	if (c->gpbMap) { c->gpbMap->release(); c->gpbMap = 0; }
+	if (c->gpbDesc) { c->gpbDesc->release(); c->gpbDesc = 0; }
+}
+
+static void porDelayUS(void *, uint32_t us) { IODelay(us); }
+static void porResetCard(void *v) { ((I9100SDPORCtx *)v)->self->resetCardState(); }
+static int porProbeCard(void *v, int *sdhc, uint32_t *ocr, uint64_t *sec)
+{
+	return ((I9100SDPORCtx *)v)->self->probeCardOnce(sdhc, ocr, sec);
+}
 
 bool IOS7I9100SDMMC::start(IOService *provider)
 {
@@ -381,23 +510,52 @@ bool IOS7I9100SDMMC::start(IOService *provider)
  if (!gpioDesc) return false;
  IOMemoryMap *gpioMap = gpioDesc->map(kIOMapInhibitCache);
  bool pinsOK = gpioMap && gpioMap->getAddress();
+ int rc = I9100_SD_NODEV;
+ unsigned cardDetect = 0;
  if (pinsOK) {
   volatile UInt32 *gpio = (volatile UInt32 *)gpioMap->getAddress();
-  int padSetup = i9100_sd2_gpio2_setup(gpio);
-  /* Read-back stays harmless evidence even when the gate rejected the
-   * window - a rejection above issued zero pad writes. */
-  IOLog("i9100 SD: GPK2 con=%08x pud=%08x drv=%08x card-detect=%u setup=%d\n",
-        (unsigned)gpio[0x80 / 4], (unsigned)gpio[0x88 / 4],
-        (unsigned)gpio[0x8c / 4], (unsigned)((gpio[0xc64 / 4] >> 4) & 1U),
-        padSetup);
-  if (padSetup) pinsOK = false;
+  memset(&i9100_sd_por_diag, 0, sizeof(i9100_sd_por_diag));
+  I9100SDPORCtx porCtx;
+  memset(&porCtx, 0, sizeof(porCtx));
+  porCtx.self = this;
+  porCtx.gpio = gpio;
+  struct i9100_sd_por_ops porOps = {
+   &porCtx,
+   porStopHost,
+   porDrainGPK2,
+   porRestoreGPK2,
+   porPmicBegin,
+   porPmicRead,
+   porPmicWrite,
+   porPmicEnd,
+   porDelayUS,
+   porResetCard,
+   porProbeCard
+  };
+  rc = i9100_sd_por_probe_with_retry(&porOps, &i9100_sd_por_diag);
+  cardDetect = (unsigned)((gpio[0xc64 / 4] >> 4) & 1U);
+  IOLog("i9100 SD: POR runs=%u ok=%u delay=%uus LDO17 before=%02x off=%02x on=%02x verified=%u retry=%u\n",
+        i9100_sd_por_diag.por_runs, i9100_sd_por_diag.por_ok_runs,
+        i9100_sd_por_diag.last_off_delay_us,
+        i9100_sd_por_diag.ldo17_before, i9100_sd_por_diag.ldo17_off,
+        i9100_sd_por_diag.ldo17_on, i9100_sd_por_diag.ldo17_verified,
+        i9100_sd_por_diag.deep_retry_triggered);
+  IOLog("i9100 SD: GPK2 saved=%08x/%08x/%08x drained=%08x/%08x/%08x restored=%08x/%08x/%08x drv=%08x card-detect=%u\n",
+        i9100_sd_por_diag.gpk2_saved_con, i9100_sd_por_diag.gpk2_saved_dat, i9100_sd_por_diag.gpk2_saved_pud,
+        i9100_sd_por_diag.gpk2_drained_con, i9100_sd_por_diag.gpk2_drained_dat, i9100_sd_por_diag.gpk2_drained_pud,
+        i9100_sd_por_diag.gpk2_restored_con, i9100_sd_por_diag.gpk2_restored_dat, i9100_sd_por_diag.gpk2_restored_pud,
+        (unsigned)gpio[0x8c / 4], cardDetect);
+  IOLog("i9100 SD: probe p1(rc=%d sdhc=%u ocr=%08x sec=%llu) p2(rc=%d sdhc=%u ocr=%08x sec=%llu) cid=%08x.%08x.%08x.%08x\n",
+        i9100_sd_por_diag.pass1_rc, i9100_sd_por_diag.pass1_sdhc, i9100_sd_por_diag.pass1_ocr,
+        ((unsigned long long)i9100_sd_por_diag.pass1_sectors_hi << 32) | i9100_sd_por_diag.pass1_sectors_lo,
+        i9100_sd_por_diag.pass2_rc, i9100_sd_por_diag.pass2_sdhc, i9100_sd_por_diag.pass2_ocr,
+        ((unsigned long long)i9100_sd_por_diag.pass2_sectors_hi << 32) | i9100_sd_por_diag.pass2_sectors_lo,
+        card.cid[3], card.cid[2], card.cid[1], card.cid[0]);
  }
  if (gpioMap) gpioMap->release();
  gpioDesc->release();
  if (!pinsOK) return false;
- i9100_sd_slot_power();
 
- int rc = i9100_sd_probe(&card);
  if (rc != I9100_SD_OK) {
   IOLog("i9100 SD: probe failed rc=%d int=%08x state=%08x\n", rc,
         (unsigned)readMMIO32(this, 0x30), (unsigned)readMMIO32(this, 0x24));
