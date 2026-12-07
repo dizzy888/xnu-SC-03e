@@ -466,6 +466,12 @@ static int porProbeCard(void *v, int *sdhc, uint32_t *ocr, uint64_t *sec)
 {
 	return ((I9100SDPORCtx *)v)->self->probeCardOnce(sdhc, ocr, sec);
 }
+static int porCardAbsent(void *v)
+{
+	I9100SDPORCtx *c = (I9100SDPORCtx *)v;
+	/* GT-I9100 GPX3[4] (0x11000000 + 0xc64 bit 4): active-low T_FLASH_DETECT (0=present, 1=empty). */
+	return ((c->gpio[0xc64 / 4] >> 4) & 1U) ? 1 : 0;
+}
 
 bool IOS7I9100SDMMC::start(IOService *provider)
 {
@@ -530,7 +536,8 @@ bool IOS7I9100SDMMC::start(IOService *provider)
    porPmicEnd,
    porDelayUS,
    porResetCard,
-   porProbeCard
+   porProbeCard,
+   porCardAbsent
   };
   rc = i9100_sd_por_probe_with_retry(&porOps, &i9100_sd_por_diag);
   cardDetect = (unsigned)((gpio[0xc64 / 4] >> 4) & 1U);

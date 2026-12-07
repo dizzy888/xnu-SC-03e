@@ -17,6 +17,7 @@
 #include <libkern/c++/OSString.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include "IOS7LabSurfaceGeometry.h"
+#include "i9100_swapmeta.h"
 #if defined(BOARD_CONFIG_EXYNOS3475_J1XLTE)
 /* J1 backend: direct-FB present/ready/completed (see pe_exynos3475_j1.c). */
 extern "C" {
@@ -656,13 +657,22 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
         uint32_t previous=activeScanoutSurfaceID;activeScanoutSurfaceID=id;scanoutSequence=completed;
         if(previous!=id)for(unsigned i=0;i<IOS7LAB_MAX_OFFSCREEN;i++){
             IOS7LabOffscreenSurface *v=&offscreenSurfaces[i];
-            if(v->id==previous&&!v->references){retired=*v;offscreenHeapBytes-=v->chargedBytes;bzero(v,sizeof(*v));break;}
+            if(v->id==previous){
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+                if(v->scanoutPhysical){
+                    previousReleasedID = previous;
+                    previousReleaseFence = v->releaseFence;
+                }
+#endif
+                if(!v->references){retired=*v;offscreenHeapBytes-=v->chargedBytes;bzero(v,sizeof(*v));}
+                break;
+            }
         }
     }
     IOLockUnlock(primaryLock);
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     }
-    if (zcPresented && previousReleasedID && gI9100DisplayReleaseFence) {
+    if (previousReleasedID && gI9100DisplayReleaseFence) {
         gI9100DisplayReleaseFence(previousReleasedID, previousReleaseFence);
     }
 #endif
@@ -1714,11 +1724,16 @@ void IOS7LabFramebufferClient::noteSwapMetadata(uint32_t reason, uint32_t known,
     if (!emit) return;
     /* Reached only after exact wire validation and local copy. Early args,
      * descriptor and wire-shape returns remain byte-exact and uninstrumented. */
+    bool ios6 = args && args->structureInputSize == 0xd8U;
+    uint32_t logTx = words ? (ios6 ? words[0] : words[6]) : 0U;
+    uint32_t logSurf = words ? (ios6 ? (words[1] ? words[1] : (words[2] ? words[2] : words[3])) : words[7]) : 0U;
+    uint32_t logMask0 = words ? (ios6 ? words[46] : words[67]) : 0U;
+    uint32_t logMask1 = words ? (ios6 ? words[47] : words[68]) : 0U;
     IOLog("IOS7LAB swapmeta phase=%u seq=%u reason=%u known=%x result=%x header=%u,%u,%u,%u payload=%u transaction=%u surface=%u masks=%x,%x source=%ux%u middle=%ux%u output=%ux%u mismatch=%u begin=%llu backend-begin=%llu end=%llu previous-complete=%llu\n",
         phase, sequence, reason, known, result, args->scalarInputCount, args->structureInputSize,
         args->scalarOutputCount, args->structureOutputSize, words ? 1U : 0U,
-        words ? words[6] : 0U, words ? words[7] : 0U,
-        words ? words[67] : 0U, words ? words[68] : 0U,
+        logTx, logSurf,
+        logMask0, logMask1,
         words ? words[13] : 0U, words ? words[14] : 0U,
         words ? words[29] : 0U, words ? words[30] : 0U,
         words ? words[53] : 0U, words ? words[54] : 0U, mismatch,
@@ -1840,13 +1855,20 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
         }
         uint32_t metadataReason = 0, metadataMismatch = 0xffffffffU;
         bool originalLayout = true;
+        bool ios6NoopCommit = false;
         if (ios6) {
-            /* iOS6 client-object slice: layer0 must be enabled (obj+0xc8 bit0)
-             * and carry a surface ref. Layout indices past word[53] do not
-             * exist in the 0xD8 form — skip the iOS7 full-frame check. */
-            if (!(words[46] & 1U) || !surface) {
+            /* iOS6 0xD8 client-object slice: resolve layer 0..2 surface ref,
+             * and accept valid blank/no-op commits (surface==0) without
+             * returning kIOReturnUnsupported (0xe00002c7). */
+            uint32_t resolvedSurf = 0U;
+            int smrc = i9100_swapmeta_resolve_ios6(words, &resolvedSurf, &metadataMismatch);
+            if (smrc == I9100_SWAPMETA_PRESENT) {
+                surface = resolvedSurf;
+                note->surface = surface;
+            } else if (smrc == I9100_SWAPMETA_NOOP) {
+                ios6NoopCommit = true;
+            } else {
                 metadataReason = IOS7LabSwapMetaLayout;
-                metadataMismatch = words[46];
                 originalLayout = false;
             }
         } else {
@@ -1863,6 +1885,20 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
             noteSwapMetadata(metadataReason, originalLayout ? 0xfU : 0x7U, metadataMismatch, words, args,
                 metadataBegin, 0, mach_absolute_time(), kIOReturnUnsupported);
             return kIOReturnUnsupported;
+        }
+        if (ios6NoopCommit) {
+            uint32_t retainedSurface = activeScanoutSurfaceID ? activeScanoutSurfaceID : primarySurfaceID;
+            uint64_t metadataEnd = mach_absolute_time();
+            IOLockLock(transactionLock);
+            ScanoutCompletion *completion = &completions[transaction % 32];
+            completion->transaction = transaction;
+            completion->surface = retainedSurface;
+            completion->completed = true;
+            IOLockUnlock(transactionLock);
+            noteSwapMetadata(IOS7LabSwapMetaCompleted, 0x7fU, 0xffffffffU, words, args,
+                metadataBegin, metadataBegin, metadataEnd, kIOReturnSuccess);
+            note->reason = IOS7LabSwapMetaCompleted;
+            return kIOReturnSuccess;
         }
         uint64_t metadataBackendBegin = mach_absolute_time();
         note->backend=true;

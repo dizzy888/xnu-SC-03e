@@ -159,7 +159,9 @@ bool IOS7I9100Mali::start(IOService *provider)
  PE_parse_boot_argn("i9100gpu",&enabled,sizeof(enabled));
  unsigned v2=0;
  PE_parse_boot_argn("mali_v2",&v2,sizeof(v2));
- v2Enabled=(v2==1U);
+ unsigned glShim=0;
+ PE_parse_boot_argn("mali_gl_shim",&glShim,sizeof(glShim));
+ v2Enabled=(v2==1U || glShim==1U);
  unsigned mali267=0;
  PE_parse_boot_argn("i9100mali267",&mali267,sizeof(mali267));
  i9100_mali_267_enabled=(mali267==1U)?1U:0U;
@@ -464,6 +466,19 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   rep->status=I9100_MALI_V2_OK;rep->bo_handle=handle;
   rep->stride=req->stride;rep->size_bytes=allocBytes;
  }else if(req->op==I9100_MALI_BO_OP_IMPORT_IOSURFACE){
+  /* Reuse already-imported IOSurface BO slot to avoid exhausting the 64-BO table
+   * across double/triple-buffered frames. */
+  for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
+   if(v2BoImported[i] && v2BoHandles[i] && v2BoSurfaceIds[i]==req->bo_handle &&
+      v2BoWidths[i]==req->width && v2BoHeights[i]==req->height && v2BoStrides[i]==req->stride){
+    i9100_mali_gl_shim_diag.import_ok++;
+    rep->status=I9100_MALI_V2_OK;rep->bo_handle=v2BoHandles[i];
+    rep->stride=v2BoStrides[i];rep->size_bytes=resolvedBytes;
+    rep->reserved0=(uint64_t)v2BoPhys[i];
+    IOLockUnlock(submitLock);
+    return kIOReturnSuccess;
+   }
+  }
   int slot=-1;
   for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
    if(!v2BoHandles[i]){slot=(int)i;break;}

@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 41564
-EXPECTED_BLOB_SHA256 = "d8f855a98511663ca5dd98847447ed12b015c095b86a0aad6dff667c9e49ea3c"
+EXPECTED_BLOB_SIZE = 41720
+EXPECTED_BLOB_SHA256 = "59b7aeab04ae8c5e8030f9f7f464ad08e60023fbb80c9d2ed2eb280778d4abf9"
 
 HARNESS = r'''
 #include <assert.h>
@@ -30,6 +30,7 @@ HARNESS = r'''
 #include "i9100_mali_quad.h"
 #include "i9100_mali_user_v2.h"
 #include "i9100_mali_display_bridge.h"
+#include "i9100_swapmeta.h"
 
 enum {
     MODE_OK = 0,
@@ -337,7 +338,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 41564U);
+    assert(drv != NULL && drv_len == 41720U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -345,7 +346,47 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 41564U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 41720U);
+}
+
+static void test_swapmeta_ios6_and_retina720(void)
+{
+    uint32_t words[0x138 / 4];
+    uint32_t surf = 0U, mismatch = 0U;
+
+    /* 1. Flight 2 unlock case: words[46]=1 (layer0 enabled) + words[1]=0 -> valid NOOP (no e00002c7) */
+    memset(words, 0, sizeof(words));
+    words[0] = 21U;
+    words[46] = 1U;
+    assert(i9100_swapmeta_resolve_ios6(words, &surf, &mismatch) == I9100_SWAPMETA_NOOP);
+    assert(surf == 0U);
+
+    /* 2. Normal layer0 present */
+    words[1] = 2U;
+    assert(i9100_swapmeta_resolve_ios6(words, &surf, &mismatch) == I9100_SWAPMETA_PRESENT);
+    assert(surf == 2U);
+
+    /* 3. Layer1 fallback when layer0 is empty and layer1 is enabled */
+    words[1] = 0U;
+    words[2] = 5U;
+    words[46] = 0x3U;
+    assert(i9100_swapmeta_resolve_ios6(words, &surf, &mismatch) == I9100_SWAPMETA_PRESENT);
+    assert(surf == 5U);
+
+    /* 4. Invalid mask outside bits 0..2 rejected cleanly */
+    words[46] = 0x8U;
+    assert(i9100_swapmeta_resolve_ios6(words, &surf, &mismatch) == I9100_SWAPMETA_INVALID);
+    assert(mismatch == 0x8U);
+
+    /* 5. Retina 720x1200 @2x Mali-400 v2 framebuffer geometry & 4-PP Hilbert stream check */
+    struct i9100_mali_fb_info fb720;
+    assert(i9100_mali_calc_fb_info(720U, 1200U, 2880U, I9100_MALI_PLB_MAX_BLK, &fb720) == I9100_MALI_OK);
+    static uint32_t pp720[16384];
+    uint32_t off720[4] = {0}, w720[4] = {0};
+    assert(i9100_mali_build_pp_streams(&fb720, 4U, 0x0102C000U, pp720, sizeof(pp720),
+                                       off720, w720) == I9100_MALI_OK);
+    for (unsigned c = 0; c < 4U; c++)
+        assert(w720[c] > 4U);
 }
 
 int main(void)
@@ -353,6 +394,7 @@ int main(void)
     test_abi_and_import_iosurface();
     test_4pp_hilbert_and_bridge();
     test_shim_blob_and_diag();
+    test_swapmeta_ios6_and_retina720();
     printf("PASS_C_MALI_GL_G1\n");
     return 0;
 }
@@ -375,6 +417,7 @@ def verify_sources_and_blob():
     assert 'accel->setProperty("IOGLESBundleName", "I9100MaliGLDriver")' in disp
     assert 'accel->setProperty("IOGLESBundleName", "IMGSGX535GLDriver")' in disp
     assert "ios7i9100_display_lookup_surface_pages" in disp
+    assert "i9100_swapmeta_resolve_ios6" in disp
 
     # 3. Verify leo_cow staging in bsd/kern/bsd_init.c
     binit = BSD_INIT.read_text(encoding="utf-8")
@@ -411,7 +454,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + mali_gl_shim=0/1 & leo_cow 41564B blob verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 41720B blob verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

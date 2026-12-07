@@ -27,6 +27,7 @@ assert "<<< i9100_sd2_gpio2_setup extract end <<<" in sd_cpp
 assert "writeMMIO16(this, 0x2c, 0);" in sd_cpp
 assert "writeMMIO8(this, 0x29, 0x00);" in sd_cpp
 assert "i9100_sd_por_probe_with_retry(&porOps, &i9100_sd_por_diag)" in sd_cpp
+assert "porCardAbsent" in sd_cpp
 
 HARNESS = r"""
 #include <assert.h>
@@ -60,6 +61,8 @@ struct MockCtx {
     int pmic_begin_rc;
     int drain_rc;
     int sticky_ldo17_off;
+    int card_absent;
+    int eject_after_pass1;
     int probe_call;
     int p_rc[4];
     int p_sdhc[4];
@@ -137,14 +140,22 @@ static int m_probe_card(void *v, int *sdhc, uint32_t *ocr, uint64_t *sec) {
     *sdhc = m->p_sdhc[idx];
     *ocr = m->p_ocr[idx];
     *sec = m->p_sectors[idx];
+    if (idx == 0 && m->eject_after_pass1) {
+        m->card_absent = 1;
+    }
     return m->p_rc[idx];
+}
+
+static int m_card_absent(void *v) {
+    struct MockCtx *m = v;
+    return m->card_absent;
 }
 
 static struct i9100_sd_por_ops make_ops(struct MockCtx *m) {
     struct i9100_sd_por_ops ops = {
         m, m_stop_host, m_drain_gpk2, m_restore_gpk2,
         m_pmic_begin, m_pmic_read, m_pmic_write, m_pmic_end,
-        m_delay_us, m_reset_card, m_probe_card
+        m_delay_us, m_reset_card, m_probe_card, m_card_absent
     };
     return ops;
 }
@@ -331,6 +342,37 @@ static void test_drain_gate_reject_aborts_cleanly(void) {
     assert(d.por_runs == 0U && m.probe_call == 0);
 }
 
+static void test_empty_slot_fast_exit(void) {
+    struct MockCtx m;
+    struct i9100_sd_por_diag d;
+    memset(&m, 0, sizeof(m));
+    memset(&d, 0, sizeof(d));
+    m.card_absent = 1;
+    m.ldo17 = 0xecU;
+
+    struct i9100_sd_por_ops ops = make_ops(&m);
+    int rc = i9100_sd_por_probe_with_retry(&ops, &d);
+    assert(rc == -5);
+    assert(d.card_absent == 1U && d.por_runs == 0U && d.deep_retry_triggered == 0U);
+    assert(m.probe_call == 0 && m.nev == 0);
+}
+
+static void test_hot_eject_skips_deep_retry(void) {
+    struct MockCtx m;
+    struct i9100_sd_por_diag d;
+    memset(&m, 0, sizeof(m));
+    memset(&d, 0, sizeof(d));
+    m.ldo17 = 0xecU;
+    m.eject_after_pass1 = 1;
+    m.p_rc[0] = -1;
+
+    struct i9100_sd_por_ops ops = make_ops(&m);
+    int rc = i9100_sd_por_probe_with_retry(&ops, &d);
+    assert(rc == -1);
+    assert(d.card_absent == 1U && d.por_runs == 1U && d.deep_retry_triggered == 0U);
+    assert(m.probe_call == 1);
+}
+
 int main(void) {
     test_gpk2_mask_invariance();
     test_pass1_64gb_order();
@@ -340,7 +382,9 @@ int main(void) {
     test_pmic_unavailable_still_restores_gpk2();
     test_sticky_off_unverified_still_restores();
     test_drain_gate_reject_aborts_cleanly();
-    printf("PASS i9100_sd_por: 8/8 cases (16384x GPK2[2,7] mask invariance, LDO17 ec->2c->100ms->ec->25ms order, 250ms deep retry, bounded 2GB, PMIC/gate fault isolation)\n");
+    test_empty_slot_fast_exit();
+    test_hot_eject_skips_deep_retry();
+    printf("PASS i9100_sd_por: 10/10 cases (16384x GPK2[2,7] mask invariance, LDO17 POR order, 250ms deep retry, empty-slot fast exit, hot-eject skip, PMIC/gate fault isolation)\n");
     return 0;
 }
 """

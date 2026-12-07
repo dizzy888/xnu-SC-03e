@@ -70,6 +70,7 @@ struct i9100_sd_por_diag {
 	uint32_t pass2_sectors_lo;
 	uint32_t pass2_sectors_hi;
 	uint32_t deep_retry_triggered;
+	uint32_t card_absent;
 };
 
 struct i9100_sd_por_ops {
@@ -88,6 +89,8 @@ struct i9100_sd_por_ops {
 	void (*reset_card)(void *ctx);
 	int  (*probe_card)(void *ctx, int *out_sdhc, uint32_t *out_ocr,
 	                   uint64_t *out_sectors);
+	/* Optional card-detect check: return non-zero if microSD slot is empty. */
+	int  (*card_detect_absent)(void *ctx);
 };
 
 /* Apply anti-back-powering drain to GPK2[0,1,3,4,5,6] ONLY:
@@ -211,6 +214,14 @@ static inline int i9100_sd_por_probe_with_retry(
 	if (!ops || !diag) return -1;
 	diag->magic = I9100_SD_POR_DIAG_MAGIC;
 
+	/* Fast exit when external microSD slot is empty (e.g. eMMC iOS 6 boot):
+	 * avoid pointless 100ms/250ms LDO17 POR cycles and probe timeouts. */
+	if (ops->card_detect_absent && ops->card_detect_absent(ops->ctx)) {
+		diag->card_absent = 1U;
+		diag->pass1_rc = -5; /* I9100_SD_NODEV */
+		return -5;
+	}
+
 	por_rc = i9100_sd_por_cycle(ops, I9100_SD_POR_OFF_US_FIRST, diag);
 	if (por_rc != 0) return por_rc;
 
@@ -222,6 +233,10 @@ static inline int i9100_sd_por_probe_with_retry(
 	diag->pass1_sectors_hi = (uint32_t)(sectors >> 32);
 
 	if (i9100_sd_por_needs_deep_retry(rc, sdhc, sectors)) {
+		if (ops->card_detect_absent && ops->card_detect_absent(ops->ctx)) {
+			diag->card_absent = 1U;
+			return rc;
+		}
 		diag->deep_retry_triggered = 1U;
 		if (ops->reset_card) ops->reset_card(ops->ctx);
 		por_rc = i9100_sd_por_cycle(ops, I9100_SD_POR_OFF_US_DEEP, diag);
