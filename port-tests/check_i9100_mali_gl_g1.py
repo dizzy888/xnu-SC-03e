@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 58856
-EXPECTED_BLOB_SHA256 = "7062ef0f4fac418efd0197285272883d7eaa70671fb0a63ac89d2540fb746213"
+EXPECTED_BLOB_SIZE = 58940
+EXPECTED_BLOB_SHA256 = "e866450132c6a20ae37c5aac547b25165edec6f98d7bdcef4cf2eab5eabd0726"
 
 HARNESS = r'''
 #include <assert.h>
@@ -306,6 +306,11 @@ static void test_4pp_hilbert_and_bridge(void)
     assert(i9100_mali_bridge_bind_scanout(&bridge, 7U, bo_handle, surf_pages[0],
                                           fence, fence, 1U) == I9100_MALI_BRIDGE_OK);
     assert(g_disp_bound_sid == 7U && g_disp_bound_phys == 0x50000000U && g_disp_bound_acq == fence);
+    /* Wave 53B: Re-binding same (surface_id=7, bo_handle) with newer fence updates acquire_fence */
+    assert(i9100_mali_bridge_bind_scanout(&bridge, 7U, bo_handle, surf_pages[0],
+                                          fence + 1ULL, fence + 1ULL, 1U) == I9100_MALI_BRIDGE_OK);
+    assert(g_disp_bound_sid == 7U && g_disp_bound_acq == fence + 1ULL);
+    assert(bridge.active_scanout_count == 1U);
     assert(i9100_mali_bridge_wait_fence(fence, 50U) == 0);
     i9100_mali_bridge_on_display_release(7U, fence);
     assert(bridge.active_scanout_count == 0U);
@@ -338,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 58856U);
+    assert(drv != NULL && drv_len == 58940U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -346,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 58856U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 58940U);
 }
 
 static void test_swapmeta_ios6_and_retina720(void)
@@ -495,8 +500,11 @@ def verify_sources_and_blob():
     assert (w0 & 0xFF) >= 1, f"num_attribs must be >= 1, got {w0 & 0xFF}"
     assert ((w0 >> 16) & 0xFF) == 4, f"stride_dwords must be 4 (16B), got {(w0 >> 16) & 0xFF}"
     assert (w1 & 0xFF) == 0 and ((w1 >> 8) & 0x7) == 0 and ((w1 >> 11) & 0x7) == 3 and ((w1 >> 14) & 0x3F) == 40
-    # Verify gldFinishObject symbol is exported
+    # Wave 53B: Verify key flush/finish/present/readfb exports exist in blob
+    assert b"_gldFlushObject\x00" in raw, "_gldFlushObject export missing from blob"
     assert b"_gldFinishObject\x00" in raw, "_gldFinishObject export missing from blob"
+    assert b"_gldPresentFramebufferData\x00" in raw, "_gldPresentFramebufferData export missing from blob"
+    assert b"_gldUpdateReadFramebuffer\x00" in raw, "_gldUpdateReadFramebuffer export missing from blob"
 
     # 2. Verify mali_gl_shim=0/1 gating in IOS7LeoDisplay.cpp
     disp = (DRV / "IOS7LeoDisplay.cpp").read_text(encoding="utf-8")
@@ -545,7 +553,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 58856B blob + Wave 51B vtx_format_desc verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 58940B blob + Wave 53B ret0/vtx-arena/bind_scanout verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":
