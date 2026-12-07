@@ -2,6 +2,7 @@
  * Samsung Galaxy S2 (GT-I9100 / Exynos 4210) Dual-Core Cortex-A9 SMP
  * Stage S1 (i9100smp=1): SCU + ACTLR.SMP|FW + S=1 + IS broadcast (real_ncpus=1)
  * Stage S2 (i9100smp=2): CPU1 wake heartbeat probe + safe WFI park (no scheduler)
+ * Stage S3-a (i9100smp=3): CPU1 MMU+ACTLR=0x41+virt C+banked GIC+SGI1 IPI (real_ncpus=1)
  *
  * Zero-regression guarantee: default i9100smp=0 (OFF), 0 behavior change.
  */
@@ -72,6 +73,15 @@ extern "C" {
 #define I9100_SMP_GIC_DIST_CTRL_ENABLE  (1U << 0)
 #define I9100_SMP_GIC_DIST_SOFTINT      0xF00U
 #define I9100_SMP_GIC_SGI0_CPU1         0x00020000U /* Filter=00, Target=CPU1, SGI=0 */
+#define I9100_SMP_SGI_WAKE              0U
+#define I9100_SMP_SGI_TEST_IPI          1U
+#define I9100_SMP_MAX_STAGE             3U
+#define I9100_SMP_S3A_IPI_TARGET        3U
+#define I9100_SMP_S3A_POLL_MAX          500000U
+/* ARMv7 1 MiB Section: S=1(b16), TEX=001(b12), AP=PRW(b10), C=1(b3), B=1(b2), Section(b1) */
+#define I9100_SMP_S3A_L1_SECTION_ATTR   0x0001140EU
+/* Required SCTLR bits in Stage S3-a: M(0) | C(2) | Z(11) | I(12) */
+#define I9100_SMP_S3A_SCTLR_MASK        0x00001805U
 
 /* Exynos 4210 MCT Global Counter (24 MHz -> 50 ms = 1,200,000 ticks) */
 #define I9100_SMP_MCT_PA                0x10050000U
@@ -101,6 +111,11 @@ extern "C" {
 #define I9100_SMP_ERR_TRAMPOLINE_PA_FAIL    10U
 #define I9100_SMP_ERR_CPU1_WAKE_TIMEOUT     11U
 #define I9100_SMP_ERR_CPU1_BAD_MAGIC        12U
+#define I9100_SMP_ERR_S3A_TTB_PA_FAIL       13U
+#define I9100_SMP_ERR_S3A_KERNEL_PMAP_NULL  14U
+#define I9100_SMP_ERR_S3A_VIRT_TIMEOUT      15U
+#define I9100_SMP_ERR_S3A_GIC_TIMEOUT       16U
+#define I9100_SMP_ERR_S3A_IPI_TIMEOUT       17U
 
 /* CPU1 trampoline mailbox layout (at page_base + 0x100) */
 #define I9100_SMP_CPU1_MAILBOX_OFF          0x100U
@@ -110,13 +125,22 @@ struct i9100_smp_cpu1_mailbox {
 	uint32_t heartbeat;  /* +0x04: CPU1 increments (>= 1) */
 	uint32_t mpidr;      /* +0x08: CPU1 MPIDR */
 	uint32_t actlr;      /* +0x0C: CPU1 ACTLR */
+	/* Wave 46B Stage S3-a (tail-appended, zero breakage for Stage S2) */
+	uint32_t s3a_enable;     /* +0x10: 0=S2 WFI park, 1=S3-a MMU+virt */
+	uint32_t boot_ttb_pa;    /* +0x14: 16 KiB-aligned CPU1 boot TTB PA */
+	uint32_t kernel_ttb_pa;  /* +0x18: kernel_pmap->pm_l1_phys */
+	uint32_t virt_entry;     /* +0x1C: VA of i9100_smp_cpu1_virt_entry */
+	uint32_t svc_stack_top;  /* +0x20: VA of CPU1 8 KiB SVC stack top */
+	uint32_t irq_stack_top;  /* +0x24: VA of CPU1 8 KiB IRQ stack top */
+	uint32_t vbar;           /* +0x28: VA of &ExceptionVectorsBase */
+	uint32_t s3a_phys_entry; /* +0x2C: PA of i9100_smp_cpu1_s3a_phys_entry */
 };
 
 struct i9100_smp_diag {
 	uint32_t magic;                   /* 0x00: "SMP1" (0x31504D53) */
 	uint32_t version;                 /* 0x04: 1 */
-	uint32_t requested_stage;         /* 0x08: boot-arg i9100smp (0/1/2) */
-	uint32_t active_stage;            /* 0x0C: 0=OFF, 1=S1, 2=S1+S2 */
+	uint32_t requested_stage;         /* 0x08: boot-arg i9100smp (0/1/2/3) */
+	uint32_t active_stage;            /* 0x0C: 0=OFF, 1=S1, 2=S1+S2, 3=S3-a */
 	uint32_t scu_config;              /* 0x10: SCU_CONFIG (0x10500004) */
 	uint32_t scu_ctrl_before;         /* 0x14: SCU_CTRL before */
 	uint32_t scu_ctrl_after;          /* 0x18: SCU_CTRL after */
@@ -145,6 +169,15 @@ struct i9100_smp_diag {
 	uint32_t smc_attempted;           /* 0x70: 1 if SMC_CMD_CPU1BOOT was invoked */
 	uint32_t smc_ret;                 /* 0x74: r0 return value from exynos_smc */
 	uint32_t step_c_polls;            /* 0x78: Step C poll iterations */
+	/* Wave 46B Stage S3-a diagnostics (tail-appended) */
+	uint32_t cpu1_sctlr;              /* 0x7C: CPU1 SCTLR in virtual C */
+	uint32_t cpu1_vbar;               /* 0x80: CPU1 VBAR in virtual C */
+	uint32_t cpu1_virt_entered;       /* 0x84: 1 once CPU1 entered virtual C */
+	uint32_t cpu1_gic_ready;          /* 0x88: 1 once CPU1 banked GIC + IRQ enabled */
+	uint32_t ipi_tx_count;            /* 0x8C: SGI1 IPIs sent by CPU0 */
+	uint32_t ipi_rx_count;            /* 0x90: SGI1 IPIs received & EOI'd by CPU1 */
+	uint32_t s3a_error;               /* 0x94: Stage S3-a specific error (0=OK) */
+	uint32_t inform5_fast_polls;      /* 0x98: INFORM5 fast-path wake poll count */
 };
 
 extern volatile uint32_t i9100_smp_enabled;
@@ -154,6 +187,9 @@ extern volatile struct i9100_smp_diag i9100_smp_diag;
 void i9100_smp_early_parse_boot_arg(void);
 void i9100_smp_stage1_init(void);
 void i9100_smp_stage2_wake_cpu1(void);
+void i9100_smp_send_sgi(uint32_t target_cpu, uint32_t sgi_id);
+void i9100_smp_cpu1_s3a_main(void);
+void i9100_smp_handle_sgi(uint32_t sgi_id);
 
 #ifdef __cplusplus
 }

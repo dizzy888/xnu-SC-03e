@@ -19,6 +19,7 @@ struct I9100TimerSnapshot {
 typedef char I9100TimerSnapshot_size[(sizeof(struct I9100TimerSnapshot)==56)?1:-1];
 
 void I9100_interrupt_init(void);
+void I9100_interrupt_init_secondary(void);
 void I9100_timebase_init(void);
 void I9100_handle_interrupt(void *context);
 uint64_t I9100_get_timebase(void);

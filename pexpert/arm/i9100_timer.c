@@ -62,6 +62,7 @@ extern void ios7i9100_debug_putc(char c);
 extern void i9100_usbcdc_poll(void);
 extern void i9100_usbcdc_control_init(void);
 extern void ios7i9100_wdt_live_kick(uint32_t tick);
+extern void i9100_smp_handle_sgi(uint32_t sgi_id);
 
 uint64_t clock_decrementer;
 static vm_offset_t i9100_mct, i9100_gic_dist, i9100_gic_cpu;
@@ -165,6 +166,24 @@ void I9100_interrupt_init(void)
         ios7i9100_debug_putc('\n');
     }
     ml_set_interrupts_enabled(was_enabled);
+}
+
+void I9100_interrupt_init_secondary(void)
+{
+    uint32_t i;
+    if (!controller_ready || !i9100_gic_dist || !i9100_gic_cpu)
+        return;
+    /* Banked GIC Distributor registers for this secondary CPU (SGI 0..15 / PPI 16..31). */
+    write_reg(i9100_gic_dist, I9100_GIC_DIST_PENDING_CLEAR, 0xffffffffU);
+    write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_CLEAR, 0xffff0000U);
+    for (i = 0; i < 16; i += 4)
+        write_reg(i9100_gic_dist, I9100_GIC_DIST_PRI + i, 0x80808080U);
+    /* Enable SGI0..SGI3 on this CPU. */
+    write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_SET, 0x0000000fU);
+    /* Banked GIC CPU interface for this secondary CPU. */
+    write_reg(i9100_gic_cpu, I9100_GIC_CPU_PRIMASK, 0xf0U);
+    write_reg(i9100_gic_cpu, I9100_GIC_CPU_CTRL, 1U);
+    drain();
 }
 
 void I9100_timebase_init(void)
@@ -293,8 +312,16 @@ void I9100_handle_interrupt(void *context)
     if(!controller_ready) return;
     ack=read_reg(i9100_gic_cpu, I9100_GIC_CPU_INTACK);
     irq=ack & 0x3ffU;
-    last_vector=irq;
     if(irq==1023U){ spurious_irq_count++; return; }
+    /* Fast-path SGI (< 16): EOI immediately and dispatch SMP IPI without
+     * touching CPU0 global MCT/WDT/USB-CDC state. */
+    if(irq<16U){
+        write_reg(i9100_gic_cpu, I9100_GIC_CPU_EOI, ack);
+        drain();
+        i9100_smp_handle_sgi(irq);
+        return;
+    }
+    last_vector=irq;
     /* Route this complete IAR token before servicing a simultaneously
      * pending MCT tick. The original paths still perform exactly one EOI. */
     if(irq!=I9100_TIMER_IRQ){

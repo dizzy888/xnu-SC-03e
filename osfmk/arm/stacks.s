@@ -41,3 +41,19 @@ _irqstack:
 	.globl _irqstack_top
 	
 _irqstack_top:
+
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+	.align 4
+	.globl _i9100_smp_cpu1_svcstack
+_i9100_smp_cpu1_svcstack:
+	.space (8192), 0
+	.globl _i9100_smp_cpu1_svcstack_top
+_i9100_smp_cpu1_svcstack_top:
+
+	.align 4
+	.globl _i9100_smp_cpu1_irqstack
+_i9100_smp_cpu1_irqstack:
+	.space (8192), 0
+	.globl _i9100_smp_cpu1_irqstack_top
+_i9100_smp_cpu1_irqstack_top:
+#endif

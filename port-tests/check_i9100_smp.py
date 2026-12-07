@@ -115,6 +115,38 @@ assert "smc #0" in smp_c, "Missing smc #0 in Step C"
 assert "I9100_SYSRAM_NS_BOOT_OFF" in smp_c, "Missing NS SYSRAM 0x0203F01C boot offset"
 assert "I9100_SMC_CMD_CPU1BOOT" in smp_c, "Missing SMC_CMD_CPU1BOOT (-4)"
 assert "I9100_SMP_TRACE_STAGE_SMC_ENTER" in smp_c, "Missing PMU INFORM6 pre-SMC stage marker"
+
+# Wave 46B Stage S3-a static gates: stacks, per-CPU IRQ stack, locore MMU trampoline, banked GIC + SGI1
+stacks_s = (ARM_DIR / "stacks.s").read_text(encoding="utf-8")
+assert "_i9100_smp_cpu1_svcstack_top:" in stacks_s, "Missing CPU1 SVC stack in stacks.s"
+assert "_i9100_smp_cpu1_irqstack_top:" in stacks_s, "Missing CPU1 IRQ stack in stacks.s"
+
+traps_s = (ARM_DIR / "traps_lo.s").read_text(encoding="utf-8")
+assert "LOAD_ADDR(sp, i9100_smp_cpu1_irqstack_top)" in traps_s, "Missing CPU1 IRQ stack in traps_lo.s"
+assert "LOAD_ADDR_GEN_DEF(i9100_smp_cpu1_irqstack_top)" in traps_s, "Missing LOAD_ADDR_GEN_DEF for CPU1 IRQ stack"
+assert "blx     _I9100_handle_interrupt" in traps_s, "Missing CPU1 S3-a direct GIC SGI dispatch in traps_lo.s"
+
+locore_s = (ARM_DIR / "locore.s").read_text(encoding="utf-8")
+assert "EnterARM(i9100_smp_cpu1_s3a_phys_entry)" in locore_s, "Missing S3-a phys entry in locore.s"
+assert "EnterARM(i9100_smp_cpu1_virt_entry)" in locore_s, "Missing S3-a virt entry in locore.s"
+assert "LoadConstantToReg(0x55555555, r1)" in locore_s, "Missing DACR=0x55555555 in locore.s"
+assert "orr     r1, r1, #0x41" in locore_s, "Missing ACTLR|=0x41 in locore.s"
+assert "orr     r1, r1, #0x4A" in locore_s, "Missing TTBR0/1|=0x4A in locore.s"
+assert "bl      _i9100_smp_cpu1_s3a_main" in locore_s, "Missing _i9100_smp_cpu1_s3a_main call in locore.s"
+
+timer_c = (REPO / "pexpert/arm/i9100_timer.c").read_text(encoding="utf-8")
+assert "void I9100_interrupt_init_secondary(void)" in timer_c, "Missing I9100_interrupt_init_secondary in i9100_timer.c"
+assert "write_reg(i9100_gic_cpu, I9100_GIC_CPU_PRIMASK, 0xf0U);" in timer_c
+assert "write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_SET, 0x0000000fU);" in timer_c
+handle_blk = timer_c[timer_c.index("void I9100_handle_interrupt("):timer_c.index("void I9100_timer_snapshot(")]
+assert "if(irq<16U){" in handle_blk and "i9100_smp_handle_sgi(irq);" in handle_blk
+assert handle_blk.index("if(irq<16U){") < handle_blk.index("I9100_MCT_G_INT_CSTAT"), "SGI fast-path must precede MCT check"
+
+m_s3a = re.search(r"i9100_smp_cpu1_s3a_trampoline\[18\]\s*=\s*\{([^}]+)\};", smp_c, re.S)
+assert m_s3a, "Could not locate i9100_smp_cpu1_s3a_trampoline in i9100_smp.c"
+s3a_words = [int(x, 16) for x in re.findall(r"(0x[0-9A-Fa-f]{8})U", m_s3a.group(1))]
+assert len(s3a_words) == 17, f"Expected 17 literal hex instructions + 1 macro magic in S3-a trampoline, got {len(s3a_words)}"
+s3a_words.append(0x32504D53)
 m = re.search(r"i9100_smp_cpu1_trampoline\[17\]\s*=\s*\{([^}]+)\};", smp_c, re.S)
 assert m, "Could not locate i9100_smp_cpu1_trampoline in i9100_smp.c"
 words = [int(x, 16) for x in re.findall(r"(0x[0-9A-Fa-f]{8})U", m.group(1))]
@@ -151,6 +183,21 @@ with tempfile.TemporaryDirectory(prefix="i9100_smp_test_") as td:
         "b\t0x38",
     ):
         assert expected in dis, f"Trampoline disassembly missing {expected!r}:\n{dis}"
+
+    s3a_s = td_path / "tramp_s3a.s"
+    s3a_o = td_path / "tramp_s3a.o"
+    s3a_lines = [".text", ".arm", ".globl _tramp_s3a", "_tramp_s3a:"] + [f"    .long 0x{w:08x}" for w in s3a_words]
+    s3a_s.write_text("\n".join(s3a_lines) + "\n", encoding="utf-8")
+    subprocess.run(
+        ["clang", "-target", "armv7-none-eabi", "-c", str(s3a_s), "-o", str(s3a_o)],
+        check=True,
+    )
+    s3a_dis = subprocess.run(
+        ["llvm-objdump", "-d", "--triple=armv7-none-eabi", str(s3a_o)],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    for expected in ("cpsid\taif", "add\tr0, pc, #244", "ldr\tpc, [r0, #44]", "sev", "wfi"):
+        assert expected in s3a_dis, f"S3-a trampoline disassembly missing {expected!r}:\n{s3a_dis}"
 
     HARNESS = r"""
 #include <assert.h>
@@ -220,11 +267,29 @@ static struct {
     uint32_t inform6_count;
     uint32_t va_check_calls;
     uint32_t va_check_rejects;
+    /* Wave 46B Stage S3-a mock state */
+    int kernel_l1_null;
+    uint32_t boot_ttb_pa_override;
+    uint32_t sctlr_cpu1;
+    uint32_t vbar_cpu1;
+    uint32_t sec_gic_init_calls;
+    uint32_t irq_enable_calls;
+    uint32_t sgi1_tx_count;
+    int s3a_cpu1_run_main;
+    int s3a_cpu1_virt_only_no_gic;
+    int s3a_cpu1_ack_sgi1;
+    uint32_t s3a_cpu1_main_ran;
 } M;
+
+static uint32_t mock_kernel_l1[4096];
+extern uint32_t *i9100_smp_test_get_boot_ttb(void);
 
 static void reset_mock(void)
 {
     memset(&M, 0, sizeof(M));
+    for (uint32_t i = 0U; i < 4096U; i++) {
+        mock_kernel_l1[i] = (i >= 0x800U) ? ((i << 20) | 0x1140EU) : 0U;
+    }
     M.scu_config = 0x00000501U; /* 2 cores */
     M.scu_ctrl = 0x00000000U;
     M.actlr = 0x00000000U;
@@ -237,6 +302,8 @@ static void reset_mock(void)
     M.cpu1_actlr_write = 0x00000041U;
     M.mvbar = 0xFFFF0000U;
     M.mvbar_mapped = 1U;
+    M.sctlr_cpu1 = 0x00C5387DU; /* M|C|Z|I|U|XP set, TRE/V/A clear */
+    M.vbar_cpu1 = 0x80001000U;
 }
 
 int i9100_smp_mock_parse_boot_arg(const char *name, uint32_t *val)
@@ -342,6 +409,8 @@ void i9100_smp_mock_w32(uintptr_t base, uint32_t off, uint32_t val)
         M.gic_softint_val = val;
         if (M.gic_ctrl & I9100_SMP_GIC_DIST_CTRL_ENABLE)
             M.gic_ctrl_enabled_at_sgi = 1U;
+        if (val == ((1U << 17U) | I9100_SMP_SGI_TEST_IPI))
+            M.sgi1_tx_count++;
     }
 }
 
@@ -351,8 +420,45 @@ uint32_t i9100_smp_mock_read_mpidr(void) { return M.mpidr_cpu0; }
 void i9100_smp_mock_dsb(void) {}
 void i9100_smp_mock_isb(void) {}
 void i9100_smp_mock_sev(void) { M.sev_calls++; }
-uint32_t i9100_smp_mock_kvtophys(uintptr_t va) { (void)va; return 0x42000000U; }
+uint32_t i9100_smp_mock_kvtophys(uintptr_t va)
+{
+    if (va == (uintptr_t)i9100_smp_test_get_boot_ttb()) {
+        if (M.boot_ttb_pa_override != 0U)
+            return M.boot_ttb_pa_override;
+        return 0x42100000U; /* 16 KiB aligned */
+    }
+    return 0x42000000U;
+}
 uint32_t i9100_smp_mock_read_mvbar(void) { return M.mvbar; }
+uint32_t i9100_smp_mock_read_sctlr(void) { return M.sctlr_cpu1; }
+uint32_t i9100_smp_mock_read_vbar(void) { return M.vbar_cpu1; }
+int i9100_smp_mock_get_kernel_l1(uint32_t **l1_virt_out, uint32_t *l1_phys_out)
+{
+    if (M.kernel_l1_null)
+        return 0;
+    *l1_virt_out = mock_kernel_l1;
+    *l1_phys_out = 0x40800000U;
+    return 1;
+}
+void i9100_smp_mock_init_secondary_gic(void) { M.sec_gic_init_calls++; }
+void i9100_smp_mock_enable_irq(void) { M.irq_enable_calls++; }
+void i9100_smp_mock_on_s3a_wait(uint32_t phase, uint32_t iter)
+{
+    if (phase == 1U && iter == 1U && !M.s3a_cpu1_main_ran) {
+        if (M.s3a_cpu1_run_main) {
+            uint32_t saved_mpidr = M.mpidr_cpu0;
+            M.s3a_cpu1_main_ran = 1U;
+            M.mpidr_cpu0 = M.cpu1_mpidr_write;
+            i9100_smp_cpu1_s3a_main();
+            M.mpidr_cpu0 = saved_mpidr;
+        } else if (M.s3a_cpu1_virt_only_no_gic) {
+            M.s3a_cpu1_main_ran = 1U;
+            i9100_smp_diag.cpu1_virt_entered = 1U;
+        }
+    } else if (phase == 2U && iter == 1U && M.s3a_cpu1_ack_sgi1) {
+        i9100_smp_handle_sgi(I9100_SMP_SGI_TEST_IPI);
+    }
+}
 int i9100_smp_mock_va_is_mapped(uintptr_t va)
 {
     M.va_check_calls++;
@@ -708,7 +814,107 @@ int main(void)
     assert(i9100_smp_diag.error == I9100_SMP_ERR_CPU1_WAKE_TIMEOUT);
     assert(M.smc_calls == 0U && M.clean_calls > 0U && M.inv_calls > 0U);
 
-    puts("PASS check_i9100_smp: 18/18 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM-0x0203F01C/INFORM5/PMU/GIC-enable-restore/StepA+B+C-SMC_CMD_CPU1BOOT/MVBAR-0x74066b48-unmapped-guard/VA-cache-guard/INFORM6-trace/heartbeat/50ms-timeout, ARMv7 trampoline disasm, hw_lock high-31-bit, Wave 41A pmap/TTBR/vec/IS gates)");
+    /* Case 19 (Wave 46B): Stage S3-a (i9100smp=3) full end-to-end:
+     * 16KiB boot TTB with identity sections + INFORM5 fast-path wake +
+     * CPU1 virtual C entry + banked GIC + 3x SGI1 IPI ack (ipi_rx_count == 3). */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 3U;
+    M.cpu1_wake_at_iter = 2U;
+    M.s3a_cpu1_run_main = 1;
+    M.s3a_cpu1_ack_sgi1 = 1;
+    i9100_smp_early_parse_boot_arg();
+    assert(i9100_smp_diag.requested_stage == 3U);
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 3U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_NONE);
+    assert(i9100_smp_diag.s3a_error == I9100_SMP_ERR_NONE);
+    assert(i9100_smp_diag.inform5_fast_polls == 2U);
+    assert(M.inform5_last == 0x42000000U);
+    assert(i9100_smp_diag.step_b_polls == 0U && i9100_smp_diag.step_c_polls == 0U);
+    assert(i9100_smp_diag.cpu1_virt_entered == 1U);
+    assert(i9100_smp_diag.cpu1_gic_ready == 1U);
+    assert((i9100_smp_diag.cpu1_sctlr & I9100_SMP_S3A_SCTLR_MASK) == I9100_SMP_S3A_SCTLR_MASK);
+    assert(i9100_smp_diag.cpu1_vbar == 0x80001000U);
+    assert(M.sec_gic_init_calls == 1U && M.irq_enable_calls == 1U);
+    assert(i9100_smp_diag.ipi_tx_count == I9100_SMP_S3A_IPI_TARGET);
+    assert(i9100_smp_diag.ipi_rx_count == I9100_SMP_S3A_IPI_TARGET);
+    assert(M.sgi1_tx_count == I9100_SMP_S3A_IPI_TARGET);
+    assert(M.gic_ctrl == 0U);
+    {
+        uint32_t *ttb = i9100_smp_test_get_boot_ttb();
+        assert(((uintptr_t)ttb & 0x3FFFU) == 0U);
+        assert(ttb[0x420U] == (0x42000000U | I9100_SMP_S3A_L1_SECTION_ATTR));
+        assert(ttb[0x401U] == (0x40100000U | I9100_SMP_S3A_L1_SECTION_ATTR));
+        assert(ttb[0x800U] == (0x80000000U | 0x1140EU));
+    }
+
+    /* Case 20 (Wave 46B): Stage S3-a null kernel_pmap L1 fail-safe */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 3U;
+    M.kernel_l1_null = 1;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 1U);
+    assert(i9100_smp_diag.s3a_error == I9100_SMP_ERR_S3A_KERNEL_PMAP_NULL);
+
+    /* Case 21 (Wave 46B): Stage S3-a misaligned boot TTB PA fail-safe */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 3U;
+    M.boot_ttb_pa_override = 0x42101000U; /* only 4KiB aligned, not 16KiB */
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 1U);
+    assert(i9100_smp_diag.s3a_error == I9100_SMP_ERR_S3A_TTB_PA_FAIL);
+
+    /* Case 22 (Wave 46B): Stage S3-a CPU1 virtual-entry timeout -> safe fallback to S2 */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 3U;
+    M.mct_step = 400000U;
+    M.cpu1_wake_at_iter = 1U;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 2U);
+    assert(i9100_smp_diag.s3a_error == I9100_SMP_ERR_S3A_VIRT_TIMEOUT);
+
+    /* Case 23 (Wave 46B): Stage S3-a CPU1 GIC-ready timeout -> safe fallback to S2 */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 3U;
+    M.mct_step = 400000U;
+    M.cpu1_wake_at_iter = 1U;
+    M.s3a_cpu1_virt_only_no_gic = 1;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 2U);
+    assert(i9100_smp_diag.cpu1_virt_entered == 1U && i9100_smp_diag.cpu1_gic_ready == 0U);
+    assert(i9100_smp_diag.s3a_error == I9100_SMP_ERR_S3A_GIC_TIMEOUT);
+
+    /* Case 24 (Wave 46B): Stage S3-a SGI1 IPI timeout -> safe fallback to S2 */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 3U;
+    M.mct_step = 400000U;
+    M.cpu1_wake_at_iter = 1U;
+    M.s3a_cpu1_run_main = 1;
+    M.s3a_cpu1_ack_sgi1 = 0;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 2U);
+    assert(i9100_smp_diag.ipi_tx_count == 1U && i9100_smp_diag.ipi_rx_count == 0U);
+    assert(i9100_smp_diag.s3a_error == I9100_SMP_ERR_S3A_IPI_TIMEOUT);
+    assert(M.gic_ctrl == 0U);
+
+    puts("PASS check_i9100_smp: 24/24 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM-0x0203F01C/INFORM5-fast-path/PMU/GIC-enable-restore/StepA+B+C-SMC_CMD_CPU1BOOT/MVBAR-guard/VA-guard, S3-a 16KiB-boot-TTB/identity-section/MMU-virt-entry/per-CPU-IRQ-stack/banked-GIC/3x-SGI1-IPI-ack/all-timeout-fallbacks, ARMv7 S2+S3a trampoline disasm, hw_lock/pmap/TTBR/IS gates)");
     return 0;
 }
 """

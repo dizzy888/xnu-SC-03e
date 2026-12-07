@@ -371,6 +371,131 @@ sleep_tramp:
     nop
     bx      r2
 
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+/*
+ * Exynos 4210 SMP Stage S3-a: CPU1 physical -> virtual MMU boot trampoline.
+ * Entered with MMU OFF, D-cache OFF, r0 = physical address of
+ * struct i9100_smp_cpu1_mailbox.
+ * Mailbox layout:
+ *   +0x14: boot_ttb_pa   (16 KiB aligned, cloned kernel_pmap + identity sections)
+ *   +0x18: kernel_ttb_pa (kernel_pmap->pm_l1_phys)
+ *   +0x1C: virt_entry    (VA of _i9100_smp_cpu1_virt_entry)
+ *   +0x20: svc_stack_top (VA of CPU1 8 KiB SVC stack top)
+ *   +0x24: irq_stack_top (VA of CPU1 8 KiB IRQ stack top)
+ *   +0x28: vbar          (VA of _ExceptionVectorsBase)
+ */
+EnterARM(i9100_smp_cpu1_s3a_phys_entry)
+    /* 1. Mask IRQ/FIQ/Async Abort and ensure SVC mode (0x13). */
+    cpsid   aif, #0x13
+    mov     r8, r0
+
+    /* 2. Invalidate local L1 I-Cache, BTAC, and unified TLB. */
+    mov     r1, #0
+    mcr     p15, 0, r1, c7, c5, 0   /* ICIALLU */
+    mcr     p15, 0, r1, c7, c5, 6   /* BPIALL */
+    mcr     p15, 0, r1, c8, c7, 0   /* TLBIALL */
+    dsb     sy
+    isb     sy
+
+    /* 3. Invalidate local L1 D-Cache by Set/Way (DCISW, no writeback). */
+    mov     r1, #0
+    mcr     p15, 2, r1, c0, c0, 0   /* CSSELR = L1 Data (level 0) */
+    isb     sy
+    mrc     p15, 1, r1, c0, c0, 0   /* CCSIDR */
+    and     r2, r1, #7              /* log2(line_words) - 2 */
+    add     r2, r2, #4              /* line_shift */
+    ubfx    r3, r1, #3, #10         /* num_ways - 1 */
+    clz     r4, r3                  /* way_shift */
+    ubfx    r5, r1, #13, #15        /* num_sets - 1 */
+i9100_s3a_inv_set_loop:
+    mov     r6, r3
+i9100_s3a_inv_way_loop:
+    lsl     r7, r6, r4
+    lsl     r9, r5, r2
+    orr     r7, r7, r9
+    mcr     p15, 0, r7, c7, c6, 2   /* DCISW */
+    subs    r6, r6, #1
+    bge     i9100_s3a_inv_way_loop
+    subs    r5, r5, #1
+    bge     i9100_s3a_inv_set_loop
+    dsb     sy
+    isb     sy
+
+    /* 4. Enable Cortex-A9 ACTLR.SMP (bit 6) | ACTLR.FW (bit 0) = 0x41. */
+    mrc     p15, 0, r1, c1, c0, 1
+    orr     r1, r1, #0x41
+    mcr     p15, 0, r1, c1, c0, 1
+    isb     sy
+    dsb     sy
+
+    /* 5. Program DACR=0x55555555, CONTEXTIDR=0, TTBCR=2, TTBR0/1=boot_ttb_pa|0x4A. */
+    LoadConstantToReg(0x55555555, r1)
+    mcr     p15, 0, r1, c3, c0, 0   /* DACR */
+    mov     r1, #0
+    mcr     p15, 0, r1, c13, c0, 1  /* CONTEXTIDR = 0 */
+    mov     r1, #2
+    mcr     p15, 0, r1, c2, c0, 2   /* TTBCR = 2 */
+    ldr     r1, [r8, #0x14]         /* boot_ttb_pa */
+    orr     r1, r1, #0x4A           /* IRGN=WBWA, RGN=WBWA, S=1 */
+    mcr     p15, 0, r1, c2, c0, 0   /* TTBR0 */
+    mcr     p15, 0, r1, c2, c0, 1   /* TTBR1 */
+    dsb     sy
+    isb     sy
+
+    /* Preload virtual entry and post-MMU state from physical mailbox. */
+    ldr     r4, [r8, #0x18]         /* kernel_ttb_pa */
+    ldr     r5, [r8, #0x1C]         /* virt_entry VA */
+    ldr     r6, [r8, #0x20]         /* svc_stack_top VA */
+    ldr     r7, [r8, #0x24]         /* irq_stack_top VA */
+    ldr     r9, [r8, #0x28]         /* vbar VA (&ExceptionVectorsBase) */
+
+    /* 6. Enable MMU + D-Cache + Branch Prediction + I-Cache (clear TRE, V, A). */
+    mrc     p15, 0, r1, c1, c0, 0
+    bic     r1, r1, #(1 << 28)      /* clear TRE */
+    bic     r1, r1, #(1 << 13)      /* clear V (use VBAR) */
+    bic     r1, r1, #(1 << 1)       /* clear A */
+    orr     r1, r1, #(1 << 0)       /* M */
+    orr     r1, r1, #(1 << 2)       /* C */
+    orr     r1, r1, #(1 << 11)      /* Z */
+    orr     r1, r1, #(1 << 12)      /* I */
+    orr     r1, r1, #(1 << 22)      /* U */
+    orr     r1, r1, #(1 << 23)      /* XP */
+    mcr     p15, 0, r1, c1, c0, 0
+    dsb     sy
+    isb     sy
+
+    /* 7. Branch atomically to virtual kernel address. */
+    bx      r5
+
+EnterARM(i9100_smp_cpu1_virt_entry)
+    /* Switch TTBR0/1 to real kernel_pmap->pm_l1_phys | 0x4A and flush local TLB. */
+    orr     r4, r4, #0x4A
+    mcr     p15, 0, r4, c2, c0, 0   /* TTBR0 */
+    mcr     p15, 0, r4, c2, c0, 1   /* TTBR1 */
+    mov     r0, #0
+    mcr     p15, 0, r0, c8, c7, 0   /* TLBIALL */
+    dsb     sy
+    isb     sy
+
+    /* Program VBAR = &ExceptionVectorsBase. */
+    mcr     p15, 0, r9, c12, c0, 0  /* VBAR */
+    isb     sy
+
+    /* Set CPU1 dedicated IRQ stack, then SVC stack. */
+    cpsid   aif, #0x12
+    mov     sp, r7
+    cpsid   aif, #0x13
+    mov     sp, r6
+    mov     r7, #0
+    mov     lr, #0
+
+    /* Enter Stage S3-a virtual C routine (never returns). */
+    bl      _i9100_smp_cpu1_s3a_main
+i9100_s3a_hang:
+    wfi
+    b       i9100_s3a_hang
+#endif
+
 
 /*
  * Initial stack

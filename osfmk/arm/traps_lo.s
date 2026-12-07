@@ -545,12 +545,34 @@ irqhandler_from_user:
     mrs     r0, spsr
     str     r0, [sp, #0x40]
     mov     r5, sp
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    mrc     p15, 0, r0, c0, c0, 5
+    tst     r0, #3
+    beq     irq_user_cpu0_stack
+    LOAD_ADDR(sp, i9100_smp_cpu1_irqstack_top)
+    b       irq_join
+irq_user_cpu0_stack:
+#endif
     LOAD_ADDR(sp, irqstack_top)
     b       irq_join
 
 irqhandler_from_kernel:
     /* Set up IRQ stack */
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    /* Select per-CPU IRQ stack via MPIDR & 3 without clobbering r0-r12. */
+    mov     sp, r0
+    mrc     p15, 0, r0, c0, c0, 5
+    tst     r0, #3
+    mov     r0, sp
+    beq     irq_kern_cpu0_stack
+    LOAD_ADDR(sp, i9100_smp_cpu1_irqstack_top)
+    b       irq_kern_stack_ready
+irq_kern_cpu0_stack:
     LOAD_ADDR(sp, irqstack_top)
+irq_kern_stack_ready:
+#else
+    LOAD_ADDR(sp, irqstack_top)
+#endif
 
     /* Now save the registers */
     sub     sp, sp, #0x50
@@ -580,6 +602,16 @@ irqhandler_from_kernel:
     cpsid   i, #0x12
 
 irq_join:
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    mrc     p15, 0, r0, c0, c0, 5
+    tst     r0, #3
+    beq     irq_join_cpu0
+    /* CPU1 Stage S3-a: handle banked GIC SGI directly without touching CPU0 state. */
+    mov     r0, r5
+    blx     _I9100_handle_interrupt
+    b       restore_kernel_context
+irq_join_cpu0:
+#endif
     mov     r0, r5
     blx     _irq_handler
     mrs     r4, spsr
@@ -701,6 +733,10 @@ vecPanicString:
 LOAD_ADDR_GEN_DEF(irqstack_top)
 LOAD_ADDR_GEN_DEF(kern_invalid)
 LOAD_ADDR_GEN_DEF(mach_trap_table)
+
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+LOAD_ADDR_GEN_DEF(i9100_smp_cpu1_irqstack_top)
+#endif
 
 #if defined(BOARD_CONFIG_QSD8250_LEO)
 LOAD_ADDR_GEN_DEF(ios7leo_frontier_phase)
