@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
 EXPECTED_BLOB_SIZE = 58940
-EXPECTED_BLOB_SHA256 = "d6f4f56392020d9b5a107ceeabfb1d37512c92cbccd34aa9e27dd235e51863c3"
+EXPECTED_BLOB_SHA256 = "093672a8132250a2d56d9728e2c61f66ed42d72b555725c4d26ab5a3eb30f37b"
 
 HARNESS = r'''
 #include <assert.h>
@@ -566,6 +566,12 @@ def verify_sources_and_blob():
     assert b"_gldFinishObject\x00" in raw, "_gldFinishObject export missing from blob"
     assert b"_gldPresentFramebufferData\x00" in raw, "_gldPresentFramebufferData export missing from blob"
     assert b"_gldUpdateReadFramebuffer\x00" in raw, "_gldUpdateReadFramebuffer export missing from blob"
+    # Wave 57B: Verify gldGet* out-pointer-initializing exports exist in blob
+    assert b"_gldGetMemoryPlugin\x00" in raw, "_gldGetMemoryPlugin export missing from blob"
+    assert b"_gldGetTextureLevelInfo\x00" in raw, "_gldGetTextureLevelInfo export missing from blob"
+    assert b"_gldGetQueryInfo\x00" in raw, "_gldGetQueryInfo export missing from blob"
+    assert b"_gldGetFenceProfilingInfo\x00" in raw, "_gldGetFenceProfilingInfo export missing from blob"
+    assert b"_gldGetDevicePartitionInfo\x00" in raw, "_gldGetDevicePartitionInfo export missing from blob"
 
     # 2. Verify mali_gl_shim=0/1 gating in IOS7LeoDisplay.cpp
     disp = (DRV / "IOS7LeoDisplay.cpp").read_text(encoding="utf-8")
