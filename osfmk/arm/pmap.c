@@ -588,6 +588,9 @@ static u_long pm_asid_bitmap[256 / (sizeof(u_long) * 8)];
 
 static u_long pm_asid_max = 255;
 static u_long pm_asids_free = 254;  /* One is reserved by the Kernel ASID */
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+decl_simple_lock_data(static, pm_asid_lock)
+#endif
 
 #define __BITMAP_SET(bm, n) \
     ((bm)[(n) / (8*sizeof(bm[0]))] |= 1LU << ((n) % (8*sizeof(bm[0]))))
@@ -1469,6 +1472,13 @@ pmap_flush_tlbs(pmap_t  pmap, vm_map_offset_t startv, vm_map_offset_t endv)
         else
             arm_tlb_flushID();
     }
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    else if (i9100_smp_enabled != 0U && real_ncpus > 1U && !pmap_is_shared && pmap->pm_asid != 0) {
+        /* Hardware Inner-Shareable TLBIASIDIS broadcast to flush stale user
+         * TLB entries on CPU1 even when this pmap is not active on my_cpu. */
+        arm_tlb_flushID_ASID(pmap->pm_asid & 0xFF);
+    }
+#endif
 
     if (__improbable((pmap == kernel_pmap) && (flush_self != TRUE))) {
         panic("pmap_flush_tlbs: pmap == kernel_pmap && flush_self != TRUE");
@@ -2850,6 +2860,9 @@ void pmap_map_block(pmap_t pmap, addr64_t va, ppnum_t pa, uint32_t size, vm_prot
 static inline void pmap_asid_init(void)
 {
     pm_asid_bitmap[0] = (2 << KERNEL_ASID_PID) - 1;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    simple_lock_init(&pm_asid_lock, 0);
+#endif
 }
 
 /**
@@ -2861,6 +2874,10 @@ static inline void pmap_asid_init(void)
 #define __arraycount(__x) (sizeof(__x) / sizeof(__x[0]))
 static inline void pmap_asid_alloc_fast(pmap_t map)
 {
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    boolean_t asid_irq_state = ml_set_interrupts_enabled(FALSE);
+    simple_lock(&pm_asid_lock);
+#endif
     /*
      * The pmap specified cannot be the kernel map, it already has its
      * own ASID allocated to it.
@@ -2912,6 +2929,10 @@ static inline void pmap_asid_alloc_fast(pmap_t map)
     map->pm_asid = pm_asid_hint++;
     TLBINFO_ASID_MARK_USED(pm_asid_bitmap, map->pm_asid);
     pm_asids_free--;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    simple_unlock(&pm_asid_lock);
+    ml_set_interrupts_enabled(asid_irq_state);
+#endif
 
 #if 1
     kprintf("[pmap_asid_alloc_fast] ASIDs free: %d ASIDs, ASID subsystem allocated id %u for map %p!\n", pm_asids_free, map->pm_asid, map);
@@ -2925,6 +2946,10 @@ static inline void pmap_asid_alloc_fast(pmap_t map)
  */
 static inline void pmap_asid_reset(pmap_t map)
 {
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    boolean_t asid_irq_state = ml_set_interrupts_enabled(FALSE);
+    simple_lock(&pm_asid_lock);
+#endif
     /*
      * We must have an ASID.
      */
@@ -2939,6 +2964,10 @@ static inline void pmap_asid_reset(pmap_t map)
      * pmap will need a new ASID allocated.
      */
     map->pm_asid = 0;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    simple_unlock(&pm_asid_lock);
+    ml_set_interrupts_enabled(asid_irq_state);
+#endif
 
     return;
 }

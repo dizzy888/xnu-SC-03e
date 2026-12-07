@@ -46,6 +46,9 @@
 #include <arm/armops.h>
 #include <arm/cpu_data.h>
 #include <arm/misc_protos.h>
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#include <arm/i9100_smp.h>
+#endif
 
 thread_t CurrentThread;
 
@@ -108,6 +111,15 @@ void machine_set_current_thread(thread_t thread)
     /*
      * Set the current thread.
      */
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    {
+        cpu_data_t *cdp = current_cpu_datap();
+        if (cdp) {
+            thread->machine.cpu_data = cdp;
+            cdp->cpu_active_thread = thread;
+        }
+    }
+#endif
     CurrentThread = thread;
 
     arm_set_threadpid_user_readonly((uint32_t *) thread->machine.cthread_self);
@@ -202,6 +214,13 @@ thread_t machine_switch_context(thread_t old, thread_continue_t continuation,
 
     datap->old_thread = old;
     datap->new_thread = new;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    new->machine.cpu_data = datap;
+    datap->cpu_active_thread = new;
+    if (datap->cpu_number == 1) {
+        i9100_smp_diag.s3b_cpu1_cswitch_count = i9100_smp_diag.s3b_cpu1_cswitch_count + 1U;
+    }
+#endif
 
     save_vfp_context(old);
 

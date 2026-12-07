@@ -87,6 +87,9 @@ EnterARM(machine_idle)
      * r4-r7 remain callee-saved and the caller's IRQ enable behavior is kept. */
     cpsid   if
     push    {r4-r7}
+    mrc     p15, 0, r4, c0, c0, 5
+    tst     r4, #3
+    bne     .Li9100_idle_unobserved
     LOAD_ADDR(r4, i9100_idle_mct_map)
     ldr     r4, [r4]
     cmp     r4, #0
@@ -138,8 +141,13 @@ EnterARM(machine_idle)
 /**
  * machine_signal_idle
  */
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+EnterARM(machine_signal_idle)
+    b       _i9100_machine_signal_idle
+#else
 EnterThumb(machine_signal_idle)
     bx      lr
+#endif
 
 /**
  * machine_callstack
@@ -326,8 +334,12 @@ __preempt:
  * saved from machine_set_current_thread.
  */
 EnterARM(current_thread)
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    mrc     p15, 0, r0, c13, c0, 4
+#else
     LOAD_ADDR(r0, CurrentThread)
     ldr     r0, [r0]
+#endif
     bx      lr
 
 /**

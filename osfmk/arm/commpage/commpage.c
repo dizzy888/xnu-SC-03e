@@ -43,6 +43,9 @@
 #if BOARD_CONFIG_QSD8250_LEO
 #include <machine/machine_routines.h>
 #endif
+#if BOARD_CONFIG_EXYNOS4210_I9100
+#include <arm/mp.h>
+#endif
 
 void *common_page_ptr = NULL;
 decl_simple_lock_data(static,commpage_active_cpus_lock)
@@ -55,13 +58,25 @@ void commpage_update_active_cpus(void)
     /* Lock the lock and update the global page value */
     simple_lock(&commpage_active_cpus_lock);
 #if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO || BOARD_CONFIG_EXYNOS3475_J1XLTE || BOARD_CONFIG_EXYNOS4210_I9100
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    /* Stage S3-b (i9100smp=4) brings up 2 physical CPUs; allow 1..MAX_CPUS
+     * and clear kUP once multiple CPUs are active so userspace OSAtomic/libdispatch
+     * emit SMP memory barriers. */
+    assert(processor_avail_count >= 1 && processor_avail_count <= MAX_CPUS);
+#else
     /* Original iOS7 libdispatch sizes its heap from LOGICAL_CPUS at +0x36.
      * This reference machine runs exactly one present/active physical CPU. */
     assert(processor_avail_count == 1);
+#endif
     *(uint8_t*)_COMM_PAGE_NCPUS = (uint8_t)processor_avail_count;
     *(uint8_t*)(_COMM_PAGE_BASE_ADDRESS + 0x34) = (uint8_t)processor_avail_count;
     *(uint8_t*)(_COMM_PAGE_BASE_ADDRESS + 0x35) = (uint8_t)processor_avail_count;
     *(uint8_t*)(_COMM_PAGE_BASE_ADDRESS + 0x36) = (uint8_t)processor_avail_count;
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    if (processor_avail_count > 1 || real_ncpus > 1U) {
+        *(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES &= ~((uint32_t)kUP);
+    }
+#endif
 #else
     *(uint32_t*)_COMM_PAGE_NCPUS = processor_avail_count;
 #endif
@@ -90,7 +105,11 @@ void commpage_populate(void)
     *(uint32_t*)_COMM_PAGE_CPUFAMILY = CPUFAMILY_ARM_13;     /* Cortex-A8 */
 #endif
     *(uint16_t*)_COMM_PAGE_MYSTERY_VALUE = 3;                /* It's a mystery! */
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    *(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES = (real_ncpus > 1U) ? 0U : kUP;
+#else
     *(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES = kUP;           /* No capabilities, UP system. */
+#endif
     *(uint64_t*)_COMM_PAGE_MEMORY_SIZE = ram_size;           /* Set our ram size */
 
     /* Update CPU count */

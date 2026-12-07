@@ -77,9 +77,11 @@ EnterARM(Switch_context)
     addeq   r3, r3, #16
     stmiaeq r3!, {r4-lr}
 
+#if !defined(BOARD_CONFIG_EXYNOS4210_I9100)
     /* Save current thread */
     LOAD_ADDR(r4, CurrentThread)
     str     r2, [r4]
+#endif
 
     /* Set old/new threads */
     mcr     p15, 0, r2, c13, c0, 4
@@ -104,9 +106,11 @@ EnterARM(Switch_context)
  * Load the registers and prepare for a context switch.
  */
 EnterARM(machine_load_context)
+#if !defined(BOARD_CONFIG_EXYNOS4210_I9100)
     /* Save current thread */
     LOAD_ADDR(r4, CurrentThread)
     str     r0, [r4]
+#endif
 
     /* Zero out frame pointer */
     mov     r7, #0
@@ -116,7 +120,7 @@ EnterARM(machine_load_context)
 
     /* Set cthread value */
     ldr     r1, [r0, MACHINE_THREAD_CTHREAD_SELF]
-    mrc     p15, 0, r2, c13, c0, 3
+    mcr     p15, 0, r1, c13, c0, 3
 
     /* Load registers and go. */
     ldr     r3, [r0, TH_PCB_ISS]
@@ -124,6 +128,9 @@ EnterARM(machine_load_context)
 
     add     r3, r3, #16
     ldmia   r3!, {r4-lr}
+#ifdef _ARM_ARCH_7
+    clrex
+#endif
     bx      lr
 
 /**

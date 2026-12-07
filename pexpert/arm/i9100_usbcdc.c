@@ -8,6 +8,7 @@
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 #include <machine/machine_routines.h>
+#include <kern/simple_lock.h>
 #include "i9100_timer.h"
 #endif
 #include <string.h>
@@ -48,6 +49,15 @@ static void i9100_usb_control_start(void);
 static vm_offset_t i9100_usb_map;
 static vm_offset_t i9100_phy_map;
 static vm_offset_t i9100_pmu_map;
+#ifndef I9100_USB_SIM
+decl_simple_lock_data(static, i9100_usb_lock)
+static volatile int i9100_usb_lock_ready;
+#define I9100_USB_LOCK()   do { if (i9100_usb_lock_ready) simple_lock(&i9100_usb_lock); } while (0)
+#define I9100_USB_UNLOCK() do { if (i9100_usb_lock_ready) simple_unlock(&i9100_usb_lock); } while (0)
+#else
+#define I9100_USB_LOCK()   do { } while (0)
+#define I9100_USB_UNLOCK() do { } while (0)
+#endif
 
 #ifndef UREG
 #define UREG(x) (*(volatile unsigned int *) \
@@ -1324,11 +1334,8 @@ void i9100_usbcdc_panic_poll(void)
     }
 }
 
-void i9100_usbcdc_poll(void)
+static void i9100_usbcdc_poll_locked(void)
 {
-    if (i9100_usb_panic_mode) { i9100_usbcdc_panic_poll(); return; }
-	boolean_t enabled;
-	enabled = ml_set_interrupts_enabled(FALSE);
 	if (!i9100_usb_in) {
 		i9100_usb_in = 1;
 		/* Retry after either boot order, within the same non-reentrant
@@ -1339,6 +1346,16 @@ void i9100_usbcdc_poll(void)
 			i9100_usb_poll();
 		i9100_usb_in = 0;
 	}
+}
+
+void i9100_usbcdc_poll(void)
+{
+    if (i9100_usb_panic_mode) { i9100_usbcdc_panic_poll(); return; }
+	boolean_t enabled;
+	enabled = ml_set_interrupts_enabled(FALSE);
+	I9100_USB_LOCK();
+	i9100_usbcdc_poll_locked();
+	I9100_USB_UNLOCK();
 	ml_set_interrupts_enabled(enabled);
 }
 
@@ -1381,12 +1398,14 @@ void i9100_usbcdc_putc(char c)
 		return;
 ring_only:
 	enabled = ml_set_interrupts_enabled(FALSE);
+	I9100_USB_LOCK();
 	nx = (i9100_usb_h + 1) & (UTXRING - 1);
 	if (nx != i9100_usb_t) {
 		i9100_usb_ring[i9100_usb_h] = c;
 		i9100_usb_h = nx;
 	}
-	i9100_usbcdc_poll();
+	i9100_usbcdc_poll_locked();
+	I9100_USB_UNLOCK();
 	ml_set_interrupts_enabled(enabled);
 }
 
@@ -1395,6 +1414,12 @@ ring_only:
  * untouched - only the access path changes. */
 void i9100_usbcdc_setmap(void)
 {
+#ifndef I9100_USB_SIM
+	if (!i9100_usb_lock_ready) {
+		simple_lock_init(&i9100_usb_lock, 0);
+		i9100_usb_lock_ready = 1;
+	}
+#endif
 	i9100_usb_map = ml_io_map(I9100_DWC2_PA, 0x4000);
 	if (!i9100_usb_map) {
 		i9100_usb_mode = USB_DEAD;

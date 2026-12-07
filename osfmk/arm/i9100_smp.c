@@ -3,6 +3,7 @@
  * Stage S1 (i9100smp=1): SCU + ACTLR.SMP|FW + S=1 + IS broadcast (real_ncpus=1)
  * Stage S2 (i9100smp=2): CPU1 wake heartbeat probe + safe WFI park (no scheduler)
  * Stage S3-a (i9100smp=3): CPU1 MMU+ACTLR=0x41+virt C+banked GIC+SGI1 IPI (real_ncpus=1)
+ * Stage S3-b (i9100smp=4): real_ncpus=2 Mach dual-core scheduler + MCT L1 + SGI1/SGI2 IPI
  */
 #include "i9100_smp.h"
 
@@ -50,12 +51,17 @@ extern char i9100_smp_cpu1_irqstack_top[];
 extern char ExceptionVectorsBase[];
 extern void I9100_interrupt_init_secondary(void);
 extern volatile uint32_t i9100_cpu1_gic_ctrl_readback;
+extern void init_vfp(void);
+extern void slave_main(void *machine_param);
+extern int cpu_signal_handler(void *regs);
 #define smp_kprintf kprintf
 #endif
 
 /* Default OFF (0) for 100% zero-regression on single-core baseline. */
 volatile uint32_t i9100_smp_enabled = 0U;
 volatile uint32_t i9100_smp_shareable = 0U;
+volatile uint32_t i9100_smp_s3b_active = 0U;
+volatile uint32_t i9100_smp_s3b_go = 0U;
 volatile struct i9100_smp_diag i9100_smp_diag = {
 	I9100_SMP_DIAG_MAGIC,
 	I9100_SMP_DIAG_VERSION,
@@ -71,7 +77,9 @@ volatile struct i9100_smp_diag i9100_smp_diag = {
 	0U, 0U, 0U, 0U,
 	0U, 0U, 0U, 0U,
 	0U, 0U, 0U, 0U,
-	0U
+	0U,
+	0U, 0U, 0U, 0U,
+	0U, 0U
 };
 
 static uint32_t i9100_smp_boot_arg_parsed = 0U;
@@ -412,6 +420,8 @@ void i9100_smp_early_parse_boot_arg(void)
 
 	i9100_smp_enabled = 0U;
 	i9100_smp_shareable = 0U;
+	i9100_smp_s3b_active = 0U;
+	i9100_smp_s3b_go = 0U;
 	i9100_smp_boot_arg_parsed = 1U;
 
 	i9100_smp_diag.magic = I9100_SMP_DIAG_MAGIC;
@@ -453,6 +463,13 @@ void i9100_smp_early_parse_boot_arg(void)
 	i9100_smp_diag.ipi_rx_count = 0U;
 	i9100_smp_diag.s3a_error = I9100_SMP_ERR_NONE;
 	i9100_smp_diag.inform5_fast_polls = 0U;
+	i9100_smp_diag.cpu1_gic_ctrl_readback = 0U;
+	i9100_smp_diag.s3b_cpu1_mach_online = 0U;
+	i9100_smp_diag.s3b_cpu1_timer_irqs = 0U;
+	i9100_smp_diag.s3b_cpu1_cswitch_count = 0U;
+	i9100_smp_diag.s3b_sgi1_ast_count = 0U;
+	i9100_smp_diag.s3b_sgi2_idle_count = 0U;
+	i9100_smp_diag.s3b_error = I9100_SMP_ERR_NONE;
 
 #if defined(I9100_SMP_HOST_TEST)
 	if (!i9100_smp_mock_parse_boot_arg("i9100smp", &stage) || stage == 0U)
@@ -593,10 +610,29 @@ void i9100_smp_send_sgi(uint32_t target_cpu, uint32_t sgi_id)
 
 void i9100_smp_handle_sgi(uint32_t sgi_id)
 {
-	if (sgi_id == I9100_SMP_SGI_TEST_IPI) {
+	if (sgi_id == I9100_SMP_SGI_AST) {
 		i9100_smp_diag.ipi_rx_count = i9100_smp_diag.ipi_rx_count + 1U;
+		if (i9100_smp_s3b_active != 0U) {
+			i9100_smp_diag.s3b_sgi1_ast_count = i9100_smp_diag.s3b_sgi1_ast_count + 1U;
+			smp_dsb();
+#if !defined(I9100_SMP_HOST_TEST)
+			(void)cpu_signal_handler((void *)0);
+#endif
+			return;
+		}
 		smp_dsb();
+		return;
 	}
+	if (sgi_id == I9100_SMP_SGI_IDLE && i9100_smp_s3b_active != 0U) {
+		i9100_smp_diag.s3b_sgi2_idle_count = i9100_smp_diag.s3b_sgi2_idle_count + 1U;
+		smp_dsb();
+		return;
+	}
+}
+
+void i9100_smp_note_cpu1_timer_irq(void)
+{
+	i9100_smp_diag.s3b_cpu1_timer_irqs = i9100_smp_diag.s3b_cpu1_timer_irqs + 1U;
 }
 
 void i9100_smp_cpu1_s3a_main(void)
@@ -619,9 +655,38 @@ void i9100_smp_cpu1_s3a_main(void)
 
 #if !defined(I9100_SMP_HOST_TEST) && defined(__arm__)
 	for (;;) {
+		if (i9100_smp_s3b_go != 0U) {
+			__asm__ __volatile__("cpsid if" ::: "memory");
+			i9100_smp_s3b_active = 1U;
+			smp_dsb();
+			init_vfp();
+			slave_main((void *)0);
+		}
 		__asm__ __volatile__("wfi" ::: "memory");
 	}
 #endif
+}
+
+void i9100_smp_kick_cpu1_s3b(void)
+{
+	i9100_smp_s3b_go = 1U;
+	smp_dsb();
+	i9100_smp_send_sgi(1U, I9100_SMP_SGI_WAKE);
+	smp_sev();
+}
+
+int i9100_smp_wait_cpu1_online(void)
+{
+	uint32_t iter;
+	for (iter = 1U; iter <= I9100_SMP_S3A_POLL_MAX; iter++) {
+#if defined(I9100_SMP_HOST_TEST)
+		i9100_smp_mock_on_s3a_wait(3U, iter);
+#endif
+		smp_dsb();
+		if (i9100_smp_diag.s3b_cpu1_mach_online != 0U)
+			return 1;
+	}
+	return 0;
 }
 
 static int smp_poll_cpu1_mailbox_limit(volatile struct i9100_smp_cpu1_mailbox *mbox,

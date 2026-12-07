@@ -32,7 +32,11 @@
 	.globl _cpu_number
 _cpu_number:
 #ifdef _ARM_ARCH_7
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+	mrc	p15, 0, r0, c0, c0, 5
+#else
 	mrc	p15, 0, r0, c13, c0, 3
+#endif
 	and	r0, r0, #3
 #else
 	mov	r0, #0

@@ -88,6 +88,9 @@
 #include <arm/cpuid.h>
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
 #include <arm/i9100_diagnostics.h>
+#include <arm/i9100_smp.h>
+#include <arm/machine_cpu.h>
+extern kern_return_t i9100_smp_register_cpu1(cpu_id_t cpu_id);
 #endif
 
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
@@ -231,6 +234,7 @@ static volatile struct i9100_scope_record *i9100_scope_find(uint32_t thread,uint
 }
 void i9100_preempt_enter(uint32_t raw_thread,uint32_t caller,uint32_t frame,uint32_t site)
 {
+    if (i9100_smp_diag.requested_stage >= 4U) return;
     uint32_t mask=i9100_spin_mask();
     thread_t thread=(thread_t)(uintptr_t)raw_thread;
     uint32_t depth=thread?thread->machine.preempt_count:0;
@@ -243,6 +247,7 @@ void i9100_preempt_enter(uint32_t raw_thread,uint32_t caller,uint32_t frame,uint
 }
 void i9100_preempt_leave(uint32_t raw_thread)
 {
+    if (i9100_smp_diag.requested_stage >= 4U) return;
     uint32_t mask=i9100_spin_mask();
     thread_t thread=(thread_t)(uintptr_t)raw_thread;
     if(thread){
@@ -254,6 +259,7 @@ void i9100_preempt_leave(uint32_t raw_thread)
 
 void i9100_spin_acquired(uint32_t key,uint32_t caller,uint32_t frame,uint32_t raw_thread)
 {
+    if (i9100_smp_diag.requested_stage >= 4U) return;
     uint32_t mask=i9100_spin_mask();
     i9100_log_event(key,1,caller,raw_thread);
     volatile struct i9100_spin_record *p=i9100_spin_find(key,1);
@@ -268,6 +274,7 @@ void i9100_spin_acquired(uint32_t key,uint32_t caller,uint32_t frame,uint32_t ra
 }
 void i9100_spin_forget(uint32_t key,uint32_t caller,uint32_t kind,uint32_t raw_thread)
 {
+    if (i9100_smp_diag.requested_stage >= 4U) return;
     uint32_t mask=i9100_spin_mask();
     i9100_log_event(key,kind,caller,raw_thread);
     volatile struct i9100_spin_record *p=i9100_spin_find(key,0);
@@ -577,6 +584,19 @@ kern_return_t ml_processor_register(cpu_id_t cpu_id,
     data->cpu_id = cpu_id;
     *processor_out = master_processor;
     *ipi_handler = NULL; /* UP has no supported target-IPI transport. */
+#elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    cpu_data_t *data = current_cpu_datap();
+    if (!cpu_id || !processor_out || !ipi_handler || !data ||
+        master_processor == PROCESSOR_NULL)
+        return KERN_INVALID_ARGUMENT;
+    data->cpu_id = cpu_id;
+    *processor_out = master_processor;
+    *ipi_handler = (ipi_handler_t)cpu_signal_handler;
+    /* Stage S3-b (i9100smp>=4, after Stage S3-a verified): register CPU1
+     * cpu_data_ptr[1] + processor_t so cpu_start(0) can launch processor_start(proc1). */
+    if (i9100_smp_diag.requested_stage >= 4U && i9100_smp_diag.active_stage >= 3U) {
+        (void)i9100_smp_register_cpu1(cpu_id);
+    }
 #endif
     return KERN_SUCCESS;
 }

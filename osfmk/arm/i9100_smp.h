@@ -3,6 +3,7 @@
  * Stage S1 (i9100smp=1): SCU + ACTLR.SMP|FW + S=1 + IS broadcast (real_ncpus=1)
  * Stage S2 (i9100smp=2): CPU1 wake heartbeat probe + safe WFI park (no scheduler)
  * Stage S3-a (i9100smp=3): CPU1 MMU+ACTLR=0x41+virt C+banked GIC+SGI1 IPI (real_ncpus=1)
+ * Stage S3-b (i9100smp=4): real_ncpus=2 Mach dual-core scheduler + MCT L1 + SGI1/SGI2 IPI
  *
  * Zero-regression guarantee: default i9100smp=0 (OFF), 0 behavior change.
  */
@@ -74,8 +75,10 @@ extern "C" {
 #define I9100_SMP_GIC_DIST_SOFTINT      0xF00U
 #define I9100_SMP_GIC_SGI0_CPU1         0x00020000U /* Filter=00, Target=CPU1, SGI=0 */
 #define I9100_SMP_SGI_WAKE              0U
-#define I9100_SMP_SGI_TEST_IPI          1U
-#define I9100_SMP_MAX_STAGE             3U
+#define I9100_SMP_SGI_AST               1U /* S3-a test IPI / S3-b cause_ast_check */
+#define I9100_SMP_SGI_TEST_IPI          I9100_SMP_SGI_AST
+#define I9100_SMP_SGI_IDLE              2U /* S3-b machine_signal_idle */
+#define I9100_SMP_MAX_STAGE             4U
 #define I9100_SMP_S3A_IPI_TARGET        3U
 #define I9100_SMP_S3A_POLL_MAX          500000U
 /* ARMv7 1 MiB Section: S=1(b16), TEX=001(b12), AP=PRW(b10), C=1(b3), B=1(b2), Section(b1) */
@@ -116,6 +119,10 @@ extern "C" {
 #define I9100_SMP_ERR_S3A_VIRT_TIMEOUT      15U
 #define I9100_SMP_ERR_S3A_GIC_TIMEOUT       16U
 #define I9100_SMP_ERR_S3A_IPI_TIMEOUT       17U
+#define I9100_SMP_ERR_S3B_S3A_NOT_READY     18U
+#define I9100_SMP_ERR_S3B_PROC_ALLOC_FAIL   19U
+#define I9100_SMP_ERR_S3B_ONLINE_TIMEOUT    20U
+#define I9100_SMP_ERR_S3B_MCT_L1_STUCK      21U
 
 /* CPU1 trampoline mailbox layout (at page_base + 0x100) */
 #define I9100_SMP_CPU1_MAILBOX_OFF          0x100U
@@ -139,8 +146,8 @@ struct i9100_smp_cpu1_mailbox {
 struct i9100_smp_diag {
 	uint32_t magic;                   /* 0x00: "SMP1" (0x31504D53) */
 	uint32_t version;                 /* 0x04: 1 */
-	uint32_t requested_stage;         /* 0x08: boot-arg i9100smp (0/1/2/3) */
-	uint32_t active_stage;            /* 0x0C: 0=OFF, 1=S1, 2=S1+S2, 3=S3-a */
+	uint32_t requested_stage;         /* 0x08: boot-arg i9100smp (0/1/2/3/4) */
+	uint32_t active_stage;            /* 0x0C: 0=OFF, 1=S1, 2=S1+S2, 3=S3-a, 4=S3-b */
 	uint32_t scu_config;              /* 0x10: SCU_CONFIG (0x10500004) */
 	uint32_t scu_ctrl_before;         /* 0x14: SCU_CTRL before */
 	uint32_t scu_ctrl_after;          /* 0x18: SCU_CTRL after */
@@ -179,10 +186,19 @@ struct i9100_smp_diag {
 	uint32_t s3a_error;               /* 0x94: Stage S3-a specific error (0=OK) */
 	uint32_t inform5_fast_polls;      /* 0x98: INFORM5 fast-path wake poll count */
 	uint32_t cpu1_gic_ctrl_readback;  /* 0x9C: CPU1 GIC_CPU_CTRL (+0x8000) readback */
+	/* Wave 50B Stage S3-b diagnostics (tail-appended, offsets 0xA0..0xB4) */
+	uint32_t s3b_cpu1_mach_online;    /* 0xA0: 1 once CPU1 completed slave_machine_init */
+	uint32_t s3b_cpu1_timer_irqs;     /* 0xA4: CPU1 MCT L1 (SPI 48 / INTID 80) tick count */
+	uint32_t s3b_cpu1_cswitch_count;  /* 0xA8: CPU1 machine_switch_context count */
+	uint32_t s3b_sgi1_ast_count;      /* 0xAC: SGI1 (cause_ast_check) delivered count */
+	uint32_t s3b_sgi2_idle_count;     /* 0xB0: SGI2 (machine_signal_idle) delivered count */
+	uint32_t s3b_error;               /* 0xB4: Stage S3-b specific error (0=OK) */
 };
 
 extern volatile uint32_t i9100_smp_enabled;
 extern volatile uint32_t i9100_smp_shareable;
+extern volatile uint32_t i9100_smp_s3b_active;
+extern volatile uint32_t i9100_smp_s3b_go;
 extern volatile struct i9100_smp_diag i9100_smp_diag;
 
 void i9100_smp_early_parse_boot_arg(void);
@@ -191,6 +207,8 @@ void i9100_smp_stage2_wake_cpu1(void);
 void i9100_smp_send_sgi(uint32_t target_cpu, uint32_t sgi_id);
 void i9100_smp_cpu1_s3a_main(void);
 void i9100_smp_handle_sgi(uint32_t sgi_id);
+void i9100_smp_kick_cpu1_s3b(void);
+int i9100_smp_wait_cpu1_online(void);
 
 #ifdef __cplusplus
 }

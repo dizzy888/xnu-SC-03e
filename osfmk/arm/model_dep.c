@@ -63,6 +63,9 @@
 #include <mach/vm_prot.h>
 #include <mach/machine.h>
 #include <mach/time_value.h>
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#include <arm/i9100_smp.h>
+#endif
 #include <kern/spl.h>
 #include <kern/assert.h>
 #include <kern/debug.h>
@@ -147,7 +150,18 @@ static void machine_conf(void)
 {
     machine_info.memory_size = (typeof(machine_info.memory_size)) mem_size;
     machine_info.max_mem = (typeof(machine_info.max_mem)) max_mem;
-#if defined(BOARD_CONFIG_EXYNOS3475_J1XLTE) || defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    /*
+     * Samsung Exynos 4210 (GT-I9100):
+     * Stage S3-b (i9100smp>=4, after Stage S3-a verified) enables dual-core
+     * Mach scheduler (max_cpus=2). Default/S1/S2/S3-a stay strictly UP (1).
+     */
+    if (i9100_smp_diag.requested_stage >= 4U && i9100_smp_diag.active_stage >= 3U) {
+        ml_init_max_cpus(2);
+    } else {
+        ml_init_max_cpus(1);
+    }
+#elif defined(BOARD_CONFIG_EXYNOS3475_J1XLTE)
     /*
      * Samsung Exynos bring-up:
      * mc/commpage size per-CPU arrays from ml_get_max_cpus().

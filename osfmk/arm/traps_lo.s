@@ -606,6 +606,10 @@ irq_join:
     mrc     p15, 0, r0, c0, c0, 5
     tst     r0, #3
     beq     irq_join_cpu0
+    LoadConstantToReg(_i9100_smp_s3b_active, r0)
+    ldr     r0, [r0]
+    cmp     r0, #0
+    bne     irq_join_cpu0
     /* CPU1 Stage S3-a: handle banked GIC SGI directly without touching CPU0 state. */
     mov     r0, r5
     blx     _I9100_handle_interrupt

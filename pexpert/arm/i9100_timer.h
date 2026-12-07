@@ -6,6 +6,8 @@
 #define I9100_MCT_HZ 24000000U
 /* MCT global comparator 0 on Exynos 4210 is SPI 57 -> INTID 89 (SPI + 32). */
 #define I9100_MCT_IRQ 89U /* SPI 57 + 32. */
+/* MCT local timer L1 (0x10050400) on Exynos 4210 is SPI 48 -> INTID 80 (SPI + 32). */
+#define I9100_MCT_L1_IRQ 80U /* SPI 48 + 32 (verified from exynos4210.dtsi). */
 #define I9100_MCT_WRITE_DELAY_TICKS 64U
 #define I9100_MCT_MIN_MATCH_TICKS (I9100_MCT_WRITE_DELAY_TICKS+4U)
 
@@ -22,11 +24,13 @@ void I9100_interrupt_init(void);
 void I9100_interrupt_init_secondary(void);
 extern volatile uint32_t i9100_cpu1_gic_ctrl_readback;
 void I9100_timebase_init(void);
+void I9100_timer_init_secondary(void);
 void I9100_handle_interrupt(void *context);
 uint64_t I9100_get_timebase(void);
 int I9100_timebase_initialized(void);
 uint64_t I9100_panic_ticks(void);
 uint64_t I9100_timer_value(void);
+uint64_t I9100_timer_l1_value(void);
 void I9100_timer_enabled(int enable);
 void I9100_timer_snapshot(struct I9100TimerSnapshot *out);
 

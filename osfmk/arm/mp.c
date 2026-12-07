@@ -34,18 +34,62 @@
 #include <mach/mach_types.h>
 #include <kern/debug.h>
 #include <kern/processor.h>
+#include <kern/ast.h>
+#include <arm/cpu_data.h>
+#include <arm/machine_cpu.h>
+#include <arm/mp.h>
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#include <arm/i9100_smp.h>
+#endif
 
 unsigned int real_ncpus = 1;
 
 void init_ast_check(processor_t processor)
 {
-
+    (void)processor;
 }
 
 void cause_ast_check(processor_t processor)
 {
-
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    int target_cpu;
+    if (!processor || real_ncpus <= 1U || i9100_smp_s3b_active == 0U)
+        return;
+    target_cpu = processor->cpu_id;
+    if (target_cpu < 0 || target_cpu >= MAX_CPUS || target_cpu == cpu_number())
+        return;
+    if (cpu_datap(target_cpu) != NULL) {
+        cpu_datap(target_cpu)->cpu_pending_ast |= AST_PREEMPT;
+    }
+    i9100_smp_send_sgi((uint32_t)target_cpu, I9100_SMP_SGI_AST);
+#else
+    (void)processor;
+#endif
 }
+
+int cpu_signal_handler(arm_saved_state_t *regs)
+{
+    (void)regs;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    if (i9100_smp_s3b_active != 0U) {
+        ast_on(AST_PREEMPT);
+    }
+#endif
+    return 0;
+}
+
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+void i9100_machine_signal_idle(processor_t processor)
+{
+    int target_cpu;
+    if (!processor || real_ncpus <= 1U || i9100_smp_s3b_active == 0U)
+        return;
+    target_cpu = processor->cpu_id;
+    if (target_cpu < 0 || target_cpu >= MAX_CPUS || target_cpu == cpu_number())
+        return;
+    i9100_smp_send_sgi((uint32_t)target_cpu, I9100_SMP_SGI_IDLE);
+}
+#endif
 
 /*
  * Not safe to call with interrupts disabled.

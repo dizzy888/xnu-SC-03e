@@ -88,6 +88,14 @@
 #include <arm/arch.h>
 #include <arm/mp.h>
 #include "proc_reg.h"
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#include <arm/i9100_smp.h>
+#include <arm/pmap_asid.h>
+#include <machine/commpage.h>
+extern char i9100_smp_cpu1_irqstack_top[];
+extern void I9100_interrupt_init_secondary(void);
+extern void I9100_timer_init_secondary(void);
+#endif
 
 /*
  * Initial stack for first CPU.
@@ -97,6 +105,9 @@ extern uint32_t intstack[];     /* bottom */
 
 struct processor BootProcessor;
 cpu_data_t cpu_data_master;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+static cpu_data_t cpu_data_secondary;
+#endif
 
 enum cpu_class {
     CPU_CLASS_NONE,
@@ -893,7 +904,13 @@ void cpu_init(void)
  */
 int get_cpu_number(void)
 {
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100) && defined(__arm__)
+    uint32_t mpidr;
+    __asm__ __volatile__("mrc p15, 0, %0, c0, c0, 5" : "=r"(mpidr));
+    return (int)(mpidr & 3U);
+#else
     return 0;
+#endif
 }
 
 /**
@@ -1060,15 +1077,83 @@ void cpu_machine_init(void)
     ml_init_interrupt();
 }
 
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+kern_return_t i9100_smp_register_cpu1(cpu_id_t cpu_id)
+{
+    processor_t proc1;
+    if (cpu_data_ptr[1] != NULL)
+        return KERN_SUCCESS;
+    bzero(&cpu_data_secondary, sizeof(cpu_data_secondary));
+    cpu_data_secondary.cpu_this = &cpu_data_secondary;
+    cpu_data_secondary.cpu_number = 1;
+    cpu_data_secondary.cpu_phys_number = 1;
+    cpu_data_secondary.cpu_id = cpu_id;
+    cpu_data_secondary.cpu_int_stack_top = (vm_offset_t)i9100_smp_cpu1_irqstack_top;
+
+    proc1 = cpu_processor_alloc(FALSE);
+    if (proc1 == PROCESSOR_NULL) {
+        i9100_smp_diag.s3b_error = I9100_SMP_ERR_S3B_PROC_ALLOC_FAIL;
+        return KERN_RESOURCE_SHORTAGE;
+    }
+    cpu_data_secondary.cpu_processor = proc1;
+    cpu_data_ptr[1] = &cpu_data_secondary;
+    processor_init(proc1, 1, processor_pset(master_processor));
+    real_ncpus = 2U;
+    return KERN_SUCCESS;
+}
+
+void slave_machine_init(void *param)
+{
+    cpu_data_t *cdp = current_cpu_datap();
+    (void)param;
+
+    cpu_init();
+    pmap_asid_configure();
+    I9100_interrupt_init_secondary();
+    I9100_timer_init_secondary();
+    cdp->cpu_running = TRUE;
+    ml_cpu_up();
+    commpage_update_active_cpus();
+
+    i9100_smp_diag.s3b_cpu1_mach_online = 1U;
+    i9100_smp_diag.active_stage = 4U;
+    i9100_smp_diag.s3b_error = I9100_SMP_ERR_NONE;
+    __asm__ __volatile__("dsb sy\n\tsev" ::: "memory");
+    ml_set_interrupts_enabled(TRUE);
+}
+#endif
+
 kern_return_t cpu_start(int cpu)
 {
-    kern_return_t ret;
-
     if (cpu == cpu_number()) {
         cpu_machine_init();
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        if (cpu == 0 &&
+            i9100_smp_diag.requested_stage >= 4U &&
+            i9100_smp_diag.active_stage >= 3U &&
+            cpu_data_ptr[1] != NULL &&
+            cpu_data_ptr[1]->cpu_processor != PROCESSOR_NULL &&
+            cpu_data_ptr[1]->cpu_processor->state == PROCESSOR_OFF_LINE) {
+            (void)processor_start(cpu_data_ptr[1]->cpu_processor);
+        }
+#endif
         return KERN_SUCCESS;
     }
 
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    if (cpu == 1) {
+        if (i9100_smp_diag.requested_stage < 4U || i9100_smp_diag.active_stage < 3U) {
+            i9100_smp_diag.s3b_error = I9100_SMP_ERR_S3B_S3A_NOT_READY;
+            return KERN_FAILURE;
+        }
+        i9100_smp_kick_cpu1_s3b();
+        if (!i9100_smp_wait_cpu1_online()) {
+            i9100_smp_diag.s3b_error = I9100_SMP_ERR_S3B_ONLINE_TIMEOUT;
+            return KERN_FAILURE;
+        }
+        return KERN_SUCCESS;
+    }
+#endif
     return KERN_SUCCESS;
 }
 

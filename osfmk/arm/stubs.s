@@ -107,7 +107,9 @@ UNIMPLEMENTED_STUB(_hibernate_vm_unlock)
 UNIMPLEMENTED_STUB(_kdb_on)
 UNIMPLEMENTED_STUB(_ml_nofault_copydeclare_stub)
 UNIMPLEMENTED_STUB(_sdt_invop)
+#if !defined(BOARD_CONFIG_EXYNOS4210_I9100)
 UNIMPLEMENTED_STUB(_slave_machine_init)
+#endif
 UNIMPLEMENTED_STUB(_tempDTraceTrapHook)
 UNIMPLEMENTED_STUB(_thread_kdb_return)
 
