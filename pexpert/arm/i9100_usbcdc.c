@@ -52,11 +52,19 @@ static vm_offset_t i9100_pmu_map;
 #ifndef I9100_USB_SIM
 decl_simple_lock_data(static, i9100_usb_lock)
 static volatile int i9100_usb_lock_ready;
-#define I9100_USB_LOCK()   do { if (i9100_usb_lock_ready) simple_lock(&i9100_usb_lock); } while (0)
-#define I9100_USB_UNLOCK() do { if (i9100_usb_lock_ready) simple_unlock(&i9100_usb_lock); } while (0)
+#define I9100_USB_LOCK_IRQ(enabled) do { \
+	(enabled) = ml_set_interrupts_enabled(FALSE); \
+	if (i9100_usb_lock_ready) \
+		simple_lock(&i9100_usb_lock); \
+} while (0)
+#define I9100_USB_UNLOCK_IRQ(enabled) do { \
+	if (i9100_usb_lock_ready) \
+		simple_unlock(&i9100_usb_lock); \
+	(void)ml_set_interrupts_enabled(enabled); \
+} while (0)
 #else
-#define I9100_USB_LOCK()   do { } while (0)
-#define I9100_USB_UNLOCK() do { } while (0)
+#define I9100_USB_LOCK_IRQ(enabled)   do { (enabled) = ml_set_interrupts_enabled(FALSE); } while (0)
+#define I9100_USB_UNLOCK_IRQ(enabled) do { (void)ml_set_interrupts_enabled(enabled); } while (0)
 #endif
 
 #ifndef UREG
@@ -1352,11 +1360,9 @@ void i9100_usbcdc_poll(void)
 {
     if (i9100_usb_panic_mode) { i9100_usbcdc_panic_poll(); return; }
 	boolean_t enabled;
-	enabled = ml_set_interrupts_enabled(FALSE);
-	I9100_USB_LOCK();
+	I9100_USB_LOCK_IRQ(enabled);
 	i9100_usbcdc_poll_locked();
-	I9100_USB_UNLOCK();
-	ml_set_interrupts_enabled(enabled);
+	I9100_USB_UNLOCK_IRQ(enabled);
 }
 
 void i9100_usbcdc_putc(char c)
@@ -1364,20 +1370,13 @@ void i9100_usbcdc_putc(char c)
 	unsigned int nx;
 	boolean_t enabled;
 
-    unsigned history_mask;
-    UCTL_RAW_MASK_GET(history_mask);
+    /* Fatal paths never acquire locks or lazily probe/map registers. */
     if (i9100_usb_panic_mode) {
+        unsigned history_mask;
+        UCTL_RAW_MASK_GET(history_mask);
         if (i9100_panic_log.used < I9100_PANIC_TEXT_BYTES)
             i9100_panic_log.text[i9100_panic_log.used++] = c;
         else i9100_panic_log.dropped++;
-    } else {
-        i9100_usb_history[i9100_usb_history_head] = c;
-        i9100_usb_history_head = (i9100_usb_history_head+1U) & (I9100_PANIC_HISTORY_BYTES-1U);
-        if (i9100_usb_history_used < I9100_PANIC_HISTORY_BYTES) i9100_usb_history_used++;
-    }
-    UCTL_RAW_MASK_SET(history_mask);
-    /* Fatal paths never lazily probe/map registers. */
-    if (i9100_usb_panic_mode) {
         if (i9100_usb_mode != USB_DEAD) {
             nx = (i9100_usb_h+1U) & (UTXRING-1U);
             if (nx != i9100_usb_t) {
@@ -1385,8 +1384,13 @@ void i9100_usbcdc_putc(char c)
             }
             i9100_usbcdc_panic_poll();
         }
+        UCTL_RAW_MASK_SET(history_mask);
         return;
     }
+    I9100_USB_LOCK_IRQ(enabled);
+    i9100_usb_history[i9100_usb_history_head] = c;
+    i9100_usb_history_head = (i9100_usb_history_head+1U) & (I9100_PANIC_HISTORY_BYTES-1U);
+    if (i9100_usb_history_used < I9100_PANIC_HISTORY_BYTES) i9100_usb_history_used++;
     /* No MMIO until i9100_usbcdc_setmap() gave us a real kernel VA:
 	 * the early identity map does not cover 0x12480000.  Chars still
 	 * land in the ring and flush out once USB init runs. */
@@ -1394,19 +1398,18 @@ void i9100_usbcdc_putc(char c)
 		goto ring_only;
 	if (!i9100_usb_probed)
 		i9100_usbcdc_init();
-	if (i9100_usb_mode == USB_DEAD)
+	if (i9100_usb_mode == USB_DEAD) {
+		I9100_USB_UNLOCK_IRQ(enabled);
 		return;
+	}
 ring_only:
-	enabled = ml_set_interrupts_enabled(FALSE);
-	I9100_USB_LOCK();
 	nx = (i9100_usb_h + 1) & (UTXRING - 1);
 	if (nx != i9100_usb_t) {
 		i9100_usb_ring[i9100_usb_h] = c;
 		i9100_usb_h = nx;
 	}
 	i9100_usbcdc_poll_locked();
-	I9100_USB_UNLOCK();
-	ml_set_interrupts_enabled(enabled);
+	I9100_USB_UNLOCK_IRQ(enabled);
 }
 
 /* ml_io_map() became usable: swap the register base from the
@@ -1414,28 +1417,41 @@ ring_only:
  * untouched - only the access path changes. */
 void i9100_usbcdc_setmap(void)
 {
-#ifndef I9100_USB_SIM
-	if (!i9100_usb_lock_ready) {
-		simple_lock_init(&i9100_usb_lock, 0);
-		i9100_usb_lock_ready = 1;
-	}
-#endif
-	i9100_usb_map = ml_io_map(I9100_DWC2_PA, 0x4000);
-	if (!i9100_usb_map) {
+	vm_offset_t usb_va, phy_va, pmu_va;
+	boolean_t enabled;
+	int mode;
+
+	usb_va = ml_io_map(I9100_DWC2_PA, 0x4000);
+	if (!usb_va) {
 		i9100_usb_mode = USB_DEAD;
 		return;
 	}
-	i9100_phy_map = ml_io_map(I9100_PHY_PA, 0x1000);
-	i9100_pmu_map = ml_io_map(I9100_PMU_PA, 0x4000);
+	phy_va = ml_io_map(I9100_PHY_PA, 0x1000);
+	pmu_va = ml_io_map(I9100_PMU_PA, 0x4000);
+#ifndef I9100_USB_SIM
+	enabled = ml_set_interrupts_enabled(FALSE);
+	if (!i9100_usb_lock_ready) {
+		simple_lock_init(&i9100_usb_lock, 0);
+		UCTL_BARRIER();
+		i9100_usb_lock_ready = 1;
+	}
+	(void)ml_set_interrupts_enabled(enabled);
+#endif
+	I9100_USB_LOCK_IRQ(enabled);
+	i9100_usb_map = usb_va;
+	i9100_phy_map = phy_va;
+	i9100_pmu_map = pmu_va;
 	i9100_usbcdc_init();
+	mode = i9100_usb_mode;
+	I9100_USB_UNLOCK_IRQ(enabled);
 	{
 		static const char msg[] = "\n[i9100-usbcdc] kernel CDC up, mode ";
 		const char *p = msg;
 
 		while (*p)
 			i9100_usbcdc_putc(*p++);
-		i9100_usbcdc_putc(i9100_usb_mode == USB_ADOPT ? 'A' :
-				  i9100_usb_mode == USB_OURS ? 'H' : 'D');
+		i9100_usbcdc_putc(mode == USB_ADOPT ? 'A' :
+				  mode == USB_OURS ? 'H' : 'D');
 		i9100_usbcdc_putc('\n');
 	}
 }
@@ -1473,13 +1489,14 @@ static void i9100_usb_control_start(void)
 
 void i9100_usbcdc_control_init(void)
 {
-	boolean_t enabled = ml_set_interrupts_enabled(FALSE);
+	boolean_t enabled;
+	I9100_USB_LOCK_IRQ(enabled);
 	if (!i9100_usb_in) {
 		i9100_usb_in = 1;
 		i9100_usb_control_start();
 		i9100_usb_in = 0;
 	}
-	ml_set_interrupts_enabled(enabled);
+	I9100_USB_UNLOCK_IRQ(enabled);
 }
 
 /* Probe/adopt or hard-init.  Called lazily on the first putc and again
@@ -1521,7 +1538,11 @@ void i9100_usbcdc_init(void)
  * TX armed (tx), plus the live stuck-flags. */
 void i9100_usbcdc_stats(unsigned *o)
 {
-	boolean_t enabled = ml_set_interrupts_enabled(FALSE);
+	boolean_t enabled;
+	if (i9100_usb_panic_mode)
+		enabled = ml_set_interrupts_enabled(FALSE);
+	else
+		I9100_USB_LOCK_IRQ(enabled);
 	unsigned g = i9100_usb_map ? UGINTSTS : 0;
 	o[0] = i9100_usb_mode;
 	o[1] = i9100_usb_in;
@@ -1551,7 +1572,10 @@ void i9100_usbcdc_stats(unsigned *o)
 	o[24] = i9100_usb_out_arms;
 	o[25] = i9100_usb_reset_errors;
 	o[26] = UCTL_TIMEBASE_READY();
-	ml_set_interrupts_enabled(enabled);
+	if (i9100_usb_panic_mode)
+		(void)ml_set_interrupts_enabled(enabled);
+	else
+		I9100_USB_UNLOCK_IRQ(enabled);
 }
 
 #endif /* BOARD_CONFIG_EXYNOS4210_I9100 */

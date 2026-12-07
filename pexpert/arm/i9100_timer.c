@@ -8,6 +8,9 @@
 #include <pexpert/arm/protos.h>
 #include <machine/machine_routines.h>
 #include <kern/debug.h>
+#if !defined(I9100_TIMER_HOST_TEST)
+#include <kern/simple_lock.h>
+#endif
 #include "i9100_timer.h"
 #include "i9100_idle_observation.h"
 #include "../../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_irq_router.h"
@@ -94,6 +97,15 @@ extern void i9100_smp_note_cpu1_timer_irq(void);
 
 uint64_t clock_decrementer;
 static vm_offset_t i9100_mct, i9100_gic_dist, i9100_gic_cpu;
+#if !defined(I9100_TIMER_HOST_TEST)
+decl_simple_lock_data(static, i9100_gic_dist_lock)
+static volatile uint32_t i9100_gic_dist_lock_ready;
+#define I9100_GIC_DIST_LOCK()   do { if (i9100_gic_dist_lock_ready) simple_lock(&i9100_gic_dist_lock); } while (0)
+#define I9100_GIC_DIST_UNLOCK() do { if (i9100_gic_dist_lock_ready) simple_unlock(&i9100_gic_dist_lock); } while (0)
+#else
+#define I9100_GIC_DIST_LOCK()   do { } while (0)
+#define I9100_GIC_DIST_UNLOCK() do { } while (0)
+#endif
 volatile uint32_t i9100_cpu1_gic_ctrl_readback;
 volatile uint32_t i9100_idle_mct_map;
 volatile uint32_t i9100_idle_wait_diag[8]={1};
@@ -199,6 +211,11 @@ void I9100_interrupt_init(void)
     boolean_t was_enabled;
     if(controller_ready) return;
     was_enabled=ml_set_interrupts_enabled(FALSE);
+#if !defined(I9100_TIMER_HOST_TEST)
+    simple_lock_init(&i9100_gic_dist_lock, 0);
+    drain();
+    i9100_gic_dist_lock_ready = 1U;
+#endif
     i9100_gic_dist=ml_io_map(I9100_GIC_DIST_PA,I9100_GIC_IO_BYTES);
     i9100_gic_cpu=ml_io_map(I9100_GIC_CPU_PA,I9100_GIC_IO_BYTES);
     if(!i9100_gic_dist||!i9100_gic_cpu) panic("i9100 GIC IO mapping failed");
@@ -316,8 +333,10 @@ void I9100_timer_init_secondary(void)
 {
     uint32_t irq = I9100_MCT_L1_IRQ;
     uint32_t cycles_10ms = (I9100_MCT_HZ / (I9100_MCT_L_TICK_BASE_CNT + 1U)) / 100U;
+    boolean_t was_enabled;
     if (!controller_ready || !timebase_ready || !i9100_mct || !i9100_gic_dist)
         return;
+    was_enabled = ml_set_interrupts_enabled(FALSE);
 
     /* Stop L1 timer and clear any stale pending status. */
     (void)mct_l1_write(0U, I9100_MCT_L1_TCON, I9100_MCT_L_WSTAT_TCON);
@@ -333,6 +352,7 @@ void I9100_timer_init_secondary(void)
     write_reg(i9100_mct, I9100_MCT_L1_INT_ENB, 1U);
 
     /* Route MCT L1 SPI 48 (INTID 80) exclusively to CPU1 (target mask 0x02), level-high. */
+    I9100_GIC_DIST_LOCK();
     write_reg(i9100_gic_dist, I9100_GIC_DIST_TARGET + (irq / 4U) * 4U,
               (read_reg(i9100_gic_dist, I9100_GIC_DIST_TARGET + (irq / 4U) * 4U) & ~(0xffU << ((irq % 4U) * 8U)))
               | (0x02U << ((irq % 4U) * 8U)));
@@ -343,9 +363,11 @@ void I9100_timer_init_secondary(void)
               read_reg(i9100_gic_dist, I9100_GIC_DIST_CONFIG + (irq / 16U) * 4U) & ~(3U << ((irq % 16U) * 2U)));
     write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_SET + (irq / 32U) * 4U, 1U << (irq % 32U));
     drain();
+    I9100_GIC_DIST_UNLOCK();
 
     (void)mct_l1_write(I9100_MCT_L_TCON_TIMER_START | I9100_MCT_L_TCON_INT_START | I9100_MCT_L_TCON_INTERVAL_MODE,
                        I9100_MCT_L1_TCON, I9100_MCT_L_WSTAT_TCON);
+    (void)ml_set_interrupts_enabled(was_enabled);
 }
 
 void I9100_timer_enabled(int enable)

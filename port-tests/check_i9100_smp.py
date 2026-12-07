@@ -1333,4 +1333,123 @@ int main(void) {
         "MACHINE_THREAD_CPU_DATA",
         "CPU_PENDING_AST",
     ])
-    print("PASS check_i9100_smp: 34/34 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP audit)")
+
+    # Wave 56B (Cases 35-36): i9100_usbcdc.c IRQ-safe lock audit + GIC dist lock + dual-CPU pthread stress
+    usbcdc_txt = (REPO / "pexpert/arm/i9100_usbcdc.c").read_text(encoding="utf-8", errors="replace")
+    assert "I9100_USB_LOCK_IRQ" in usbcdc_txt and "I9100_USB_UNLOCK_IRQ" in usbcdc_txt, "Case 35: missing I9100_USB_LOCK_IRQ/UNLOCK_IRQ"
+    assert "#define I9100_USB_LOCK()" not in usbcdc_txt, "Case 35: raw I9100_USB_LOCK() without IRQ masking must not exist"
+    for fn_sig in [
+        "void i9100_usbcdc_poll(void)",
+        "void i9100_usbcdc_putc(char c)",
+        "void i9100_usbcdc_setmap(void)",
+        "void i9100_usbcdc_control_init(void)",
+        "void i9100_usbcdc_stats(unsigned *o)",
+    ]:
+        fn_pos = usbcdc_txt.find(fn_sig + "\n{")
+        assert fn_pos > 0, f"Case 35: missing {fn_sig}"
+        fn_end = usbcdc_txt.find("\n}", fn_pos)
+        fn_body = usbcdc_txt[fn_pos:fn_end]
+        assert "I9100_USB_LOCK_IRQ(" in fn_body and "I9100_USB_UNLOCK_IRQ(" in fn_body, (
+            f"Case 35: {fn_sig} must use I9100_USB_LOCK_IRQ / I9100_USB_UNLOCK_IRQ"
+        )
+    # Ensure i9100_usbcdc_putc acquires I9100_USB_LOCK_IRQ before history/probe/ring
+    putc_start = usbcdc_txt.find("void i9100_usbcdc_putc(char c)\n{")
+    putc_end = usbcdc_txt.find("\n}", putc_start)
+    putc_body = usbcdc_txt[putc_start:putc_end]
+    assert putc_body.find("I9100_USB_LOCK_IRQ(enabled);") < putc_body.find("i9100_usb_history_head"), (
+        "Case 35: i9100_usb_history must be updated under I9100_USB_LOCK_IRQ"
+    )
+    assert putc_body.find("I9100_USB_LOCK_IRQ(enabled);") < putc_body.find("i9100_usbcdc_init();"), (
+        "Case 35: i9100_usbcdc_init() in putc must be under I9100_USB_LOCK_IRQ"
+    )
+    # Ensure setmap calls ml_io_map before acquiring I9100_USB_LOCK_IRQ
+    setmap_start = usbcdc_txt.find("void i9100_usbcdc_setmap(void)\n{")
+    setmap_end = usbcdc_txt.find("\n}", setmap_start)
+    setmap_body = usbcdc_txt[setmap_start:setmap_end]
+    assert setmap_body.rfind("ml_io_map(") < setmap_body.find("I9100_USB_LOCK_IRQ(enabled);"), (
+        "Case 35: ml_io_map() in setmap must run before acquiring I9100_USB_LOCK_IRQ"
+    )
+    # Ensure i9100_timer.c protects shared GIC Distributor RMW with i9100_gic_dist_lock + IRQ mask
+    timer_txt = (REPO / "pexpert/arm/i9100_timer.c").read_text(encoding="utf-8", errors="replace")
+    for needle in ["i9100_gic_dist_lock", "I9100_GIC_DIST_LOCK()", "I9100_GIC_DIST_UNLOCK()"]:
+        assert needle in timer_txt, f"Case 35: missing {needle} in i9100_timer.c"
+
+    # Case 36: Compiled host C simulation of IRQ-safe USB CDC lock + dual-CPU pthread contention
+    usb_lock_test_c = td_path / "usb_lock_test.c"
+    usb_lock_test_c.write_text("""
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+
+static _Thread_local int cpu_irq_enabled = 1;
+static atomic_int usb_lock = 0;
+static atomic_int active_holders = 0;
+static int usb_history_used = 0;
+static int usb_in = 0;
+
+static int ml_set_interrupts_enabled(int en) {
+    int prev = cpu_irq_enabled;
+    cpu_irq_enabled = en;
+    return prev;
+}
+static void simple_lock_spin(atomic_int *l) {
+    int expected = 0;
+    assert(cpu_irq_enabled == 0); /* MUST hold local IRQ mask before acquiring spinlock */
+    while (!atomic_compare_exchange_weak_explicit(l, &expected, 1,
+            memory_order_acquire, memory_order_relaxed)) {
+        expected = 0;
+    }
+}
+static void simple_unlock_spin(atomic_int *l) {
+    assert(cpu_irq_enabled == 0);
+    atomic_store_explicit(l, 0, memory_order_release);
+}
+#define USB_LOCK_IRQ(en) do { (en) = ml_set_interrupts_enabled(0); simple_lock_spin(&usb_lock); } while (0)
+#define USB_UNLOCK_IRQ(en) do { simple_unlock_spin(&usb_lock); (void)ml_set_interrupts_enabled(en); } while (0)
+
+static void usb_critical_op(void) {
+    int en;
+    USB_LOCK_IRQ(en);
+    int h = atomic_fetch_add(&active_holders, 1);
+    assert(h == 0);
+    assert(usb_in == 0);
+    usb_in = 1;
+    usb_history_used++;
+    /* Simulate same-CPU timer IRQ check: because local IRQs are masked, IRQ cannot preempt here */
+    assert(cpu_irq_enabled == 0);
+    usb_in = 0;
+    atomic_fetch_sub(&active_holders, 1);
+    USB_UNLOCK_IRQ(en);
+    assert(cpu_irq_enabled == 1);
+}
+
+static void *worker(void *arg) {
+    (void)arg;
+    cpu_irq_enabled = 1;
+    for (int i = 0; i < 50000; i++) {
+        usb_critical_op();
+    }
+    return NULL;
+}
+
+int main(void) {
+    pthread_t t0, t1;
+    pthread_create(&t0, NULL, worker, NULL);
+    pthread_create(&t1, NULL, worker, NULL);
+    pthread_join(t0, NULL);
+    pthread_join(t1, NULL);
+    assert(usb_history_used == 100000);
+    assert(usb_in == 0);
+    return 0;
+}
+""", encoding="utf-8")
+    usb_lock_exe = td_path / "usb_lock_test"
+    subprocess.run(
+        ["clang", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+         "-pthread", str(usb_lock_test_c), "-o", str(usb_lock_exe)],
+        check=True,
+    )
+    subprocess.run([str(usb_lock_exe)], check=True)
+
+    print("PASS check_i9100_smp: 36/36 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP + Wave 56B USB CDC IRQ-safe lock audit)")
