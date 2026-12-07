@@ -344,7 +344,7 @@ EnterARM(set_mmu_ttb)
     LoadConstantToReg(_i9100_smp_shareable, r2)
     ldr     r2, [r2]
     cmp     r2, #0
-    orrne   r0, r0, #0x03
+    orrne   r0, r0, #0x42       @ i9100smp>=1: 0x4A (S=1, RGN=01 Outer WBWA, IRGN=01 Inner WBWA)
 #else
     orr     r0, r0, #0x18
 #endif
@@ -356,7 +356,7 @@ EnterARM(set_mmu_ttb_alt)
     LoadConstantToReg(_i9100_smp_shareable, r2)
     ldr     r2, [r2]
     cmp     r2, #0
-    orrne   r0, r0, #0x03
+    orrne   r0, r0, #0x42       @ i9100smp>=1: 0x4A (S=1, RGN=01 Outer WBWA, IRGN=01 Inner WBWA)
 #else
     orr     r0, r0, #0x18
 #endif

@@ -153,6 +153,7 @@
 #if BOARD_CONFIG_EXYNOS4210_I9100
 #include "i9100_cache_policy.h"
 #include "i9100_pl310.h"
+#include "i9100_smp.h"
 #endif
 #include "proc_reg.h"
 
@@ -1392,9 +1393,15 @@ static void i9100_sync_executable(ppnum_t pn)
     if (__builtin_expect(i9100_pl310_enabled != 0U, 0))
         i9100_pl310_clean_range((uint32_t)pn << PAGE_SHIFT, PAGE_SIZE);
     uint32_t zero = 0;
-    __asm__ volatile("dsb sy\n\tmcr p15, 0, %0, c7, c5, 0\n\t"
-                     "mcr p15, 0, %0, c7, c5, 6\n\tdsb sy\n\tisb sy"
-                     :: "r"(zero) : "memory");
+    if (__builtin_expect(i9100_smp_enabled != 0U, 0)) {
+        __asm__ volatile("dsb sy\n\tmcr p15, 0, %0, c7, c1, 0\n\t"
+                         "mcr p15, 0, %0, c7, c1, 6\n\tdsb sy\n\tisb sy"
+                         :: "r"(zero) : "memory");
+    } else {
+        __asm__ volatile("dsb sy\n\tmcr p15, 0, %0, c7, c5, 0\n\t"
+                         "mcr p15, 0, %0, c7, c5, 6\n\tdsb sy\n\tisb sy"
+                         :: "r"(zero) : "memory");
+    }
 }
 #endif
 
@@ -1577,7 +1584,7 @@ void pmap_set_cache_attributes(ppnum_t pn, unsigned int cacheattr)
         }
         pmap_update_cache_attributes_locked(pn, attributes);
     }
-    if (attributes == I9100_L2_NORMAL_NC)
+    if ((attributes & ~I9100_L2_SHAREABLE) == I9100_L2_NORMAL_NC)
         phys_attribute_set(pn, PMAP_OSPTE_TYPE_NOCACHE);
     else
         phys_attribute_clear(pn, PMAP_OSPTE_TYPE_NOCACHE);
@@ -2348,6 +2355,18 @@ boolean_t pmap_map_bd(vm_offset_t virt, vm_map_offset_t start, vm_map_offset_t e
      * Map the pages. 
      */
     l2_map_linear_range_no_cache(virt_to_phys(ptep), start, end);
+#if BOARD_CONFIG_EXYNOS4210_I9100
+    {
+        vm_offset_t cur_va;
+        vm_offset_t end_va = virt + (vm_size_t)(end - start);
+        for (cur_va = virt; cur_va < end_va; cur_va += PAGE_SIZE) {
+            pt_entry_t *cpte = pmap_pte(kernel_pmap, cur_va);
+            if (cpte)
+                pte_sync(cpte);
+        }
+        arm_tlb_flushID_RANGE(virt, end_va);
+    }
+#endif
 
     /*
      * Return. 

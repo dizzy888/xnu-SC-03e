@@ -66,12 +66,39 @@ cpufunc_s = (ARM_DIR / "armv/cpufunc-v7.s").read_text(encoding="utf-8")
 assert "c8, c3, 0" in cpufunc_s and "c8, c3, 1" in cpufunc_s and "c8, c3, 2" in cpufunc_s
 assert "c7, c1, 0" in cpufunc_s and "c7, c1, 6" in cpufunc_s
 assert "_i9100_smp_enabled" in cpufunc_s and "_i9100_smp_shareable" in cpufunc_s
+assert len(re.findall(r"orrne\s+r0,\s*r0,\s*#0x42\b", cpufunc_s)) == 2, "cpufunc-v7.s must encode TTBR0=0x4A via #0x42"
+assert not re.search(r"orrne\s+r0,\s*r0,\s*#0x03\b", cpufunc_s), "stale #0x03 (Inner WT) found in cpufunc-v7.s"
 
 cache_s = (ARM_DIR / "armv/cache.s").read_text(encoding="utf-8")
 assert "c7, c1, 6" in cache_s and "c8, c3, 0" in cache_s and "c7, c1, 0" in cache_s
 
 mra_s = (ARM_DIR / "machine_routines_asm.s").read_text(encoding="utf-8")
 assert "lck_mtx_ilk_unlock_retry:" in mra_s and "_i9100_smp_shareable" in mra_s
+assert len(re.findall(r"orrne\s+r0,\s*r0,\s*#0x42\b", mra_s)) == 2, "machine_routines_asm.s must encode TTBR0/1=0x4A via #0x42"
+assert not re.search(r"orrne\s+r0,\s*r0,\s*#0x03\b", mra_s), "stale #0x03 (Inner WT) found in machine_routines_asm.s"
+
+# Wave 41A static gates: pmap_map_bd pte_sync+TLB, pmap_set_cache_attributes S-bit mask,
+# vector page S-bit, and i9100_sync_executable ICIALLUIS/BPIALLIS
+pmap_c = (ARM_DIR / "pmap.c").read_text(encoding="utf-8")
+assert '#include "i9100_smp.h"' in pmap_c, "pmap.c must include i9100_smp.h"
+pmap_map_bd_blk = pmap_c[pmap_c.index("boolean_t pmap_map_bd("):pmap_c.index("void pmap_pageable(")]
+assert "l2_map_linear_range_no_cache(virt_to_phys(ptep), start, end);" in pmap_map_bd_blk
+assert "pte_sync(cpte);" in pmap_map_bd_blk and "if (cpte)" in pmap_map_bd_blk
+assert "arm_tlb_flushID_RANGE(virt, end_va);" in pmap_map_bd_blk
+assert pmap_map_bd_blk.index("pte_sync(cpte);") < pmap_map_bd_blk.index("arm_tlb_flushID_RANGE(virt, end_va);")
+
+pmap_set_ca_start = pmap_c.index("pmap_set_cache_attributes")
+pmap_set_ca_blk = pmap_c[pmap_set_ca_start:pmap_c.index("UNLOCK_PVH(pn);", pmap_set_ca_start)]
+assert "(attributes & ~I9100_L2_SHAREABLE) == I9100_L2_NORMAL_NC" in pmap_set_ca_blk
+assert "if (attributes == I9100_L2_NORMAL_NC)" not in pmap_set_ca_blk
+
+sync_exec_blk = pmap_c[pmap_c.index("static void i9100_sync_executable"):pmap_c.index("void pmap_set_noencrypt")]
+assert "i9100_smp_enabled != 0U" in sync_exec_blk
+assert "c7, c1, 0" in sync_exec_blk and "c7, c1, 6" in sync_exec_blk
+assert "c7, c5, 0" in sync_exec_blk and "c7, c5, 6" in sync_exec_blk
+
+arm_vm_c = (ARM_DIR / "arm_vm_init.c").read_text(encoding="utf-8")
+assert "*va_vecpt |= I9100_L2_NORMAL_WBWA | (i9100_smp_shareable ? I9100_L2_SHAREABLE : 0U);" in arm_vm_c
 
 atomic_s = (ARM_DIR / "atomic.s").read_text(encoding="utf-8")
 assert "dmb     ish" in atomic_s
@@ -429,7 +456,19 @@ int main(void)
     uint32_t unlocked = locked & ~1U;
     assert(unlocked == rw_word);
 
-    puts("PASS check_i9100_smp: 12/12 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM/PMU/heartbeat/50ms-timeout, ARMv7 trampoline disasm, hw_lock high-31-bit)");
+    /* Case 13: Wave 41A pmap_set_cache_attributes NC mask + TTBR 0x4A encoding */
+    assert((I9100_L2_NORMAL_NC & ~I9100_L2_SHAREABLE) == I9100_L2_NORMAL_NC);
+    assert((I9100_L2_NORMAL_NC_SMP & ~I9100_L2_SHAREABLE) == I9100_L2_NORMAL_NC);
+    assert((I9100_L2_NORMAL_WBWA & ~I9100_L2_SHAREABLE) != I9100_L2_NORMAL_NC);
+    assert((I9100_L2_NORMAL_WBWA_SMP & ~I9100_L2_SHAREABLE) != I9100_L2_NORMAL_NC);
+    uint32_t ttbr_smp = 0x08U | 0x42U;
+    assert(ttbr_smp == 0x4AU);
+    /* ARMv7 Short-descriptor TTBR: S=bit1(1), RGN=bits[4:3](01), IRGN[0]=bit6(1), IRGN[1]=bit0(0) -> IRGN=01 Inner WBWA */
+    assert(((ttbr_smp >> 1) & 1U) == 1U);
+    assert(((ttbr_smp >> 3) & 3U) == 1U);
+    assert((((ttbr_smp & 1U) << 1) | ((ttbr_smp >> 6) & 1U)) == 1U);
+
+    puts("PASS check_i9100_smp: 13/13 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM/PMU/heartbeat/50ms-timeout, ARMv7 trampoline disasm, hw_lock high-31-bit, Wave 41A pmap/TTBR/vec/IS gates)");
     return 0;
 }
 """

@@ -57,7 +57,7 @@ ENTRY(arm_context_switch)
 	LoadConstantToReg(_i9100_smp_shareable, r2)
 	ldr	r2, [r2]
 	cmp	r2, #0
-	orrne	r0, r0, #0x03		@ i9100smp>=1: 0x0B (S=1, RGN=WBWA, IRGN=WBWA)
+	orrne	r0, r0, #0x42		@ i9100smp>=1: 0x4A (S=1, RGN=01 Outer WBWA, IRGN=01 Inner WBWA)
 #else
 	mrc	p15, 0, r2, c0, c0, 5	@ get MPIDR
 	cmp	r2, #0
@@ -187,7 +187,7 @@ ENTRY_NP(arm_setttb)
 	LoadConstantToReg(_i9100_smp_shareable, r2)
 	ldr	r2, [r2]
 	cmp	r2, #0
-	orrne	r0, r0, #0x03		@ i9100smp>=1: 0x0B (S=1, RGN=WBWA, IRGN=WBWA)
+	orrne	r0, r0, #0x42		@ i9100smp>=1: 0x4A (S=1, RGN=01 Outer WBWA, IRGN=01 Inner WBWA)
 #else
 	mrc	p15, 0, r2, c0, c0, 5	@ get MPIDR
 	cmp	r2, #0

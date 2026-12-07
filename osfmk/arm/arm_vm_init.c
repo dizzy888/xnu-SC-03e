@@ -448,7 +448,7 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
 
 #if BOARD_CONFIG_EXYNOS4210_I9100
     /* Executable vector alias must agree with the cached kernel text alias. */
-    *va_vecpt |= I9100_L2_NORMAL_WBWA;
+    *va_vecpt |= I9100_L2_NORMAL_WBWA | (i9100_smp_shareable ? I9100_L2_SHAREABLE : 0U);
 #endif
 
     /*
