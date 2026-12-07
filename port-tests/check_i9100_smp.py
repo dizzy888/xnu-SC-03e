@@ -107,9 +107,14 @@ assert "dmb     ish" in osatomic_s
 
 # 4. Disassemble CPU1 ARMv7 trampoline words from i9100_smp.c via llvm-objdump
 smp_c = (ARM_DIR / "i9100_smp.c").read_text(encoding="utf-8")
-assert "smc " not in smp_c.lower() and "smc\t" not in smp_c.lower(), "Forbidden smc #0 instruction in i9100_smp.c"
 assert "I9100_SMP_GIC_DIST_CTRL" in smp_c, "Missing GIC_DIST_CTRL handling in i9100_smp.c"
 assert "pmu_power_cycled" in smp_c, "Missing Step B PMU power-cycle tracking in i9100_smp.c"
+assert ".arch_extension sec" in smp_c, "Missing .arch_extension sec for SMC_CMD_CPU1BOOT"
+assert "stmfd sp!, {r4-r11, lr}" in smp_c and "ldmfd sp!, {r4-r11, lr}" in smp_c, "SMC must save/restore r4-r11, lr"
+assert "smc #0" in smp_c, "Missing smc #0 in Step C"
+assert "I9100_SYSRAM_NS_BOOT_OFF" in smp_c, "Missing NS SYSRAM 0x0203F01C boot offset"
+assert "I9100_SMC_CMD_CPU1BOOT" in smp_c, "Missing SMC_CMD_CPU1BOOT (-4)"
+assert "I9100_SMP_TRACE_STAGE_SMC_ENTER" in smp_c, "Missing PMU INFORM6 pre-SMC stage marker"
 m = re.search(r"i9100_smp_cpu1_trampoline\[17\]\s*=\s*\{([^}]+)\};", smp_c, re.S)
 assert m, "Could not locate i9100_smp_cpu1_trampoline in i9100_smp.c"
 words = [int(x, 16) for x in re.findall(r"(0x[0-9A-Fa-f]{8})U", m.group(1))]
@@ -183,6 +188,7 @@ static struct {
     uint32_t pmu_poweron_after_off_seen;
     uint32_t sysram_rev11_val;
     uint32_t sysram_ns_val;
+    uint32_t sysram_ns_boot_val;
     uint32_t sysram_writes;
     uint32_t gic_ctrl;
     uint32_t gic_ctrl_enabled_at_sgi;
@@ -194,10 +200,20 @@ static struct {
     uint32_t mct_step;
     uint32_t cpu1_wake_at_iter;
     uint32_t cpu1_wake_after_pmu_cycle_iter;
+    uint32_t cpu1_wake_after_ns_sysram_iter;
+    uint32_t cpu1_wake_after_smc_iter;
     uint32_t cpu1_magic_write;
     uint32_t cpu1_mpidr_write;
     uint32_t cpu1_actlr_write;
     uint32_t mmio_writes;
+    uint32_t smc_calls;
+    uint32_t smc_last_cmd;
+    uint32_t smc_last_arg1;
+    uint32_t smc_ret_val;
+    uint32_t inform6_last;
+    uint32_t inform7_last;
+    uint32_t inform6_history[8];
+    uint32_t inform6_count;
 } M;
 
 static void reset_mock(void)
@@ -243,7 +259,7 @@ uint32_t i9100_smp_mock_r32(uintptr_t base, uint32_t off)
     } else if (pa == I9100_SYSRAM_REV11_PA) {
         return M.sysram_rev11_val;
     } else if (pa == I9100_SYSRAM_NS_PA) {
-        return M.sysram_ns_val;
+        return (off == I9100_SYSRAM_NS_BOOT_OFF) ? M.sysram_ns_boot_val : M.sysram_ns_val;
     } else if (pa == I9100_PMU_CORE1_PA && off == I9100_PMU_ARM_CORE1_STATUS) {
         if (M.pmu_poweroff_polls > 0U) {
             M.pmu_poweroff_polls--;
@@ -284,9 +300,21 @@ void i9100_smp_mock_w32(uintptr_t base, uint32_t off, uint32_t val)
             M.sysram_rev11_val = val;
         M.sysram_writes++;
     } else if (pa == I9100_SYSRAM_NS_PA) {
-        if (!M.sysram_ns_tz_block)
-            M.sysram_ns_val = val;
+        if (!M.sysram_ns_tz_block) {
+            if (off == I9100_SYSRAM_NS_BOOT_OFF)
+                M.sysram_ns_boot_val = val;
+            else
+                M.sysram_ns_val = val;
+        }
         M.sysram_writes++;
+    } else if (pa == I9100_SMP_PMU_INFORM_PA) {
+        if (off == I9100_SMP_PMU_INFORM6_OFF) {
+            M.inform6_last = val;
+            if (M.inform6_count < 8U)
+                M.inform6_history[M.inform6_count++] = val;
+        } else if (off == I9100_SMP_PMU_INFORM7_OFF) {
+            M.inform7_last = val;
+        }
     } else if (pa == I9100_PMU_CORE1_PA && off == I9100_PMU_ARM_CORE1_CONFIG) {
         if ((val & 3U) == 0U) {
             M.pmu_poweroff_seen = 1U;
@@ -317,9 +345,33 @@ uint32_t i9100_smp_mock_kvtophys(uintptr_t va) { (void)va; return 0x42000000U; }
 void i9100_smp_mock_clean_range(uintptr_t va, uint32_t pa, uint32_t len) { (void)va; (void)pa; (void)len; M.clean_calls++; }
 void i9100_smp_mock_inv_range(uintptr_t va, uint32_t pa, uint32_t len) { (void)va; (void)pa; (void)len; M.inv_calls++; }
 
+uint32_t i9100_smp_mock_smc(uint32_t cmd, uint32_t arg1, uint32_t arg2, uint32_t arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    M.smc_calls++;
+    M.smc_last_cmd = cmd;
+    M.smc_last_arg1 = arg1;
+    return M.smc_ret_val;
+}
+
 void i9100_smp_mock_on_poll(struct i9100_smp_cpu1_mailbox *mbox, uint32_t iter)
 {
-    if (M.cpu1_wake_after_pmu_cycle_iter != 0U &&
+    if (M.cpu1_wake_after_smc_iter != 0U &&
+        M.smc_calls > 0U &&
+        iter == M.cpu1_wake_after_smc_iter) {
+        mbox->mpidr = M.cpu1_mpidr_write;
+        mbox->actlr = M.cpu1_actlr_write;
+        mbox->magic = M.cpu1_magic_write;
+        mbox->heartbeat += 1U;
+    } else if (M.cpu1_wake_after_ns_sysram_iter != 0U &&
+        M.sysram_ns_boot_val != 0U &&
+        iter == M.cpu1_wake_after_ns_sysram_iter) {
+        mbox->mpidr = M.cpu1_mpidr_write;
+        mbox->actlr = M.cpu1_actlr_write;
+        mbox->magic = M.cpu1_magic_write;
+        mbox->heartbeat += 1U;
+    } else if (M.cpu1_wake_after_pmu_cycle_iter != 0U &&
         M.pmu_poweron_after_off_seen &&
         iter == M.cpu1_wake_after_pmu_cycle_iter) {
         mbox->mpidr = M.cpu1_mpidr_write;
@@ -482,8 +534,10 @@ int main(void)
     assert(i9100_smp_diag.error == I9100_SMP_ERR_CPU1_WAKE_TIMEOUT);
     assert(i9100_smp_diag.cpu1_heartbeat == 0U);
     assert(i9100_smp_diag.pmu_power_cycled == 1U);
-    assert(i9100_smp_diag.step_a_polls <= 5U && i9100_smp_diag.step_b_polls <= 5U);
-    assert(i9100_smp_diag.cpu1_poll_loops == i9100_smp_diag.step_a_polls + i9100_smp_diag.step_b_polls);
+    assert(i9100_smp_diag.smc_attempted == 1U);
+    assert(i9100_smp_diag.ns_sysram_readback == 0x42000000U);
+    assert(i9100_smp_diag.step_a_polls <= 5U && i9100_smp_diag.step_b_polls <= 5U && i9100_smp_diag.step_c_polls <= 10U);
+    assert(i9100_smp_diag.cpu1_poll_loops == i9100_smp_diag.step_a_polls + i9100_smp_diag.step_b_polls + i9100_smp_diag.step_c_polls);
     assert(M.gic_ctrl == 0U); /* GIC_DIST_CTRL restored even on timeout */
 
     /* Case 11: Stage S2 bad magic detection */
@@ -539,7 +593,50 @@ int main(void)
     assert(M.gic_ctrl_enabled_at_sgi == 1U && M.gic_ctrl == 0U);
     assert(i9100_smp_diag.cpu1_heartbeat == 1U && i9100_smp_diag.cpu1_magic == I9100_SMP_CPU1_MAGIC);
 
-    puts("PASS check_i9100_smp: 14/14 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM/PMU/GIC-enable-restore/StepA+StepB-PMU-cycle/heartbeat/50ms-timeout, ARMv7 trampoline disasm, hw_lock high-31-bit, Wave 41A pmap/TTBR/vec/IS gates)");
+    /* Case 15: Wave 43A Step C Sub-step C1 (NS SYSRAM 0x0203F01C wakes CPU1 without SMC) */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.mct_step = 400000U;
+    M.cpu1_wake_after_ns_sysram_iter = 2U;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 2U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_NONE);
+    assert(i9100_smp_diag.ns_sysram_readback == 0x42000000U);
+    assert(M.sysram_ns_val == 0x42000000U && M.sysram_ns_boot_val == 0x42000000U);
+    assert(i9100_smp_diag.smc_attempted == 0U && M.smc_calls == 0U);
+    assert(i9100_smp_diag.step_c_polls == 2U);
+    assert(M.inform6_count == 1U && M.inform6_history[0] == (I9100_SMP_TRACE_PREFIX | I9100_SMP_TRACE_STAGE_NS_SYSRAM));
+    assert(i9100_smp_diag.cpu1_heartbeat == 1U && i9100_smp_diag.cpu1_magic == I9100_SMP_CPU1_MAGIC);
+
+    /* Case 16: Wave 43A Step C Sub-step C2 (NS SYSRAM 0x0203F01C + Samsung TZ SMC_CMD_CPU1BOOT -4 wakes CPU1) */
+    reset_mock();
+    M.boot_arg_present = 1;
+    M.boot_arg_val = 2U;
+    M.mct_step = 400000U;
+    M.smc_ret_val = 0U;
+    M.cpu1_wake_after_smc_iter = 2U;
+    i9100_smp_early_parse_boot_arg();
+    i9100_smp_stage1_init();
+    i9100_smp_stage2_wake_cpu1();
+    assert(i9100_smp_diag.active_stage == 2U);
+    assert(i9100_smp_diag.error == I9100_SMP_ERR_NONE);
+    assert(i9100_smp_diag.ns_sysram_readback == 0x42000000U);
+    assert(i9100_smp_diag.smc_attempted == 1U && M.smc_calls == 1U);
+    assert(M.smc_last_cmd == I9100_SMC_CMD_CPU1BOOT && M.smc_last_arg1 == 1U);
+    assert(i9100_smp_diag.smc_ret == 0U);
+    assert(i9100_smp_diag.step_c_polls >= 4U);
+    assert(i9100_smp_diag.cpu1_poll_loops == i9100_smp_diag.step_a_polls + i9100_smp_diag.step_b_polls + i9100_smp_diag.step_c_polls);
+    assert(M.inform6_count == 3U);
+    assert(M.inform6_history[0] == (I9100_SMP_TRACE_PREFIX | I9100_SMP_TRACE_STAGE_NS_SYSRAM));
+    assert(M.inform6_history[1] == (I9100_SMP_TRACE_PREFIX | I9100_SMP_TRACE_STAGE_SMC_ENTER));
+    assert(M.inform6_history[2] == (I9100_SMP_TRACE_PREFIX | I9100_SMP_TRACE_STAGE_SMC_EXIT));
+    assert(M.gic_ctrl == 0U);
+    assert(i9100_smp_diag.cpu1_heartbeat == 1U && i9100_smp_diag.cpu1_magic == I9100_SMP_CPU1_MAGIC);
+
+    puts("PASS check_i9100_smp: 16/16 cases (default-off, S1 SCU/ACTLR/S=1/TZ-fallback, S2 Rev1.1/NS_SYSRAM-0x0203F01C/PMU/GIC-enable-restore/StepA+B+C-SMC_CMD_CPU1BOOT/INFORM6-trace/heartbeat/50ms-timeout, ARMv7 trampoline disasm, hw_lock high-31-bit, Wave 41A pmap/TTBR/vec/IS gates)");
     return 0;
 }
 """

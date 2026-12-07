@@ -816,6 +816,10 @@ IOReturn IOS7I9100Mali::handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *req,
  if(req->last_set_int_pname)i9100_mali_gl_shim_diag.probe_last_pname=req->last_set_int_pname;
  if(req->last_surf_id)i9100_mali_gl_shim_diag.probe_last_surf_id=req->last_surf_id;
  i9100_mali_gl_shim_diag.probe_open_kr=req->open_kr;
+ if(req->first_unknown_get_int_pname && !i9100_mali_gl_shim_diag.probe_get_int_unknown_pname){
+  i9100_mali_gl_shim_diag.probe_get_int_unknown_pname=req->first_unknown_get_int_pname;
+  i9100_mali_gl_shim_diag.probe_get_int_fail_rc=req->get_int_fail_rc;
+ }
  rep->status=I9100_MALI_V2_OK;
  rep->probe_calls=i9100_mali_gl_shim_diag.probe_calls;
  return kIOReturnSuccess;

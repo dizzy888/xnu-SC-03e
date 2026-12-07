@@ -22,6 +22,7 @@ extern uint32_t i9100_smp_mock_kvtophys(uintptr_t va);
 extern void i9100_smp_mock_clean_range(uintptr_t va, uint32_t pa, uint32_t len);
 extern void i9100_smp_mock_inv_range(uintptr_t va, uint32_t pa, uint32_t len);
 extern void i9100_smp_mock_on_poll(struct i9100_smp_cpu1_mailbox *mbox, uint32_t iter);
+extern uint32_t i9100_smp_mock_smc(uint32_t cmd, uint32_t arg1, uint32_t arg2, uint32_t arg3);
 #define smp_kprintf(...) ((void)0)
 #else
 #include <mach/vm_param.h>
@@ -49,7 +50,8 @@ volatile struct i9100_smp_diag i9100_smp_diag = {
 	I9100_SMP_ERR_NONE,
 	0U, 0U, 0U, 0U,
 	0U, 0U, 0U, 0U,
-	0U, 0U
+	0U, 0U,
+	0U, 0U, 0U, 0U
 };
 
 static uint32_t i9100_smp_boot_arg_parsed = 0U;
@@ -213,6 +215,36 @@ static inline void smp_inv_range(uintptr_t va, uint32_t pa, uint32_t len)
 #endif
 }
 
+static uint32_t smp_exynos_smc(uint32_t cmd, uint32_t arg1, uint32_t arg2, uint32_t arg3)
+{
+#if defined(I9100_SMP_HOST_TEST)
+	return i9100_smp_mock_smc(cmd, arg1, arg2, arg3);
+#elif defined(__arm__)
+	register uint32_t r0 __asm__("r0") = cmd;
+	register uint32_t r1 __asm__("r1") = arg1;
+	register uint32_t r2 __asm__("r2") = arg2;
+	register uint32_t r3 __asm__("r3") = arg3;
+	__asm__ __volatile__(
+		".arch_extension sec\n\t"
+		"stmfd sp!, {r4-r11, lr}\n\t"
+		"dsb sy\n\t"
+		"smc #0\n\t"
+		"dsb sy\n\t"
+		"ldmfd sp!, {r4-r11, lr}"
+		: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3)
+		:
+		: "r12", "memory", "cc");
+	return r0;
+#else
+	(void)cmd;
+	(void)arg1;
+	(void)arg2;
+	(void)arg3;
+	return 0U;
+#endif
+}
+
+
 void i9100_smp_early_parse_boot_arg(void)
 {
 	uint32_t stage = 0U;
@@ -248,6 +280,10 @@ void i9100_smp_early_parse_boot_arg(void)
 	i9100_smp_diag.step_a_polls = 0U;
 	i9100_smp_diag.step_b_polls = 0U;
 	i9100_smp_diag.sysram_readback = 0U;
+	i9100_smp_diag.ns_sysram_readback = 0U;
+	i9100_smp_diag.smc_attempted = 0U;
+	i9100_smp_diag.smc_ret = 0U;
+	i9100_smp_diag.step_c_polls = 0U;
 
 #if defined(I9100_SMP_HOST_TEST)
 	if (!i9100_smp_mock_parse_boot_arg("i9100smp", &stage) || stage == 0U)
@@ -373,15 +409,16 @@ static void smp_signal_cpu1(uintptr_t gic_base)
 	smp_sev();
 }
 
-static int smp_poll_cpu1_mailbox(volatile struct i9100_smp_cpu1_mailbox *mbox,
-                                 uint32_t mbox_pa,
-                                 uintptr_t mct_base,
-                                 uint32_t *polls_out)
+static int smp_poll_cpu1_mailbox_limit(volatile struct i9100_smp_cpu1_mailbox *mbox,
+                                       uint32_t mbox_pa,
+                                       uintptr_t mct_base,
+                                       uint32_t max_polls,
+                                       uint32_t *polls_out)
 {
 	uint32_t start_tick = mct_base ? smp_r32(mct_base, I9100_SMP_MCT_G_CNT_L) : 0U;
 	uint32_t iter;
 
-	for (iter = 1U; iter <= I9100_SMP_WAKE_POLL_MAX; iter++) {
+	for (iter = 1U; iter <= max_polls; iter++) {
 #if defined(I9100_SMP_HOST_TEST)
 		i9100_smp_mock_on_poll((struct i9100_smp_cpu1_mailbox *)(uintptr_t)mbox, iter);
 #endif
@@ -400,17 +437,35 @@ static int smp_poll_cpu1_mailbox(volatile struct i9100_smp_cpu1_mailbox *mbox,
 		}
 	}
 	if (polls_out)
-		*polls_out = (iter > I9100_SMP_WAKE_POLL_MAX) ? I9100_SMP_WAKE_POLL_MAX : iter;
+		*polls_out = (iter > max_polls) ? max_polls : iter;
 	return 0;
+}
+
+static int smp_poll_cpu1_mailbox(volatile struct i9100_smp_cpu1_mailbox *mbox,
+                                 uint32_t mbox_pa,
+                                 uintptr_t mct_base,
+                                 uint32_t *polls_out)
+{
+	return smp_poll_cpu1_mailbox_limit(mbox, mbox_pa, mct_base,
+	                                   I9100_SMP_WAKE_POLL_MAX, polls_out);
+}
+
+static void smp_write_trace_stage(uintptr_t inform_base, uint32_t stage, uint32_t reason)
+{
+	if (!inform_base)
+		return;
+	smp_w32(inform_base, I9100_SMP_PMU_INFORM6_OFF, I9100_SMP_TRACE_PREFIX | stage);
+	smp_w32(inform_base, I9100_SMP_PMU_INFORM7_OFF, reason);
+	smp_dsb();
 }
 
 void i9100_smp_stage2_wake_cpu1(void)
 {
-	uintptr_t pmu_base, gic_base, mct_base, chipid_base;
+	uintptr_t pmu_base, gic_base, mct_base, chipid_base, inform_base = 0U;
 	uint32_t tramp_pa, mbox_pa, pro_id, primary_sysram;
 	uint32_t pmu_before, pmu_after, rb = 0U;
 	uint32_t gic_ctrl_before = 0U, gic_ctrl_modified = 0U;
-	uint32_t step_a_polls = 0U, step_b_polls = 0U;
+	uint32_t step_a_polls = 0U, step_b_polls = 0U, step_c_polls = 0U;
 	int sr_rc, awake = 0;
 	volatile struct i9100_smp_cpu1_mailbox *mbox;
 	uint32_t i;
@@ -573,13 +628,87 @@ void i9100_smp_stage2_wake_cpu1(void)
 		i9100_smp_diag.step_b_polls = step_b_polls;
 	}
 
+	/*
+	 * Step C (Wave 43A: NS SYSRAM 0x0203F01C + Samsung TZ SMC_CMD_CPU1BOOT -4):
+	 * Triggered ONLY when Step A & Step B timed out and i9100smp >= 2.
+	 * Records persistent PMU INFORM6/7 stage markers so any TZ abort/reset is
+	 * directly pinpointed in _i9100_previous_boot on the next boot.
+	 */
+	if (!awake) {
+		uintptr_t ns_va;
+		uint32_t ns_before = 0U, ns_rb = 0U;
+		uint32_t c_short_polls = 0U, c_smc_polls = 0U;
+
+		inform_base = smp_io_map(I9100_SMP_PMU_INFORM_PA, I9100_SMP_PMU_INFORM_SIZE);
+		smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_NS_SYSRAM, 0U);
+
+		ns_va = smp_io_map(I9100_SYSRAM_NS_PA, I9100_SYSRAM_SIZE);
+		if (ns_va) {
+			ns_before = smp_r32(ns_va, I9100_SYSRAM_NS_BOOT_OFF);
+			smp_w32(ns_va, 0U, tramp_pa);
+			smp_w32(ns_va, I9100_SYSRAM_NS_BOOT_OFF, tramp_pa);
+			smp_dsb();
+			ns_rb = smp_r32(ns_va, I9100_SYSRAM_NS_BOOT_OFF);
+			i9100_smp_diag.ns_sysram_readback = ns_rb;
+			(void)ns_before;
+		}
+
+		smp_clean_range((uintptr_t)i9100_smp_cpu1_page, tramp_pa,
+		                I9100_SMP_CPU1_MAILBOX_OFF + sizeof(*mbox));
+		smp_dsb();
+
+		/* Sub-step C1: Try SEV + SGI0 short poll after writing 0x0203F01C (no SMC yet). */
+		smp_signal_cpu1(gic_base);
+		awake = smp_poll_cpu1_mailbox_limit(mbox, mbox_pa, mct_base,
+		                                    I9100_SMP_STEP_C_SHORT_POLL_MAX,
+		                                    &c_short_polls);
+		step_c_polls += c_short_polls;
+
+		/* Sub-step C2: If still asleep, ensure Core 1 is powered on and invoke SMC_CMD_CPU1BOOT (-4). */
+		if (!awake) {
+			uint32_t cur_pmu = smp_r32(pmu_base, I9100_PMU_ARM_CORE1_STATUS);
+			uint32_t smc_ret;
+			if ((cur_pmu & I9100_PMU_CORE_LOCAL_PWR_EN) != I9100_PMU_CORE_LOCAL_PWR_EN) {
+				uint32_t p;
+				smp_w32(pmu_base, I9100_PMU_ARM_CORE1_CONFIG, I9100_PMU_CORE_LOCAL_PWR_EN);
+				smp_dsb();
+				for (p = 0U; p < I9100_SMP_PMU_POLL_MAX; p++) {
+					if ((smp_r32(pmu_base, I9100_PMU_ARM_CORE1_STATUS) &
+					     I9100_PMU_CORE_LOCAL_PWR_EN) == I9100_PMU_CORE_LOCAL_PWR_EN)
+						break;
+				}
+				i9100_smp_diag.pmu_core1_status_after = smp_r32(pmu_base, I9100_PMU_ARM_CORE1_STATUS);
+			}
+			if (ns_va) {
+				smp_w32(ns_va, 0U, tramp_pa);
+				smp_w32(ns_va, I9100_SYSRAM_NS_BOOT_OFF, tramp_pa);
+				smp_dsb();
+				i9100_smp_diag.ns_sysram_readback = smp_r32(ns_va, I9100_SYSRAM_NS_BOOT_OFF);
+			}
+			smp_clean_range((uintptr_t)i9100_smp_cpu1_page, tramp_pa,
+			                I9100_SMP_CPU1_MAILBOX_OFF + sizeof(*mbox));
+			smp_dsb();
+
+			smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_ENTER, I9100_SMC_CMD_CPU1BOOT);
+			i9100_smp_diag.smc_attempted = 1U;
+			smc_ret = smp_exynos_smc(I9100_SMC_CMD_CPU1BOOT, 1U, 0U, 0U);
+			i9100_smp_diag.smc_ret = smc_ret;
+			smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_EXIT, smc_ret);
+
+			smp_signal_cpu1(gic_base);
+			awake = smp_poll_cpu1_mailbox(mbox, mbox_pa, mct_base, &c_smc_polls);
+			step_c_polls += c_smc_polls;
+		}
+		i9100_smp_diag.step_c_polls = step_c_polls;
+	}
+
 	/* Always restore GIC_DIST_CTRL if we temporarily enabled it. */
 	if (gic_base && gic_ctrl_modified) {
 		smp_w32(gic_base, I9100_SMP_GIC_DIST_CTRL, gic_ctrl_before);
 		smp_dsb();
 	}
 
-	i9100_smp_diag.cpu1_poll_loops = step_a_polls + step_b_polls;
+	i9100_smp_diag.cpu1_poll_loops = step_a_polls + step_b_polls + step_c_polls;
 
 	if (awake) {
 		uint32_t magic = mbox->magic;
@@ -593,9 +722,11 @@ void i9100_smp_stage2_wake_cpu1(void)
 		if (magic == I9100_SMP_CPU1_MAGIC) {
 			i9100_smp_diag.active_stage = 2U;
 			i9100_smp_diag.error = I9100_SMP_ERR_NONE;
-			smp_kprintf("i9100 SMP S2: CPU1 awake! hb=%u mpidr=0x%08x actlr=0x%08x stepA=%u stepB=%u pmu_cyc=%u\n",
+			smp_kprintf("i9100 SMP S2: CPU1 awake! hb=%u mpidr=0x%08x actlr=0x%08x stepA=%u stepB=%u stepC=%u pmu_cyc=%u smc=%u(0x%x)\n",
 			            hb, mpidr, actlr, step_a_polls, step_b_polls,
-			            i9100_smp_diag.pmu_power_cycled);
+			            step_c_polls, i9100_smp_diag.pmu_power_cycled,
+			            i9100_smp_diag.smc_attempted,
+			            i9100_smp_diag.smc_ret);
 		} else {
 			i9100_smp_diag.error = I9100_SMP_ERR_CPU1_BAD_MAGIC;
 			smp_kprintf("i9100 SMP S2: CPU1 bad magic=0x%08x hb=%u\n", magic, hb);
@@ -609,10 +740,12 @@ void i9100_smp_stage2_wake_cpu1(void)
 	i9100_smp_diag.cpu1_magic = mbox->magic;
 	i9100_smp_diag.cpu1_heartbeat = mbox->heartbeat;
 	i9100_smp_diag.error = I9100_SMP_ERR_CPU1_WAKE_TIMEOUT;
-	smp_kprintf("i9100 SMP S2: CPU1 wake timeout (sysram=0x%08x rb=0x%08x tramp=0x%08x gic=0x%x->0x%x stepA=%u stepB=%u pmu_cyc=%u)\n",
+	smp_kprintf("i9100 SMP S2: CPU1 wake timeout (sysram=0x%08x rb=0x%08x ns_rb=0x%08x tramp=0x%08x gic=0x%x->0x%x stepA=%u stepB=%u stepC=%u smc=%u(0x%x))\n",
 	            i9100_smp_diag.sysram_pa_used, i9100_smp_diag.sysram_readback, tramp_pa,
+	            i9100_smp_diag.ns_sysram_readback,
 	            i9100_smp_diag.gic_dist_ctrl_before, i9100_smp_diag.gic_dist_ctrl_after,
-	            step_a_polls, step_b_polls, i9100_smp_diag.pmu_power_cycled);
+	            step_a_polls, step_b_polls, step_c_polls,
+	            i9100_smp_diag.smc_attempted, i9100_smp_diag.smc_ret);
 }
 
 #endif /* BOARD_CONFIG_EXYNOS4210_I9100 */

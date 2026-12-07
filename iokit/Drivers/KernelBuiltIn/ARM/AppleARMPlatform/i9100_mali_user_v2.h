@@ -590,7 +590,9 @@ typedef struct i9100_mali_v2_gl_probe_req {
     uint32_t last_set_int_pname;
     uint32_t last_surf_id;
     int32_t  open_kr;
-    uint32_t reserved[3];
+    uint32_t first_unknown_get_int_pname;
+    int32_t  get_int_fail_rc;
+    uint32_t reserved0;
 } i9100_mali_v2_gl_probe_req_t;
 
 typedef struct i9100_mali_v2_gl_probe_reply {

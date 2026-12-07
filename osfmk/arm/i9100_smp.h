@@ -43,7 +43,21 @@ extern "C" {
 #define I9100_SYSRAM_REV10_PA           0x02020000U
 #define I9100_SYSRAM_REV11_PA           0x02025000U
 #define I9100_SYSRAM_NS_PA              0x0203F000U
+#define I9100_SYSRAM_NS_BOOT_OFF        0x0000001CU /* 0x0203F01C (Exynos 4210 TZ CPU1 boot addr) */
 #define I9100_SYSRAM_SIZE               0x00001000U
+
+/* Exynos 4210 Samsung TrustZone SMC_CMD_CPU1BOOT (-4) */
+#define I9100_SMC_CMD_CPU1BOOT          0xFFFFFFFCU
+
+/* Exynos 4210 PMU INFORM6/7 persistent stage markers (survive warm reset into _i9100_previous_boot) */
+#define I9100_SMP_PMU_INFORM_PA         0x10020000U
+#define I9100_SMP_PMU_INFORM_SIZE       0x00001000U
+#define I9100_SMP_PMU_INFORM6_OFF       0x818U
+#define I9100_SMP_PMU_INFORM7_OFF       0x81CU
+#define I9100_SMP_TRACE_PREFIX          0x77660000U
+#define I9100_SMP_TRACE_STAGE_NS_SYSRAM 0x00C1U
+#define I9100_SMP_TRACE_STAGE_SMC_ENTER 0x00C2U
+#define I9100_SMP_TRACE_STAGE_SMC_EXIT  0x00C3U
 
 /* Exynos 4210 GIC Distributor SGI0 -> CPU1 */
 #define I9100_SMP_GIC_DIST_PA           0x10490000U
@@ -59,6 +73,7 @@ extern "C" {
 #define I9100_SMP_MCT_G_CNT_L           0x100U
 #define I9100_SMP_WAKE_TIMEOUT_TICKS    1200000U    /* 50 ms @ 24 MHz */
 #define I9100_SMP_WAKE_POLL_MAX         2000000U    /* Hard loop cap (never hang) */
+#define I9100_SMP_STEP_C_SHORT_POLL_MAX 200000U     /* Short poll after 0x0203F01C before SMC */
 #define I9100_SMP_PMU_POLL_MAX          100000U
 
 /* Little-endian ASCII "SMP1" and CPU1 mailbox magic "SMP2" */
@@ -119,6 +134,11 @@ struct i9100_smp_diag {
 	uint32_t step_a_polls;            /* 0x60: Step A warm wake poll iterations */
 	uint32_t step_b_polls;            /* 0x64: Step B cold PMU wake poll iterations */
 	uint32_t sysram_readback;         /* 0x68: SYSRAM vector readback value */
+	/* Wave 43A: Step C NS SYSRAM (0x0203F01C) + Samsung TZ SMC_CMD_CPU1BOOT (-4) */
+	uint32_t ns_sysram_readback;      /* 0x6C: NS SYSRAM 0x0203F01C readback */
+	uint32_t smc_attempted;           /* 0x70: 1 if SMC_CMD_CPU1BOOT was invoked */
+	uint32_t smc_ret;                 /* 0x74: r0 return value from exynos_smc */
+	uint32_t step_c_polls;            /* 0x78: Step C poll iterations */
 };
 
 extern volatile uint32_t i9100_smp_enabled;
