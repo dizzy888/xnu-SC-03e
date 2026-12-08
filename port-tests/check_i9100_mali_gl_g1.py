@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 77536
-EXPECTED_BLOB_SHA256 = "a37d8051dd369e0fd286ca908b9b417885bf0587f57a8a2461c1c1cff8d6bac4"
+EXPECTED_BLOB_SIZE = 77572
+EXPECTED_BLOB_SHA256 = "1281f2d226483a6b566abe91636a9391e3b252e686c32388aca84e60de50d756"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 77536U);
+    assert(drv != NULL && drv_len == 77572U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 77536U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 77572U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
     assert(i9100_mali_gl_shim_diag.recover_ok == 0U);
     assert(i9100_mali_gl_shim_diag.recover_fail == 0U);
@@ -720,6 +720,12 @@ def verify_sources_and_blob():
     assert "struct i9100_mali_quad_desc qds[I9100_MALI_V2_MAX_QUADS+1U];" in mali_cpp
     assert "i9100_mali_emit_quad_batch(fb.width,fb.height,qds,qBase+req->quad_count,&addrs,&qout)" in mali_cpp
 
+    # 12. Wave 81B regressions: Never reuse user_released/quarantined zombie BO slots
+    #     during BO_OP_IMPORT_IOSURFACE recovery, and reap dead unpinned BO slots.
+    assert "bool IOS7I9100Mali::isV2BoLiveLocked(uint32_t handle) const" in mali_cpp
+    assert "void IOS7I9100Mali::reapDeadV2BoSlotsLocked(void)" in mali_cpp
+    assert "isV2BoLiveLocked(v2BoHandles[i])" in mali_cpp
+
 def main():
     verify_sources_and_blob()
     with tempfile.TemporaryDirectory() as td:
@@ -743,7 +749,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77536B blob + Wave 55B..80B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77572B blob + Wave 55B..81B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

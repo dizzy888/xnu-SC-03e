@@ -83,6 +83,8 @@ class IOS7I9100Mali : public IOService {
  void initV2Locked(void);
  uint32_t allocV2GpuVaLocked(uint32_t allocBytes);
  int findV2BoSlotLocked(uint32_t handle) const;
+ bool isV2BoLiveLocked(uint32_t handle) const;
+ void reapDeadV2BoSlotsLocked(void);
 public:
  virtual bool init(void);
  virtual bool start(IOService *);
@@ -193,6 +195,42 @@ int IOS7I9100Mali::findV2BoSlotLocked(uint32_t handle) const
   if(v2BoHandles[i]==handle && (v2BoDescs[i] || v2BoImported[i]))return (int)i;
  }
  return -1;
+}
+bool IOS7I9100Mali::isV2BoLiveLocked(uint32_t handle) const
+{
+ if(!handle)return false;
+ for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
+  const struct i9100_mali_bo_entry *bo=&v2BoTable.bos[i];
+  if(bo->in_use && bo->handle==handle)
+   return (!bo->user_released && !bo->quarantined);
+ }
+ return false;
+}
+void IOS7I9100Mali::reapDeadV2BoSlotsLocked(void)
+{
+ for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
+  uint32_t h=v2BoHandles[i];
+  if(!h)continue;
+  bool inTable=false;
+  for(unsigned j=0;j<I9100_MALI_MAX_BOS;j++){
+   if(v2BoTable.bos[j].in_use && v2BoTable.bos[j].handle==h){
+    inTable=true;
+    break;
+   }
+  }
+  if(!inTable){
+   if(v2BoDescs[i]){
+    v2BoDescs[i]->complete(kIODirectionInOut);
+    v2BoDescs[i]->release();
+    v2BoDescs[i]=0;
+   }
+   v2BoHandles[i]=0;v2BoWidths[i]=0;v2BoHeights[i]=0;
+   v2BoStrides[i]=0;v2BoPhys[i]=0;v2BoGpuVas[i]=0;
+   v2BoSurfaceIds[i]=0;v2BoAllocBytes[i]=0;
+   v2BoImported[i]=false;v2BoScanoutNc[i]=false;
+   v2BoImportRefs[i]=0;
+  }
+ }
 }
 bool IOS7I9100Mali::start(IOService *provider)
 {
@@ -511,6 +549,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   rep->status=I9100_MALI_V2_ERR_QUARANTINED;IOLockUnlock(submitLock);return kIOReturnSuccess;
  }
  if(req->op==I9100_MALI_BO_OP_CREATE){
+  reapDeadV2BoSlotsLocked();
   int slot=-1;
   for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
    if(!v2BoHandles[i]){slot=(int)i;break;}
@@ -559,6 +598,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   i9100_mali_gl_shim_diag.bo_create_ok++;
   rep->stride=req->stride;rep->size_bytes=allocBytes;
  }else if(req->op==I9100_MALI_BO_OP_IMPORT_IOSURFACE){
+  reapDeadV2BoSlotsLocked();
   /* Wave 77B: Allow userspace post-destroy recovery to import the kernel's live
    * active scanout surface without guessing stale IOSurfaceIDs. */
   bool isActiveScanoutReq=(req->bo_handle==I9100_MALI_SURFACE_ID_ACTIVE_SCANOUT);
@@ -580,10 +620,14 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
    }
   }
   /* Reuse already-imported IOSurface BO slot to avoid exhausting the 64-BO table
-   * across double/triple-buffered frames. */
+   * across double/triple-buffered frames.
+   * Wave 81B: Never reuse a zombie BO whose v2BoTable entry is user_released or
+   * quarantined (e.g. scanout BO still pinned in v2Bridge after sleep teardown),
+   * which otherwise causes handleV2BindScanout / i9100_mali_job_begin to fail -7! */
   for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
    if(v2BoImported[i] && v2BoHandles[i] && v2BoSurfaceIds[i]==targetSid &&
-      v2BoWidths[i]==targetW && v2BoHeights[i]==targetH && v2BoStrides[i]==targetStride){
+      v2BoWidths[i]==targetW && v2BoHeights[i]==targetH && v2BoStrides[i]==targetStride &&
+      isV2BoLiveLocked(v2BoHandles[i])){
     if((req->flags & I9100_MALI_BO_FLAG_IOSURFACE_SCANOUT) && !v2BoScanoutNc[i]){
      const uint32_t kMaxTmp=4096U;
      uint32_t *tmpPas=(uint32_t *)IOMalloc(kMaxTmp*sizeof(uint32_t));
