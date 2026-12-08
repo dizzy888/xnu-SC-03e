@@ -1629,6 +1629,16 @@ void pmap_set_cache_attributes(ppnum_t pn, unsigned int cacheattr)
             arm_dcache_wbinv_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
         }
         pmap_update_cache_attributes_locked(pn, attributes);
+        /* Wave 74B: Post-TLB-shootdown D-cache clean+invalidate closes the SMP
+         * race window where the peer CPU dirties a cached line after the pre-BBM
+         * wbinv and before i9100_pte_set_cache() invalidates the old WBWA PTE. */
+        if (__builtin_expect(i9100_pl310_enabled != 0U, 0)) {
+            arm_dcache_wb_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
+            i9100_pl310_clean_inv_range((uint32_t)pn << PAGE_SHIFT, PAGE_SIZE);
+            arm_dcache_wbinv_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
+        } else {
+            arm_dcache_wbinv_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
+        }
     }
     if ((attributes & ~I9100_L2_SHAREABLE) == I9100_L2_NORMAL_NC)
         phys_attribute_set(pn, PMAP_OSPTE_TYPE_NOCACHE);

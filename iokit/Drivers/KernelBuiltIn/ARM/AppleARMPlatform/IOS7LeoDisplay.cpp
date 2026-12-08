@@ -385,6 +385,12 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
             }
         }
     }
+    /* Wave 74B: Never flip a userBuffer (non-page-aligned user heap) IOSurface
+     * to Normal NC or allow it to be imported as a scanout/render target. */
+    if (matchedOff && matchedOff->preparedUserBuffer && mark_scanout_nc) {
+        IOLockUnlock(primaryLock);
+        return 0;
+    }
     if (targetPixels && targetAlloc) {
         uint32_t p = 0;
         uint32_t firstPa = 0;
@@ -458,19 +464,26 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
             }
         }
         if (pagesOk && p > 0U) {
-            if (mark_scanout_nc && matchedOff) {
-                matchedOff->scanoutNonCacheable = true;
-                if (!matchedOff->scanoutPhysical)
-                    matchedOff->scanoutPhysical = firstPa;
+            bool preparedOk = true;
+            if (out_retained_desc) {
+                if (targetPixels->prepare(kIODirectionInOut) != kIOReturnSuccess)
+                    preparedOk = false;
             }
-            *out_page_count = p;
-            if (out_width) *out_width = targetW;
-            if (out_height) *out_height = targetH;
-            if (out_stride) *out_stride = targetRow;
-            if (out_alloc_bytes) *out_alloc_bytes = targetAlloc;
-            if (out_phys_base) *out_phys_base = firstPa;
-            if (out_retained_desc) { targetPixels->retain(); *out_retained_desc = targetPixels; }
-            ok = 1;
+            if (preparedOk) {
+                if (mark_scanout_nc && matchedOff) {
+                    matchedOff->scanoutNonCacheable = true;
+                    if (!matchedOff->scanoutPhysical)
+                        matchedOff->scanoutPhysical = firstPa;
+                }
+                *out_page_count = p;
+                if (out_width) *out_width = targetW;
+                if (out_height) *out_height = targetH;
+                if (out_stride) *out_stride = targetRow;
+                if (out_alloc_bytes) *out_alloc_bytes = targetAlloc;
+                if (out_phys_base) *out_phys_base = firstPa;
+                if (out_retained_desc) { targetPixels->retain(); *out_retained_desc = targetPixels; }
+                ok = 1;
+            }
         }
     }
     IOLockUnlock(primaryLock);

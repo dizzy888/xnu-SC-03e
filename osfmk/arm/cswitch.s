@@ -88,6 +88,9 @@ EnterARM(Switch_context)
 
     ldr     r3, [r2, MACHINE_THREAD_CTHREAD_SELF]
     mcr     p15, 0, r3, c13, c0, 3
+#ifdef _ARM_ARCH_7
+    isb
+#endif
 
     /* Load registers and go. */
     ldr     r3, [r2, TH_PCB_ISS]
@@ -121,6 +124,9 @@ EnterARM(machine_load_context)
     /* Set cthread value */
     ldr     r1, [r0, MACHINE_THREAD_CTHREAD_SELF]
     mcr     p15, 0, r1, c13, c0, 3
+#ifdef _ARM_ARCH_7
+    isb
+#endif
 
     /* Load registers and go. */
     ldr     r3, [r0, TH_PCB_ISS]

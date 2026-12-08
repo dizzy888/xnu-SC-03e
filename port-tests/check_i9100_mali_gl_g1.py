@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 60136
-EXPECTED_BLOB_SHA256 = "e944912ea697cb2b991010df4f9ce25e416f48139d29407b7038468329f602bd"
+EXPECTED_BLOB_SIZE = 76724
+EXPECTED_BLOB_SHA256 = "6266d5a5740105f19e541791be52369b591c888b692088a9e54d7d4e0557d85d"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 60136U);
+    assert(drv != NULL && drv_len == 76724U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 60136U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 76724U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
 }
 
@@ -668,6 +668,24 @@ def verify_sources_and_blob():
     cache_pol = (ROOT / "osfmk/arm/i9100_cache_policy.h").read_text(encoding="utf-8")
     assert "I9100_L2_NORMAL_WBWA | s_bit" in cache_pol
 
+    # 6. Wave 74B regressions: userBuffer scanout NC guard + prepare() wiring, RO source tex MMU,
+    #    RO dst submit rejection, clientClose BO release, post-BBM D-cache wbinv, TPIDRURO isb + clrex.
+    assert "if (matchedOff && matchedOff->preparedUserBuffer && mark_scanout_nc)" in disp
+    assert "targetPixels->prepare(kIODirectionInOut) != kIOReturnSuccess" in disp
+    assert "I9100_MALI_VM_RO_UNCACHED" in mali_cpp
+    assert "if(dstSlot<0 || (v2BoImported[dstSlot] && !v2BoScanoutNc[dstSlot]))" in mali_cpp
+    assert "Wave 74B: Release lingering BOs & unmap Mali MMU when last client exits." in mali_cpp
+    assert "if(!v2BoImported[slot])v2BoDescs[slot]->complete" not in mali_cpp
+
+    pmap_c = (ROOT / "osfmk/arm/pmap.c").read_text(encoding="utf-8")
+    assert "Wave 74B: Post-TLB-shootdown D-cache clean+invalidate" in pmap_c
+    cswitch_s = (ROOT / "osfmk/arm/cswitch.s").read_text(encoding="utf-8")
+    assert "mcr     p15, 0, r3, c13, c0, 3\n#ifdef _ARM_ARCH_7\n    isb" in cswitch_s
+    assert "mcr     p15, 0, r1, c13, c0, 3\n#ifdef _ARM_ARCH_7\n    isb" in cswitch_s
+    pcb_c = (ROOT / "osfmk/arm/pcb.c").read_text(encoding="utf-8")
+    assert 'mcr p15, 0, %0, c13, c0, 3\\n\\tisb' in pcb_c
+    assert '__asm__ __volatile__("clrex" ::: "memory");' in pcb_c
+
 def main():
     verify_sources_and_blob()
     with tempfile.TemporaryDirectory() as td:
@@ -691,7 +709,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 60136B blob + Wave 55B..73B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 76724B blob + Wave 55B..74B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

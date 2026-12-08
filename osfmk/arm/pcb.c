@@ -84,7 +84,11 @@ static void save_vfp_context(thread_t thread);
  */
 void arm_set_threadpid_user_readonly(uint32_t * address)
 {
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    __asm__ __volatile__("mcr p15, 0, %0, c13, c0, 3\n\tisb"::"r"(address):"memory");
+#else
     __asm__ __volatile__("mcr p15, 0, %0, c13, c0, 3"::"r"(address));
+#endif
 
     return;
 }
@@ -282,6 +286,9 @@ void machine_stack_handoff(thread_t old, thread_t new)
     }
 
     machine_set_current_thread(new);
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    __asm__ __volatile__("clrex" ::: "memory");
+#endif
 
     return;
 }
