@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Wave 84B host regression (ASan/UBSan): verify IOS7LeoDisplay offscreenHeapBytes
+"""Wave 84B + Wave 85B host regression (ASan/UBSan): verify IOS7LeoDisplay offscreenHeapBytes
 accounting for Mali ZC-bound swapchain surfaces across sleep/wake teardown,
 gI9100DisplayReleaseFence invocation outside primaryLock, Retina 720x1200 48 MiB
-displayBudget headroom, and post-wake SwapWait(0, 0x80000003, 0) idle semantics."""
+displayBudget headroom, reclaimable inactive+speculative memory-room accounting
+(solving Wave 85A post-wake IOSurfaceCreate stall when UBC cache reduces strictly-free
+pages below 256 MiB), optional IOSurfaceBufferTileMode XML key acceptance, and
+post-wake SwapWait(0, 0x80000003|2, 0) idle semantics."""
 import subprocess
 import tempfile
 from pathlib import Path
@@ -38,6 +41,10 @@ static int primaryLockHeld = 0;
 static uint32_t releaseFenceCalls = 0;
 static uint32_t lastReleasedSid = 0;
 static uint64_t lastReleasedFence = 0;
+static uint32_t g_vm_free = 180000U;
+static uint32_t g_vm_inactive = 0U;
+static uint32_t g_vm_speculative = 0U;
+static uint32_t g_vm_reserved = 512U, g_vm_target = 512U;
 
 static void mock_release_fence(uint32_t sid, uint64_t fence) {
     /* Must be invoked strictly OUTSIDE primaryLock to prevent lock inversion with submitLock */
@@ -47,22 +54,49 @@ static void mock_release_fence(uint32_t sid, uint64_t fence) {
     lastReleasedFence = fence;
 }
 
-static uint32_t compute_budget(uint32_t offscreenPixelBytes, uint64_t sane_size, uint64_t freePages) {
+static uint64_t available_pages_i9100(void) {
+    return (uint64_t)g_vm_free + (uint64_t)g_vm_inactive + (uint64_t)g_vm_speculative;
+}
+
+static uint64_t guard_pages_i9100(uint64_t managed) {
+    return (managed >> 4) + (uint64_t)g_vm_reserved + (uint64_t)g_vm_target;
+}
+
+static bool memory_room_i9100(uint64_t sane_size, uint32_t additional) {
     uint64_t managed = sane_size >> 12;
-    uint64_t guard = (managed >> 2) + 1024ULL;
-    assert(freePages > guard);
+    uint64_t avail = available_pages_i9100();
+    uint64_t guard = guard_pages_i9100(managed);
+    uint64_t pages = ((uint64_t)primaryBytes + 4096U + offscreenHeapBytes + additional + 65536U + 4095U) >> 12;
+    return managed && pages <= (managed >> 3) && avail >= guard &&
+           ((uint64_t)additional + 4095U) / 4096U <= (avail - guard) / 2U;
+}
+
+static bool memory_room_legacy(uint64_t sane_size, uint32_t additional) {
+    uint64_t managed = sane_size >> 12;
+    uint64_t freePages = g_vm_free;
+    uint64_t guard = (managed >> 2) + (uint64_t)g_vm_reserved + (uint64_t)g_vm_target;
+    uint64_t pages = ((uint64_t)primaryBytes + 4096U + offscreenHeapBytes + additional + 65536U + 4095U) >> 12;
+    return managed && pages <= (managed >> 3) && freePages >= guard &&
+           ((uint64_t)additional + 4095U) / 4096U <= (freePages - guard) / 2U;
+}
+
+static uint32_t compute_budget(uint32_t offscreenPixelBytes, uint64_t sane_size) {
+    uint64_t managed = sane_size >> 12;
+    uint64_t avail = available_pages_i9100();
+    uint64_t guard = guard_pages_i9100(managed);
+    assert(avail > guard);
     uint64_t budget = (managed >> 3) * 4096U;
-    uint64_t available = ((freePages - guard) / 2U) * 4096U;
+    uint64_t available = ((avail - guard) / 2U) * 4096U;
     uint64_t maxBudget = (offscreenPixelBytes > 1920U * 800U) ? (48U * 1024U * 1024U) : (16U * 1024U * 1024U);
     if (budget > available) budget = available;
     if (budget > maxBudget) budget = maxBudget;
     return (uint32_t)budget;
 }
 
-static uint32_t create_surface(uint32_t allocSize) {
+static uint32_t create_surface(uint64_t sane_size, uint32_t allocSize) {
     uint32_t charge = ((allocSize + 4095U) & ~4095U) + 4096U;
     uint64_t total = (uint64_t)primaryBytes + 4096U + offscreenHeapBytes + charge + 65536U;
-    if (total > displayBudget) return 0;
+    if (total > displayBudget || !memory_room_i9100(sane_size, charge)) return 0;
     primaryLockHeld = 1;
     for (unsigned i = 0; i < MAX_OFFSCREEN; ++i) {
         if (offscreenSurfaces[i].id) continue;
@@ -147,29 +181,37 @@ static void present_surface(uint32_t id) {
     if (releasedZcID) mock_release_fence(releasedZcID, releasedZcFence);
 }
 
-static int swap_wait_initial_fence_i9100(uint32_t nextTx, uint32_t activeTx) {
+static int swap_wait_initial_fence_i9100(uint32_t nextTx, uint32_t activeTx, uint64_t options) {
     (void)nextTx;
+    if (options != 0x80000003ULL && options != 2ULL) return -2;
     return (activeTx == 0U) ? 0 : -1;
 }
 
+static bool xml_key_count_accepted(unsigned count, bool hasTileMode) {
+    return (count == 9U) || (count == 10U && hasTileMode);
+}
+
 int main(void) {
+    const uint64_t sane_size = 1071644672ULL; /* Exact GT-I9100 1022 MiB */
+
     /* 1. Retina 720x1200 budget = 48 MiB on 1 GiB RAM; 480x800 stays 16 MiB */
-    uint32_t b480 = compute_budget(1920U * 800U, 1024ULL * 1024 * 1024, 180000ULL);
-    uint32_t b720 = compute_budget(2880U * 1200U, 1024ULL * 1024 * 1024, 180000ULL);
+    g_vm_free = 180000U; g_vm_inactive = 0U; g_vm_speculative = 0U;
+    uint32_t b480 = compute_budget(1920U * 800U, sane_size);
+    uint32_t b720 = compute_budget(2880U * 1200U, sane_size);
     assert(b480 == 16U * 1024U * 1024U);
     assert(b720 == 48U * 1024U * 1024U);
     displayBudget = b720;
 
     /* 2. Simulate SpringBoard UI layers (2x 720x1200) + 10 sleep/wake cycles of 3x swapchain ZC surfaces */
-    uint32_t ui1 = create_surface(2880U * 1200U);
-    uint32_t ui2 = create_surface(2880U * 1200U);
+    uint32_t ui1 = create_surface(sane_size, 2880U * 1200U);
+    uint32_t ui2 = create_surface(sane_size, 2880U * 1200U);
     assert(ui1 != 0 && ui2 != 0);
     uint32_t baselineHeap = offscreenHeapBytes;
 
     for (unsigned cycle = 0; cycle < 10; ++cycle) {
-        uint32_t s0 = create_surface(2880U * 1200U);
-        uint32_t s1 = create_surface(2880U * 1200U);
-        uint32_t s2 = create_surface(2880U * 1200U);
+        uint32_t s0 = create_surface(sane_size, 2880U * 1200U);
+        uint32_t s1 = create_surface(sane_size, 2880U * 1200U);
+        uint32_t s2 = create_surface(sane_size, 2880U * 1200U);
         assert(s0 != 0 && s1 != 0 && s2 != 0);
         bind_zc(s0, 0x50000000U + cycle * 0x100000U, cycle * 3U + 1U);
         bind_zc(s1, 0x51000000U + cycle * 0x100000U, cycle * 3U + 2U);
@@ -193,11 +235,44 @@ int main(void) {
     release_offscreen(ui2);
     assert(offscreenHeapBytes == 0U);
 
-    /* 3. Post-wake SwapWait(tx=0, options=0x80000003, timeout=0) succeeds when activeTx==0 even if nextTx>0 */
-    assert(swap_wait_initial_fence_i9100(80U, 0U) == 0);
-    assert(swap_wait_initial_fence_i9100(80U, 80U) != 0);
+    /* 3. Wave 85B: Post-wake UBC cache pressure (free=32 MiB < old 256 MiB guard,
+     *    inactive=400 MiB, speculative=80 MiB): legacy check FAILS, Wave 85B PASSES */
+    g_vm_free = 8000U;
+    g_vm_inactive = 100000U;
+    g_vm_speculative = 20000U;
+    uint32_t fullCharge = ((2880U * 1200U + 4095U) & ~4095U) + 4096U;
+    assert(!memory_room_legacy(sane_size, fullCharge));
+    assert(memory_room_i9100(sane_size, fullCharge));
+    uint32_t pw0 = create_surface(sane_size, 2880U * 1200U);
+    uint32_t pw1 = create_surface(sane_size, 2880U * 1200U);
+    uint32_t pw2 = create_surface(sane_size, 2880U * 1200U);
+    assert(pw0 != 0 && pw1 != 0 && pw2 != 0);
+    release_offscreen(pw0);
+    release_offscreen(pw1);
+    release_offscreen(pw2);
+    assert(offscreenHeapBytes == 0U);
 
-    printf("PASS_WAVE84B_SURFACE_BUDGET\n");
+    /* 4. Wave 85B: True OOM (total reclaimable+free = 56 MiB < ~68 MiB guard) MUST still reject */
+    g_vm_free = 4000U;
+    g_vm_inactive = 8000U;
+    g_vm_speculative = 2000U;
+    assert(!memory_room_i9100(sane_size, fullCharge));
+    assert(create_surface(sane_size, 2880U * 1200U) == 0U);
+
+    /* 5. Wave 85B: Optional IOSurfaceBufferTileMode (10th XML key) accepted; unknown 10th key rejected */
+    assert(xml_key_count_accepted(9U, false));
+    assert(xml_key_count_accepted(10U, true));
+    assert(!xml_key_count_accepted(10U, false));
+    assert(!xml_key_count_accepted(11U, true));
+
+    /* 6. Post-wake SwapWait(tx=0, options=0x80000003 or 2, timeout=0) succeeds when activeTx==0 */
+    assert(swap_wait_initial_fence_i9100(80U, 0U, 0x80000003ULL) == 0);
+    assert(swap_wait_initial_fence_i9100(80U, 0U, 2ULL) == 0);
+    assert(swap_wait_initial_fence_i9100(80U, 80U, 0x80000003ULL) == -1);
+    assert(swap_wait_initial_fence_i9100(80U, 80U, 2ULL) == -1);
+    assert(swap_wait_initial_fence_i9100(80U, 0U, 3ULL) == -2);
+
+    printf("PASS_WAVE85B_SURFACE_BUDGET\n");
     return 0;
 }
 '''
@@ -210,6 +285,12 @@ def main():
     assert "if (releasedZcID && gI9100DisplayReleaseFence)" in src_text
     assert "bool idle = !activeTransaction;" in src_text
     assert "uint64_t maxBudget=(offscreenPixelBytes>1920U*800U)?(48U*1024U*1024U):(16U*1024U*1024U);" in src_text
+    assert "extern unsigned int vm_page_inactive_count,vm_page_speculative_count;" in src_text
+    assert "ios7leo_available_pages()" in src_text
+    assert "ios7leo_memory_guard_pages(" in src_text
+    assert "IOSurfaceBufferTileMode" in src_text
+    assert "(options == 0x80000003ULL || options == 2ULL)" in src_text
+    assert "volatile uint32_t i9100_display_surface_diag[16]" in src_text
 
     with tempfile.TemporaryDirectory() as td:
         cfile = Path(td) / "test_budget.c"
@@ -221,8 +302,8 @@ def main():
             check=True,
         )
         res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
-        assert "PASS_WAVE84B_SURFACE_BUDGET" in res.stdout, res.stdout
-    print("PASS check_i9100_display_surface_budget: Wave 84B ZC releaseOffscreen budget accounting + lock-free bridge fence release + Retina 720 48MiB displayBudget + post-wake SwapWait idle verified (ASan/UBSan)")
+        assert "PASS_WAVE85B_SURFACE_BUDGET" in res.stdout, res.stdout
+    print("PASS check_i9100_display_surface_budget: Wave 84B+85B ZC budget + reclaimable inactive/speculative memroom + OOM guard + IOSurfaceBufferTileMode + SwapWait(0,2,0) verified (ASan/UBSan)")
 
 if __name__ == "__main__":
     main()

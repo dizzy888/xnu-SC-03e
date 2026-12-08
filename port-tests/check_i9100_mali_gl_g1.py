@@ -733,6 +733,14 @@ def verify_sources_and_blob():
     assert "uint64_t maxBudget=(offscreenPixelBytes>1920U*800U)?(48U*1024U*1024U):(16U*1024U*1024U);" in disp
     assert "bool idle = !activeTransaction;" in disp
 
+    # 14. Wave 85B regressions: reclaimable inactive+speculative pages in ios7leo_memory_room
+    #     & createSurface, optional IOSurfaceBufferTileMode XML key, SwapWait(0, 2, 0),
+    #     and live i9100_display_surface_diag[16] telemetry.
+    assert "static uint64_t ios7leo_available_pages(void)" in disp
+    assert "IOSurfaceBufferTileMode" in disp
+    assert "(options == 0x80000003ULL || options == 2ULL)" in disp
+    assert "volatile uint32_t i9100_display_surface_diag[16]" in disp
+
 def main():
     verify_sources_and_blob()
     with tempfile.TemporaryDirectory() as td:
@@ -756,7 +764,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77572B blob + Wave 55B..84B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77572B blob + Wave 55B..85B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

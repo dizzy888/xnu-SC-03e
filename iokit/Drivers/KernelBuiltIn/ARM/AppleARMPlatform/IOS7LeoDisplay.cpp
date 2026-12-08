@@ -94,6 +94,7 @@ extern "C" {
 extern void task_reference(task_t);
 extern void task_deallocate(task_t);
 extern unsigned int vm_page_free_count,vm_page_free_reserved,vm_page_free_target;
+extern unsigned int vm_page_inactive_count,vm_page_speculative_count;
 /* Exact naked-send-right API: osfmk/ipc/ipc_port.h442 / ipc_port.c1107.
  * mach/port.h makes mach_port_t and ipc_port_t the same kernel pointer type. */
 extern ipc_port_t ipc_port_copy_send(ipc_port_t);
@@ -579,10 +580,36 @@ extern "C" void ios7leo_primary_observe(LeoDisplayObservation *out)
  IOLockUnlock(primaryLock);
 }
 static uint32_t offscreenPixelBytes = 1536000U;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+extern "C" volatile uint32_t i9100_display_surface_diag[16];
+volatile uint32_t i9100_display_surface_diag[16] = {0};
+/* [0]=create_ok, [1]=fail_xml, [2]=fail_budget, [3]=fail_memroom,
+ * [4]=fail_alloc, [5]=fail_map, [6]=release_ok, [7]=offscreen_heap_bytes,
+ * [8]=display_budget, [9]=swap_present_ok, [10]=swap_noop_ok, [11]=swap_err,
+ * [12]=last_free_pages, [13]=last_avail_pages, [14]=fail_post_memroom, [15]=last_create_id */
+static uint64_t ios7leo_available_pages(void)
+{
+ return (uint64_t)vm_page_free_count +
+        (uint64_t)vm_page_inactive_count +
+        (uint64_t)vm_page_speculative_count;
+}
+static uint64_t ios7leo_memory_guard_pages(uint64_t managed)
+{
+ return (managed >> 4) + (uint64_t)vm_page_free_reserved + vm_page_free_target;
+}
+#endif
 static bool ios7leo_memory_room(uint32_t additional)
 {
- uint64_t managed=sane_size>>12,freePages=vm_page_free_count;
+ uint64_t managed=sane_size>>12;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+ uint64_t freePages=ios7leo_available_pages();
+ uint64_t guard=ios7leo_memory_guard_pages(managed);
+ i9100_display_surface_diag[12]=vm_page_free_count;
+ i9100_display_surface_diag[13]=(freePages>UINT32_MAX)?UINT32_MAX:(uint32_t)freePages;
+#else
+ uint64_t freePages=vm_page_free_count;
  uint64_t guard=(managed>>2)+(uint64_t)vm_page_free_reserved+vm_page_free_target;
+#endif
  uint64_t pages=((uint64_t)primaryBytes+4096U+offscreenHeapBytes+additional+65536U+4095U)>>12;
  return managed && pages<=(managed>>3) && freePages>=guard &&
   ((uint64_t)additional+4095U)/4096U<=(freePages-guard)/2U;
@@ -625,7 +652,9 @@ static bool ios7lab_surface_xml_geometry(const void *bytes, unsigned length,
     OSObject *root = OSUnserializeXML(xml);
     OSDictionary *dict = OSDynamicCast(OSDictionary, root);
     bool valid = false;
-    if (dict && dict->getCount() == 9) {
+    unsigned count = dict ? dict->getCount() : 0;
+    bool hasTileMode = dict && (dict->getObject("IOSurfaceBufferTileMode") != 0);
+    if (dict && (count == 9 || (count == 10 && hasTileMode))) {
         IOS7LabSimpleSurfaceRequest input = {0,0,0,0,0,0,0,0};
         uint32_t cache = 0;
         OSString *region = OSDynamicCast(OSString, dict->getObject("IOSurfaceMemoryRegion"));
@@ -703,7 +732,12 @@ static bool ios7lab_primary_ready(void)
         kIODirectionInOut | kIOMemoryKernelUserShared,4096,4096);
     IOMemoryMap *kernel = pixels ? pixels->map(kIOMapCopybackCache) : 0;
     if (!pixels || !control || !kernel || !kernel->getAddress() || !control->getBytesNoCopy() ||
-        (uint64_t)vm_page_free_count < (sane_size>>14)+(uint64_t)vm_page_free_reserved+vm_page_free_target) {
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        ios7leo_available_pages() < ios7leo_memory_guard_pages(sane_size>>12)
+#else
+        (uint64_t)vm_page_free_count < (sane_size>>14)+(uint64_t)vm_page_free_reserved+vm_page_free_target
+#endif
+       ) {
         if(kernel)kernel->release();if(pixels)pixels->release();if(control)control->release();
         IOLockUnlock(primaryLock);return false;
     }
@@ -945,6 +979,8 @@ void IOS7LabSurfaceClient::releaseOffscreen(unsigned index)
                 offscreenHeapBytes -= surface->chargedBytes;
             else
                 offscreenHeapBytes = 0;
+            i9100_display_surface_diag[6]++;
+            i9100_display_surface_diag[7] = offscreenHeapBytes;
 #else
             if (!surface->scanoutPhysical) offscreenHeapBytes -= surface->chargedBytes;
 #endif
@@ -1046,8 +1082,10 @@ IOReturn IOS7LabSurfaceClient::createOffscreen(IOExternalMethodArguments *args)
 
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     IOS7LabSimpleSurfaceRequest geometry;
-    if (!ios7lab_surface_xml_geometry(args->structureInput, args->structureInputSize, &geometry))
+    if (!ios7lab_surface_xml_geometry(args->structureInput, args->structureInputSize, &geometry)) {
+        i9100_display_surface_diag[1]++;
         return kIOReturnUnsupported;
+    }
 #else
     if (args->structureInputSize != sizeof(ios7lab_fullscreen_surface_request) ||
         memcmp(args->structureInput, ios7lab_fullscreen_surface_request,
@@ -1084,9 +1122,20 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
     uint64_t covered=(uint64_t)(userBuffer?(geometry->memoryAddressLow&4095U):0U)+geometry->allocationSize;
     uint32_t charge=(uint32_t)((covered+4095U)&~4095ULL)+4096U;
     uint64_t total=(uint64_t)primaryBytes+4096U+offscreenHeapBytes+charge+65536U;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    if (total > displayBudget) {
+        i9100_display_surface_diag[2]++;
+        IOLockUnlock(primaryLock);return kIOReturnNoMemory;
+    }
+    if (!ios7leo_memory_room(charge)) {
+        i9100_display_surface_diag[3]++;
+        IOLockUnlock(primaryLock);return kIOReturnNoMemory;
+    }
+#else
     if (total > displayBudget || !ios7leo_memory_room(charge)) {
         IOLockUnlock(primaryLock);return kIOReturnNoMemory;
     }
+#endif
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
         if (offscreenSurfaces[i].id) continue;
         IOMemoryDescriptor *pixels = userBuffer ? IOMemoryDescriptor::withAddressRange(
@@ -1103,9 +1152,23 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
         }
         IOMemoryMap *kernelPixels = pixels ? pixels->map(kIOMapCopybackCache) : 0;
         IOMemoryMap *kernelControl = control ? control->map(kIOMapCopybackCache) : 0;
-        if (!pixels || !control || !kernelPixels || !kernelControl ||
-            !kernelPixels->getAddress() || !kernelControl->getAddress() ||
-            (uint64_t)vm_page_free_count < (sane_size>>14)+(uint64_t)vm_page_free_reserved+vm_page_free_target) {
+        bool allocBad = (!pixels || !control || !kernelPixels || !kernelControl ||
+            !kernelPixels->getAddress() || !kernelControl->getAddress());
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        bool roomBad = (!allocBad &&
+            ios7leo_available_pages() < ios7leo_memory_guard_pages(sane_size>>12));
+        if (allocBad) i9100_display_surface_diag[4]++;
+        if (roomBad) {
+            i9100_display_surface_diag[12] = vm_page_free_count;
+            uint64_t ap = ios7leo_available_pages();
+            i9100_display_surface_diag[13] = (ap > UINT32_MAX) ? UINT32_MAX : (uint32_t)ap;
+            i9100_display_surface_diag[14]++;
+        }
+#else
+        bool roomBad = (!allocBad &&
+            (uint64_t)vm_page_free_count < (sane_size>>14)+(uint64_t)vm_page_free_reserved+vm_page_free_target);
+#endif
+        if (allocBad || roomBad) {
             if (kernelPixels) kernelPixels->release();
             if (kernelControl) kernelControl->release();
             if (pixels) {
@@ -1138,6 +1201,11 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
         offscreenSurfaces[i].kernelPixels = kernelPixels;
         offscreenSurfaces[i].kernelControl = kernelControl;
         offscreenHeapBytes += charge;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        i9100_display_surface_diag[0]++;
+        i9100_display_surface_diag[7] = offscreenHeapBytes;
+        i9100_display_surface_diag[15] = id;
+#endif
         if (userBuffer)
             IOLog("IOS7LAB surface wraps client image id=%u width=%u height=%u row=%u bytes=%u\n",
                   id, geometry->width, geometry->height, geometry->bytesPerRow, geometry->allocationSize);
@@ -1149,6 +1217,9 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
     }
     IOReturn result = describeOffscreen(id, args, false);
     if (result != kIOReturnSuccess) {
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        i9100_display_surface_diag[5]++;
+#endif
         for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i)
             if (offscreenMaps[i].id == id) { releaseOffscreen(i); break; }
     }
@@ -2057,6 +2128,9 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
                       transaction, surface, words[67], words[68], words[13], words[14], words[53], words[54]);
             noteSwapMetadata(metadataReason, originalLayout ? 0xfU : 0x7U, metadataMismatch, words, args,
                 metadataBegin, 0, mach_absolute_time(), kIOReturnUnsupported);
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+            i9100_display_surface_diag[11]++;
+#endif
             return kIOReturnUnsupported;
         }
         if (ios6NoopCommit) {
@@ -2071,6 +2145,9 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
             noteSwapMetadata(IOS7LabSwapMetaCompleted, 0x7fU, 0xffffffffU, words, args,
                 metadataBegin, metadataBegin, metadataEnd, kIOReturnSuccess);
             note->reason = IOS7LabSwapMetaCompleted;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+            i9100_display_surface_diag[10]++;
+#endif
             return kIOReturnSuccess;
         }
         uint64_t metadataBackendBegin = mach_absolute_time();
@@ -2081,6 +2158,9 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
             note->reason=IOS7LabSwapMetaBackend;
             noteSwapMetadata(IOS7LabSwapMetaBackend, 0x3fU, 0xffffffffU, words, args,
                 metadataBegin, metadataBackendBegin, metadataEnd, displayed);
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+            i9100_display_surface_diag[11]++;
+#endif
             return displayed;
         }
         IOLockLock(transactionLock);
@@ -2096,6 +2176,9 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
         noteSwapMetadata(IOS7LabSwapMetaCompleted, 0x7fU, 0xffffffffU, words, args,
             metadataBegin, metadataBackendBegin, metadataEnd, kIOReturnSuccess);
         note->reason=IOS7LabSwapMetaCompleted;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        i9100_display_surface_diag[9]++;
+#endif
         return kIOReturnSuccess;
     }
     if (selector == 6 && args->scalarInput && args->scalarInputCount == 3 &&
@@ -2115,11 +2198,13 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
         /* Original virtual SwapWait compares its completed counter with the
          * requested counter; the initial fence0 is already complete. Only
          * acknowledge this observed initial form while our engine is empty. */
-        if (!transaction && options == 0x80000003ULL && !timeout) {
-            IOLockLock(transactionLock);
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        if (!transaction && (options == 0x80000003ULL || options == 2ULL) && !timeout) {
+            IOLockLock(transactionLock);
             bool idle = !activeTransaction;
 #else
+        if (!transaction && options == 0x80000003ULL && !timeout) {
+            IOLockLock(transactionLock);
             bool idle = !nextTransaction && !activeTransaction;
 #endif
             IOLockUnlock(transactionLock);
@@ -2805,8 +2890,14 @@ void ios7leo_register_display(IOService *platform)
 #endif
     primaryLock = IOLockAlloc();
     if (!primaryLock) return;
-    uint64_t managed=sane_size>>12,freePages=vm_page_free_count;
+    uint64_t managed=sane_size>>12;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    uint64_t freePages=ios7leo_available_pages();
+    uint64_t guard=ios7leo_memory_guard_pages(managed);
+#else
+    uint64_t freePages=vm_page_free_count;
     uint64_t guard=(managed>>2)+(uint64_t)vm_page_free_reserved+vm_page_free_target;
+#endif
     if(freePages<=guard)return;
     uint64_t budget=(managed>>3)*4096U,available=((freePages-guard)/2U)*4096U;
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
@@ -2816,6 +2907,9 @@ void ios7leo_register_display(IOService *platform)
     if(budget>available)budget=available;if(budget>16U*1024U*1024U)budget=16U*1024U*1024U;
 #endif
     displayBudget=(uint32_t)budget;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    i9100_display_surface_diag[8]=displayBudget;
+#endif
     if(displayBudget<offscreenPixelBytes+4096U+65536U || !ios7lab_primary_ready())return;
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     i9100_display_vsync_workloop=IOWorkLoop::workLoop();
