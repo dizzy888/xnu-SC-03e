@@ -1341,8 +1341,14 @@ vm_page_remove(
 			OSAddAtomic(-1, &vm_page_purgeable_count);
 		}
 	}
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+	if (mem->object->set_cache_attr == TRUE ||
+	    pmap_cache_attributes(mem->phys_page) != VM_WIMG_COPYBACK)
+		pmap_set_cache_attributes(mem->phys_page, 0);
+#else
 	if (mem->object->set_cache_attr == TRUE)
 		pmap_set_cache_attributes(mem->phys_page, 0);
+#endif
 
 	mem->tabled = FALSE;
 	mem->object = VM_OBJECT_NULL;

@@ -20,9 +20,11 @@
 extern "C" {
 #include <kern/clock.h>
 #include <vm/pmap.h>
+#include <machine/machine_routines.h>
 /* Built-in board driver; this ARM internal is deliberately not a public KPI. */
 vm_offset_t pmap_pte(pmap_t,vm_offset_t);
 void pmap_set_cache_attributes(ppnum_t,unsigned int);
+void clean_dcache_region(vm_offset_t,vm_size_t);
 }
 extern "C" void _disable_preemption(void);
 extern "C" void _enable_preemption(void);
@@ -298,8 +300,9 @@ void IOS7I9100Mali::run(void)
 #define V2_OFF_ATTR_IN      0x00140U
 #define V2_OFF_ATTR_OUT     0x00160U
 #define V2_OFF_TEX_LIST     0x00200U
-#define V2_OFF_TEX_DESCS    0x00400U
-#define V2_OFF_QUAD_RSWS    0x00800U
+/* Wave 73B: 32 quads * 64B = 2 KiB each; place in unused tail [0x70000..0x71800) < 0x80000. */
+#define V2_OFF_TEX_DESCS    0x70000U
+#define V2_OFF_QUAD_RSWS    0x71000U
 #define V2_OFF_POS_IN       0x01000U /* 4 KiB: 32 quads * 96 B = 3072 B */
 #define V2_OFF_UV_IN        0x02000U /* 4 KiB */
 #define V2_OFF_POS_OUT      0x03000U /* 4 KiB */
@@ -580,13 +583,15 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
    if(retainedDesc)((IOMemoryDescriptor *)retainedDesc)->release();
    rep->status=I9100_MALI_V2_ERR_BAD_SIZE;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
-  /* Wave 66B: Ensure CPU<->Mali DMA cache coherency for non-scanout imported
-   * IOSurface textures (e.g. SpringBoard UI surfaces written by CPU cached path).
-   * pmap_set_cache_attributes drains dirty L1/L2 lines and sets Normal NC. */
+  /* Wave 73B: For read-only non-scanout source textures, clean CPU D-cache to PoC
+   * (broadcast DCCMVAC + PL310 clean when enabled) without flipping user PTEs to
+   * Normal NC, avoiding SMP break-before-make races and permanent NOCACHE leaks
+   * onto recycled user heap/x_heap pages. */
   if(!markScanoutNc){
    for(uint32_t p=0;p<pageCount;p++){
-    pmap_set_cache_attributes((ppnum_t)(pagePas[p]>>12),
-     VM_MEM_COHERENT|VM_MEM_NOT_CACHEABLE|VM_MEM_GUARDED);
+    vm_offset_t kva=ml_static_ptovirt((vm_offset_t)pagePas[p]);
+    if(kva)
+     clean_dcache_region(kva,I9100_MALI_PAGE_SIZE);
    }
   }
   uint32_t gpuVa=allocV2GpuVaLocked(allocBytes);
@@ -715,6 +720,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  if(req->quad_count>0U){
   struct i9100_mali_quad_desc qds[I9100_MALI_V2_MAX_QUADS];
   bzero(qds,sizeof(qds));
+  uint64_t cleanedSlotMask=0ULL;
   for(uint32_t i=0;i<req->quad_count;i++){
    int s=findV2BoSlotLocked(req->quads[i].src_bo_handle);
    struct i9100_mali_tex_params tp;
@@ -724,6 +730,19 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
     rep->status=I9100_MALI_V2_ERR_BAD_SIZE;
     rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
     IOLockUnlock(submitLock);return kIOReturnSuccess;
+   }
+   /* Wave 73B: Clean CPU D-cache for cached source textures before Mali DMA read. */
+   if(!v2BoScanoutNc[s] && s>=0 && s<64 && !(cleanedSlotMask&(1ULL<<(unsigned)s))){
+    cleanedSlotMask|=(1ULL<<(unsigned)s);
+    uint32_t pages=v2BoAllocBytes[s]/I9100_MALI_PAGE_SIZE;
+    for(uint32_t p=0;p<pages;p++){
+     uint32_t pagePa=0;
+     if(i9100_mali_vm_translate(&v2Vm,v2BoGpuVas[s]+p*I9100_MALI_PAGE_SIZE,&pagePa,0)==I9100_MALI_OK){
+      vm_offset_t kva=ml_static_ptovirt((vm_offset_t)pagePa);
+      if(kva)
+       clean_dcache_region(kva,I9100_MALI_PAGE_SIZE);
+     }
+    }
    }
    tp.texel_va=v2BoGpuVas[s];tp.filter=I9100_MALI_TEX_FILTER_NEAREST;
    tp.unnorm_coords=0;tp.wrap_s=I9100_MALI_TEX_WRAP_CLAMP_TO_EDGE;tp.wrap_t=I9100_MALI_TEX_WRAP_CLAMP_TO_EDGE;

@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 59732
-EXPECTED_BLOB_SHA256 = "48c85c19fec83e9257dccc9f9d77b0c8d651c7aecc9f41408b575a0f34699008"
+EXPECTED_BLOB_SIZE = 60136
+EXPECTED_BLOB_SHA256 = "e944912ea697cb2b991010df4f9ce25e416f48139d29407b7038468329f602bd"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 59732U);
+    assert(drv != NULL && drv_len == 60136U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 59732U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 60136U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
 }
 
@@ -648,8 +648,25 @@ def verify_sources_and_blob():
     assert "IOS7I9100Mali::bridgeOnDisplayRelease" in mali_cpp
     assert "IOS7I9100Mali::handleClientClose" in mali_cpp
     assert "i9100_mali_bridge_release_all_scanout" in mali_cpp
+    # 5. Wave 73B regressions: non-overlapping TEX_DESCS/QUAD_RSWS, clean-only source texture DMA,
+    #    vm_resident.c PMAP_OSPTE_TYPE_NOCACHE cleanup on page free, commpage kUP clear.
+    assert "V2_OFF_TEX_DESCS    0x70000U" in mali_cpp
+    assert "V2_OFF_QUAD_RSWS    0x71000U" in mali_cpp
+    assert "clean_dcache_region(kva,I9100_MALI_PAGE_SIZE);" in mali_cpp
+    assert "uint64_t cleanedSlotMask=0ULL;" in mali_cpp
+    assert "if(!markScanoutNc){\n   for(uint32_t p=0;p<pageCount;p++){\n    pmap_set_cache_attributes" not in mali_cpp
     user_v2 = (DRV / "i9100_mali_user_v2.h").read_text(encoding="utf-8")
     assert "uint32_t last_call_trace;" in user_v2
+
+    vm_res = (ROOT / "osfmk/vm/vm_resident.c").read_text(encoding="utf-8")
+    assert "pmap_cache_attributes(mem->phys_page) != VM_WIMG_COPYBACK" in vm_res
+    assert "pmap_set_cache_attributes(mem->phys_page, 0);" in vm_res
+
+    commpage = (ROOT / "osfmk/arm/commpage/commpage.c").read_text(encoding="utf-8")
+    assert "*(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES &= ~((uint32_t)kUP);" in commpage
+    assert "*(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES = (real_ncpus > 1U) ? 0U : kUP;" in commpage
+    cache_pol = (ROOT / "osfmk/arm/i9100_cache_policy.h").read_text(encoding="utf-8")
+    assert "I9100_L2_NORMAL_WBWA | s_bit" in cache_pol
 
 def main():
     verify_sources_and_blob()
@@ -674,7 +691,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 59732B blob + Wave 55B/61B/62B/64B/65B/66B/68B/70B/71B/72B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 60136B blob + Wave 55B..73B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":
