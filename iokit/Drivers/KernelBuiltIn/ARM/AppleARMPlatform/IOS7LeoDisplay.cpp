@@ -915,6 +915,10 @@ void IOS7LabSurfaceClient::releaseOffscreen(unsigned index)
     IOMemoryMap *kernelPixels = 0;
     IOMemoryMap *kernelControl = 0;
     bool preparedUserBuffer = false;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    uint32_t releasedZcID = 0;
+    uint64_t releasedZcFence = 0;
+#endif
     IOLockLock(primaryLock);
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
         IOS7LabOffscreenSurface *surface = &offscreenSurfaces[i];
@@ -926,12 +930,33 @@ void IOS7LabSurfaceClient::releaseOffscreen(unsigned index)
             kernelPixels = surface->kernelPixels;
             kernelControl = surface->kernelControl;
             preparedUserBuffer = surface->preparedUserBuffer;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+            if (surface->scanoutPhysical) {
+                releasedZcID = id;
+                releasedZcFence = surface->releaseFence;
+            }
+            /* Wave 84B: createSurface() always adds charge to offscreenHeapBytes
+             * (physical is 0 at creation; scanoutPhysical is populated later by
+             * Mali ZC bind). Skipping subtraction when scanoutPhysical != 0 leaked
+             * 3.3 MiB per destroyed 720x1200 swapchain surface, exhausting the
+             * displayBudget on sleep teardown so post-wake createSurface() failed
+             * with kIOReturnNoMemory and stalled QuartzCore rendering! */
+            if (offscreenHeapBytes >= surface->chargedBytes)
+                offscreenHeapBytes -= surface->chargedBytes;
+            else
+                offscreenHeapBytes = 0;
+#else
             if (!surface->scanoutPhysical) offscreenHeapBytes -= surface->chargedBytes;
+#endif
             bzero(surface, sizeof(*surface));
         }
         break;
     }
     IOLockUnlock(primaryLock);
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    if (releasedZcID && gI9100DisplayReleaseFence)
+        gI9100DisplayReleaseFence(releasedZcID, releasedZcFence);
+#endif
     if (kernelPixels) kernelPixels->release();
     if (kernelControl) kernelControl->release();
     if (pixels) {
@@ -2092,7 +2117,11 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
          * acknowledge this observed initial form while our engine is empty. */
         if (!transaction && options == 0x80000003ULL && !timeout) {
             IOLockLock(transactionLock);
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+            bool idle = !activeTransaction;
+#else
             bool idle = !nextTransaction && !activeTransaction;
+#endif
             IOLockUnlock(transactionLock);
             static unsigned int initialLogs;
             if (initialLogs++ < 4)
@@ -2780,7 +2809,12 @@ void ios7leo_register_display(IOService *platform)
     uint64_t guard=(managed>>2)+(uint64_t)vm_page_free_reserved+vm_page_free_target;
     if(freePages<=guard)return;
     uint64_t budget=(managed>>3)*4096U,available=((freePages-guard)/2U)*4096U;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    uint64_t maxBudget=(offscreenPixelBytes>1920U*800U)?(48U*1024U*1024U):(16U*1024U*1024U);
+    if(budget>available)budget=available;if(budget>maxBudget)budget=maxBudget;
+#else
     if(budget>available)budget=available;if(budget>16U*1024U*1024U)budget=16U*1024U*1024U;
+#endif
     displayBudget=(uint32_t)budget;
     if(displayBudget<offscreenPixelBytes+4096U+65536U || !ios7lab_primary_ready())return;
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)

@@ -726,6 +726,13 @@ def verify_sources_and_blob():
     assert "void IOS7I9100Mali::reapDeadV2BoSlotsLocked(void)" in mali_cpp
     assert "isV2BoLiveLocked(v2BoHandles[i])" in mali_cpp
 
+    # 13. Wave 84B regressions: ZC-bound surface releaseOffscreen budget accounting
+    #     + bridge fence release outside primaryLock + Retina 720 48MiB displayBudget
+    #     + post-wake SwapWait(0, 0x80000003, 0) idle check.
+    assert "if (releasedZcID && gI9100DisplayReleaseFence)" in disp
+    assert "uint64_t maxBudget=(offscreenPixelBytes>1920U*800U)?(48U*1024U*1024U):(16U*1024U*1024U);" in disp
+    assert "bool idle = !activeTransaction;" in disp
+
 def main():
     verify_sources_and_blob()
     with tempfile.TemporaryDirectory() as td:
@@ -749,7 +756,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77572B blob + Wave 55B..81B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77572B blob + Wave 55B..84B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":
