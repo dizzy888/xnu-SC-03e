@@ -3398,6 +3398,7 @@ choose_processor(
 			    (lp_processor->current_pri < thread->sched_pri))
 				return lp_processor;
 
+			lp_processor = PROCESSOR_NULL;
 			processor = (processor_t)queue_first(&cset->active_queue);
 			while (!queue_end(&cset->active_queue, (queue_entry_t)processor)) {
 				/* Discover the processor executing the
@@ -3431,14 +3432,14 @@ choose_processor(
 				processor = (processor_t)queue_next((queue_entry_t)processor);
 			}
 
-			if (thread->sched_pri > lowest_unpaired)
+			if (lp_unpaired != PROCESSOR_NULL && thread->sched_pri > lowest_unpaired)
 				return lp_unpaired;
 
 			if (pmeta != PROCESSOR_META_NULL)
 				return ((processor_t)queue_first(&pmeta->idle_queue));
-			if (thread->sched_pri > lowest_priority)
+			if (lp_processor != PROCESSOR_NULL && thread->sched_pri > lowest_priority)
 				return lp_processor;
-			if (thread->realtime.deadline < furthest_deadline)
+			if (fd_processor != PROCESSOR_NULL && thread->realtime.deadline < furthest_deadline)
 				return fd_processor;
 
 			processor = PROCESSOR_NULL;
@@ -3552,6 +3553,17 @@ choose_processor(
 	return (processor);
 }
 
+static inline processor_t
+sched_fallback_processor(processor_t processor)
+{
+	if (processor == PROCESSOR_NULL) {
+		processor = current_processor();
+		if (processor == PROCESSOR_NULL)
+			processor = master_processor;
+	}
+	return (processor);
+}
+
 /*
  *	thread_setrun:
  *
@@ -3593,6 +3605,7 @@ thread_setrun(
 			pset_lock(pset);
 
 			processor = SCHED(choose_processor)(pset, PROCESSOR_NULL, thread);
+			processor = sched_fallback_processor(processor);
 		}
 		else
 		if (thread->last_processor != PROCESSOR_NULL) {
@@ -3603,6 +3616,7 @@ thread_setrun(
 			pset = processor->processor_set;
 			pset_lock(pset);
 			processor = SCHED(choose_processor)(pset, processor, thread);
+			processor = sched_fallback_processor(processor);
 
 			if ((thread->last_processor != processor) && (thread->last_processor != PROCESSOR_NULL)) {
 				KERNEL_DEBUG_CONSTANT(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_LPA_BROKEN)|DBG_FUNC_NONE,
@@ -3627,6 +3641,7 @@ thread_setrun(
 			pset_lock(pset);
 
 			processor = SCHED(choose_processor)(pset, PROCESSOR_NULL, thread);
+			processor = sched_fallback_processor(processor);
 			task->pset_hint = processor->processor_set;
 		}
 	}
@@ -3640,6 +3655,8 @@ thread_setrun(
 		pset = processor->processor_set;
 		pset_lock(pset);
 	}
+
+	processor = sched_fallback_processor(processor);
 
 	/*
 	 *	Dispatch the thread on the choosen processor.

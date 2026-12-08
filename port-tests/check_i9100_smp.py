@@ -1654,4 +1654,97 @@ int main(void) {
         assert blk.index("ml_set_interrupts_enabled(TRUE);") < blk.index("vm_fault("), f"{label} enables IRQs after vm_fault"
     assert "(arm_ctx->cpsr & 0x80U) == 0U" in kern_dabt_block, "kernel data abort must preserve caller IRQ mask"
 
-    print("PASS check_i9100_smp: 40/40 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP + Wave 56B USB CDC IRQ-safe lock + Wave 58B 16 KiB TTB align + Wave 60B pmap/ASID/AST/TLB + Wave 63B PVH/PV_HASH spinlocks & sleh_abort IRQ enable)")
+    # Case 41 (Wave 83B): choose_processor RT PROCESSOR_NULL root fix + thread_setrun null fallback guard
+    sched_prim_src = (REPO / "osfmk/kern/sched_prim.c").read_text(encoding="utf-8")
+    choose_blk = sched_prim_src[
+        sched_prim_src.index("choose_processor("):sched_prim_src.index("sched_fallback_processor(")
+    ]
+    rt_blk = choose_blk[choose_blk.index("if (thread->sched_pri >= BASEPRI_RTQUEUES) {"):choose_blk.index("processor = PROCESSOR_NULL;\n\t\t}")]
+    assert "lp_processor = PROCESSOR_NULL;" in rt_blk, "choose_processor RT branch must reset lp_processor before active_queue scan"
+    assert rt_blk.index("lp_processor = PROCESSOR_NULL;") < rt_blk.index("queue_first(&cset->active_queue)"), "lp_processor reset must precede active_queue scan"
+    assert "if (lp_unpaired != PROCESSOR_NULL && thread->sched_pri > lowest_unpaired)" in rt_blk, "choose_processor must guard lp_unpaired != PROCESSOR_NULL"
+    assert "if (lp_processor != PROCESSOR_NULL && thread->sched_pri > lowest_priority)" in rt_blk, "choose_processor must guard lp_processor != PROCESSOR_NULL"
+    assert "if (fd_processor != PROCESSOR_NULL && thread->realtime.deadline < furthest_deadline)" in rt_blk, "choose_processor must guard fd_processor != PROCESSOR_NULL"
+
+    setrun_blk = sched_prim_src[
+        sched_prim_src.index("sched_fallback_processor("):sched_prim_src.index("task_choose_pset(")
+    ]
+    assert "processor = current_processor();" in setrun_blk and "processor = master_processor;" in setrun_blk
+    assert setrun_blk.count("processor = sched_fallback_processor(processor);") >= 4, "thread_setrun must guard all 3 unbound choose_processor paths plus dispatch"
+    assert setrun_blk.index("processor = sched_fallback_processor(processor);") < setrun_blk.index("realtime_setrun(processor, thread);")
+
+    rt_null_test_c = td_path / "wave83b_rt_null_test.c"
+    rt_null_test_c.write_text(r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+
+#define MAXPRI 127
+#define BASEPRI_RTQUEUES 97
+
+typedef struct processor {
+    int cpu_id;
+    int current_pri;
+    uint64_t deadline;
+} processor_t_s;
+
+static processor_t_s boot_proc = { 0, 97, UINT64_MAX };
+static processor_t_s cpu1_proc = { 1, 81, UINT64_MAX };
+static processor_t_s *g_current = &cpu1_proc;
+static processor_t_s *g_master = &boot_proc;
+
+static processor_t_s *sched_fallback_processor(processor_t_s *p) {
+    if (p == NULL) {
+        p = g_current;
+        if (p == NULL)
+            p = g_master;
+    }
+    return p;
+}
+
+static processor_t_s *sim_choose_rt(int sched_pri, uint64_t deadline, processor_t_s **active, int nactive) {
+    int lowest_priority = MAXPRI + 1;
+    int lowest_unpaired = MAXPRI + 1;
+    uint64_t furthest_deadline = 1;
+    processor_t_s *lp_processor = NULL;
+    processor_t_s *lp_unpaired = NULL;
+    processor_t_s *fd_processor = NULL;
+    for (int i = 0; i < nactive; i++) {
+        processor_t_s *p = active[i];
+        int cpri = p->current_pri;
+        if (cpri < lowest_priority) { lowest_priority = cpri; lp_processor = p; }
+        if ((cpri >= BASEPRI_RTQUEUES) && (p->deadline > furthest_deadline)) {
+            furthest_deadline = p->deadline;
+            fd_processor = p;
+        }
+    }
+    if (lp_unpaired != NULL && sched_pri > lowest_unpaired) return lp_unpaired;
+    if (lp_processor != NULL && sched_pri > lowest_priority) return lp_processor;
+    if (fd_processor != NULL && deadline < furthest_deadline) return fd_processor;
+    return g_master;
+}
+
+int main(void) {
+    processor_t_s *active1[1] = { &boot_proc };
+    /* Scenario A: sched_pri > MAXPRI+1 (Wave 83A exact register signature) must never return lp_unpaired==NULL */
+    assert(sim_choose_rt(129, UINT64_MAX, active1, 1) == &boot_proc);
+    /* Scenario B: deadline == 0 with no RT processor having deadline > 1 must never return fd_processor==NULL */
+    processor_t_s *active_nonrt[1] = { &cpu1_proc };
+    assert(sim_choose_rt(97, 0, active_nonrt, 1) == &cpu1_proc);
+    assert(sim_choose_rt(97, 0, NULL, 0) == &boot_proc);
+    /* Scenario C: sched_fallback_processor NULL fallback chain */
+    assert(sched_fallback_processor(NULL) == &cpu1_proc);
+    g_current = NULL;
+    assert(sched_fallback_processor(NULL) == &boot_proc);
+    return 0;
+}
+""", encoding="utf-8")
+    rt_null_test_exe = td_path / "wave83b_rt_null_test"
+    subprocess.run(
+        ["clang", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+         str(rt_null_test_c), "-o", str(rt_null_test_exe)],
+        check=True,
+    )
+    subprocess.run([str(rt_null_test_exe)], check=True)
+
+    print("PASS check_i9100_smp: 41/41 cases (26 SMP + 2 real i9100_timer.c + S3-b + Wave 52B + Wave 54B per-CPU trap & VFP + Wave 56B USB CDC IRQ-safe lock + Wave 58B 16 KiB TTB align + Wave 60B pmap/ASID/AST/TLB + Wave 63B PVH/PV_HASH spinlocks & sleh_abort IRQ enable + Wave 83B choose_processor/thread_setrun PROCESSOR_NULL fix)")
