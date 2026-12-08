@@ -112,6 +112,7 @@ int i9100_mali_bridge_bind_scanout(struct i9100_mali_display_bridge *bridge,
                                    uint32_t is_non_cacheable);
 
 uint32_t i9100_mali_bridge_on_display_quarantine(struct i9100_mali_display_bridge *bridge);
+uint32_t i9100_mali_bridge_release_all_scanout(struct i9100_mali_display_bridge *bridge);
 
 int  i9100_mali_bridge_wait_fence(uint64_t fence_seq, uint32_t timeout_ms);
 int  i9100_mali_bridge_is_quarantined(void);

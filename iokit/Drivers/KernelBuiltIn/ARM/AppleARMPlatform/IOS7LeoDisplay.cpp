@@ -328,9 +328,10 @@ extern "C" int ios7i9100_display_set_surface_zc(uint32_t surface_id,uint32_t phy
         IOLockUnlock(primaryLock);
         return ok;
     }
+    bool clearing = (phys_addr == 0U && is_non_cacheable == 0U);
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
         IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
-        if (v->id == surface_id && v->references) {
+        if (v->id == surface_id && (v->references || clearing)) {
             v->scanoutPhysical = phys_addr;
             v->acquireFence = acquire_fence;
             v->releaseFence = release_fence;

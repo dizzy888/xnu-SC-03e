@@ -35,6 +35,7 @@ class IOS7I9100Mali : public IOService {
  IOWorkLoop *loop; IOTimerEventSource *timer;
  i9100_power_hw pmic;
  IOLock *submitLock; bool usable; unsigned submissions;
+ unsigned activeClients;
  bool v2Enabled; bool v2Ready;
  IOBufferMemoryDescriptor *v2PageTableArena;
  IOBufferMemoryDescriptor *v2CmdArena;
@@ -70,6 +71,10 @@ class IOS7I9100Mali : public IOService {
  static int pmWaitInflight(void *,uint32_t);
  static uint64_t bridgeNowTicks(void *);
  static void bridgeYield(void *);
+ static void bridgeRegisterFenceHooks(ios7i9100_mali_fence_wait_fn,
+                                      ios7i9100_mali_quarantine_fn,
+                                      ios7i9100_display_release_fn);
+ static void bridgeOnDisplayRelease(uint32_t surfaceId,uint64_t releaseFence);
  static void tick(OSObject *,IOTimerEventSource *);
  void run(void);
  void initV2Locked(void);
@@ -82,6 +87,7 @@ public:
  virtual IOReturn newUserClient(task_t,void *,UInt32,OSDictionary *,IOUserClient **);
  IOReturn draw(const i9100_mali_request *,i9100_mali_reply *);
  bool isV2Enabled(void) const { return v2Enabled; }
+ void handleClientClose(void);
  IOReturn handleV2BoOp(const i9100_mali_v2_bo_req_t *,i9100_mali_v2_bo_reply_t *);
  IOReturn handleV2Submit(const i9100_mali_v2_submit_req_t *,i9100_mali_v2_submit_reply_t *);
  IOReturn handleV2QueryFence(const i9100_mali_v2_query_fence_req_t *,i9100_mali_v2_query_fence_reply_t *);
@@ -89,11 +95,12 @@ public:
  IOReturn handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *,i9100_mali_v2_gl_probe_reply_t *);
 };
 OSDefineMetaClassAndStructors(IOS7I9100Mali,IOService)
+static IOS7I9100Mali *gI9100MaliInstance=0;
 bool IOS7I9100Mali::init(void)
 {
  if(!IOService::init())return false;
  bzero(device,sizeof(device));bzero(mapping,sizeof(mapping));bzero(regs,sizeof(regs));
- bzero(&pmic,sizeof(pmic));arena=0;loop=0;timer=0;usable=false;submissions=0;
+ bzero(&pmic,sizeof(pmic));arena=0;loop=0;timer=0;usable=false;submissions=0;activeClients=0;
  v2Enabled=false;v2Ready=false;v2PageTableArena=0;v2CmdArena=0;v2CmdArenaPa=0;v2NextGpuVa=0x02000000U;
  bzero(&v2Vm,sizeof(v2Vm));bzero(&v2BoTable,sizeof(v2BoTable));
  bzero(&v2Pm,sizeof(v2Pm));bzero(&v2Bridge,sizeof(v2Bridge));
@@ -369,7 +376,8 @@ void IOS7I9100Mali::initV2Locked(void)
   bcfg.ticks_per_ms=1ULL;
   bcfg.yield_cb=bridgeYield;
   bcfg.set_surface_zc=ios7i9100_display_set_surface_zc;
-  bcfg.register_fence_hooks=ios7i9100_display_register_fence_hooks;
+  bcfg.register_fence_hooks=bridgeRegisterFenceHooks;
+  gI9100MaliInstance=this;
   if(i9100_mali_bridge_init(&v2Bridge,&bcfg)==I9100_MALI_BRIDGE_OK)bridgeReady=1U;
  }
  v2Ready=true;
@@ -377,8 +385,32 @@ void IOS7I9100Mali::initV2Locked(void)
  setProperty("MaliV2DisplayBridge",bridgeReady!=0U);
  IOLog("I9100 Mali v2 ready pt_slots=%u display_bridge=%u\n",kPtSlots,bridgeReady);
 }
+void IOS7I9100Mali::bridgeRegisterFenceHooks(ios7i9100_mali_fence_wait_fn waitFn,
+                                             ios7i9100_mali_quarantine_fn quarantineFn,
+                                             ios7i9100_display_release_fn releaseFn)
+{
+ ios7i9100_display_register_fence_hooks(waitFn,quarantineFn,
+                                        releaseFn?bridgeOnDisplayRelease:0);
+}
+void IOS7I9100Mali::bridgeOnDisplayRelease(uint32_t surfaceId,uint64_t releaseFence)
+{
+ IOS7I9100Mali *self=gI9100MaliInstance;
+ if(!self || !self->submitLock)return;
+ IOLockLock(self->submitLock);
+ if(self->v2Bridge.initialized)i9100_mali_bridge_on_display_release(surfaceId,releaseFence);
+ IOLockUnlock(self->submitLock);
+}
+void IOS7I9100Mali::handleClientClose(void)
+{
+ if(!submitLock)return;
+ IOLockLock(submitLock);
+ if(activeClients>0U)activeClients--;
+ if(activeClients==0U && v2Bridge.initialized)(void)i9100_mali_bridge_release_all_scanout(&v2Bridge);
+ IOLockUnlock(submitLock);
+}
 void IOS7I9100Mali::free(void)
 {
+ if(gI9100MaliInstance==this)gI9100MaliInstance=0;
  if(v2Bridge.initialized)i9100_mali_bridge_detach(&v2Bridge);
  if(!v2BoTable.quarantined && !i9100_mali_pm_is_quarantined(&v2Pm)){
   for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
@@ -897,7 +929,11 @@ IOReturn IOS7I9100Mali::handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *req,
 class IOS7I9100MaliClient : public IOUserClient {
  OSDeclareDefaultStructors(IOS7I9100MaliClient)
 public:
- virtual IOReturn clientClose(void){terminate();return kIOReturnSuccess;}
+ virtual IOReturn clientClose(void){
+  IOS7I9100Mali *gpu=OSDynamicCast(IOS7I9100Mali,getProvider());
+  if(gpu)gpu->handleClientClose();
+  terminate();return kIOReturnSuccess;
+ }
  virtual IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *args,
    IOExternalMethodDispatch *,OSObject *,void *);
 };
@@ -980,6 +1016,9 @@ IOReturn IOS7I9100Mali::newUserClient(task_t task,void *security,UInt32 type,
  if(!client->attach(this)){client->release();i9100_mali_gl_shim_diag.uc_open_fail++;return kIOReturnError;}
  if(!client->start(this)){client->detach(this);client->release();i9100_mali_gl_shim_diag.uc_open_fail++;return kIOReturnError;}
  *handler=client;
+ if(submitLock){
+  IOLockLock(submitLock);activeClients++;IOLockUnlock(submitLock);
+ }
  i9100_mali_gl_shim_diag.uc_open_ok++;
  if(i9100_mali_gl_shim_diag.uc_open_ok<=4U){
   IOLog("IOS7I9100Mali: newUserClient ok=%u v2Enabled=%u v2Ready=%u\n",

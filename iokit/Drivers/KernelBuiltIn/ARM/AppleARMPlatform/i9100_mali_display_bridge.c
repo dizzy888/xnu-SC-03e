@@ -186,6 +186,7 @@ int i9100_mali_bridge_is_quarantined(void)
 {
     const struct i9100_mali_display_bridge *bridge = g_active_bridge;
 
+    __sync_synchronize();
     if (!bridge || !bridge->initialized || !bridge->cfg.bo_table)
         return 1;
     if (bridge->fault_latched || bridge->cfg.bo_table->quarantined)
@@ -201,11 +202,12 @@ int i9100_mali_bridge_wait_fence(uint64_t fence_seq, uint32_t timeout_ms)
     uint64_t limit_ticks = 0ULL;
     uint32_t iter = 0U;
 
+    __sync_synchronize();
     if (!bridge || !bridge->initialized || !bridge->cfg.bo_table)
         return -1;
 
     t = bridge->cfg.bo_table;
-    bridge->fence_waits++;
+    (void)__sync_fetch_and_add(&bridge->fence_waits, 1U);
 
     if (bridge->fault_latched || t->quarantined)
         return -1;
@@ -222,6 +224,7 @@ int i9100_mali_bridge_wait_fence(uint64_t fence_seq, uint32_t timeout_ms)
     }
 
     for (;;) {
+        __sync_synchronize();
         if (bridge->fault_latched || t->quarantined)
             return -1;
         if (t->completed_fence >= fence_seq)
@@ -230,18 +233,18 @@ int i9100_mali_bridge_wait_fence(uint64_t fence_seq, uint32_t timeout_ms)
         if (bridge->cfg.now_ticks) {
             uint64_t now = bridge->cfg.now_ticks(bridge->cfg.cookie);
             if ((now - start_ticks) >= limit_ticks) {
-                bridge->fence_timeouts++;
+                (void)__sync_fetch_and_add(&bridge->fence_timeouts, 1U);
                 return -1;
             }
         } else {
             if (iter >= timeout_ms) {
-                bridge->fence_timeouts++;
+                (void)__sync_fetch_and_add(&bridge->fence_timeouts, 1U);
                 return -1;
             }
         }
 
         if (++iter >= I9100_MALI_BRIDGE_MAX_POLL_ITERS) {
-            bridge->fence_timeouts++;
+            (void)__sync_fetch_and_add(&bridge->fence_timeouts, 1U);
             return -1;
         }
 
@@ -425,4 +428,35 @@ uint32_t i9100_mali_bridge_on_display_quarantine(struct i9100_mali_display_bridg
     }
 
     return drained;
+}
+
+uint32_t i9100_mali_bridge_release_all_scanout(struct i9100_mali_display_bridge *bridge)
+{
+    uint32_t released = 0U;
+    uint32_t i;
+
+    if (!bridge || !bridge->initialized)
+        return 0U;
+
+    for (i = 0U; i < I9100_MALI_BRIDGE_MAX_SLOTS; i++) {
+        struct i9100_mali_bridge_slot *slot = &bridge->slots[i];
+        if (slot->in_use && slot->in_scanout) {
+            uint32_t bo_handle = slot->bo_handle;
+            uint32_t surface_id = slot->surface_id;
+            uint64_t rel_fence = slot->release_fence;
+
+            if (bridge->cfg.set_surface_zc && surface_id)
+                (void)bridge->cfg.set_surface_zc(surface_id, 0U, 0ULL, 0ULL, 0U);
+
+            bridge_zero_slot(slot);
+            if (bridge->active_scanout_count > 0U)
+                bridge->active_scanout_count--;
+            bridge->release_count++;
+
+            bridge_unpin_bo(bridge, bo_handle, surface_id, rel_fence);
+            released++;
+        }
+    }
+
+    return released;
 }

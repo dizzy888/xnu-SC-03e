@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 59700
-EXPECTED_BLOB_SHA256 = "0ae1dd6be4641a3c56620efcb28d1f60bab66805a14cc2fab96ad0ed5e3ffa49"
+EXPECTED_BLOB_SIZE = 59696
+EXPECTED_BLOB_SHA256 = "685e352c0286210697772f3aaf44d09f339fbad2833295d9e1f7f1763946be2a"
 
 HARNESS = r'''
 #include <assert.h>
@@ -169,7 +169,7 @@ static uint64_t g_disp_bound_acq = 0;
 static int mock_set_surface_zc(uint32_t sid, uint32_t phys, uint64_t acq, uint64_t rel, uint32_t nc)
 {
     (void)rel;
-    if (!nc) return 0;
+    if (!nc && phys != 0U) return 0;
     g_disp_bound_sid = sid;
     g_disp_bound_phys = phys;
     g_disp_bound_acq = acq;
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 59700U);
+    assert(drv != NULL && drv_len == 59696U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 59700U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 59696U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
 }
 
@@ -527,6 +527,32 @@ static void test_wave55b_bridge_recycle_and_32quad_arena(void)
     assert(qout.vs_cmd_words <= 64U);
 }
 
+static void test_wave70b_bridge_release_all_scanout(void)
+{
+    static uint32_t pd[1024], pt[1024];
+    volatile uint32_t *pts[1] = { pt };
+    uint32_t pt_pas[1] = { 0x45300000U };
+    struct i9100_mali_vm vm;
+    struct i9100_mali_bo_table bt;
+    struct i9100_mali_display_bridge bridge;
+    assert(i9100_mali_vm_init(&vm, pd, 0x45200000U, pts, pt_pas, 1U) == I9100_MALI_OK);
+    i9100_mali_bo_table_init(&bt);
+    uint32_t p1 = 0x47200000U, bo1 = 0;
+    assert(i9100_mali_bo_register(&bt, &vm, 0x05000000U, &p1, 1U, I9100_MALI_VM_RW_UNCACHED, &bo1) == I9100_MALI_OK);
+    struct i9100_mali_bridge_config cfg = {0};
+    cfg.bo_table = &bt; cfg.vm = &vm; cfg.ticks_per_ms = 1ULL;
+    cfg.set_surface_zc = mock_set_surface_zc;
+    assert(i9100_mali_bridge_init(&bridge, &cfg) == I9100_MALI_BRIDGE_OK);
+    assert(i9100_mali_bridge_bind_scanout(&bridge, 77U, bo1, p1, 1ULL, 1ULL, 1U) == I9100_MALI_BRIDGE_OK);
+    assert(bridge.active_scanout_count == 1U);
+    assert(i9100_mali_bridge_release_all_scanout(&bridge) == 1U);
+    assert(bridge.active_scanout_count == 0U);
+    assert(bridge.fault_latched == 0U);
+    assert(g_disp_bound_sid == 77U && g_disp_bound_phys == 0U);
+    assert(i9100_mali_bridge_bind_scanout(&bridge, 77U, bo1, p1, 2ULL, 2ULL, 1U) == I9100_MALI_BRIDGE_OK);
+    i9100_mali_bridge_detach(&bridge);
+}
+
 int main(void)
 {
     test_abi_and_import_iosurface();
@@ -535,6 +561,7 @@ int main(void)
     test_swapmeta_ios6_and_retina720();
     test_wave44a_surface_page_extraction_and_import();
     test_wave55b_bridge_recycle_and_32quad_arena();
+    test_wave70b_bridge_release_all_scanout();
     printf("PASS_C_MALI_GL_G1\n");
     return 0;
 }
@@ -600,6 +627,7 @@ def verify_sources_and_blob():
     assert "surface_id == primarySurfaceID && primaryPixels && primaryBytes" in disp
     assert "segLen < 4096U" not in disp, "stale segLen < 4096U rejects non-4KiB-multiple IOSurfaces"
     assert "(pa & 4095ULL)" not in disp, "stale (pa & 4095ULL) rejects unaligned userBuffer IOSurfaces"
+    assert "bool clearing = (phys_addr == 0U && is_non_cacheable == 0U);" in disp
 
     # 3. Verify leo_cow staging in bsd/kern/bsd_init.c
     binit = BSD_INIT.read_text(encoding="utf-8")
@@ -617,6 +645,9 @@ def verify_sources_and_blob():
     assert "allocV2GpuVaLocked" in mali_cpp
     assert "V2_OFF_UV_OUT       0x04000U" in mali_cpp
     assert "probe_last_call_trace" in mali_cpp
+    assert "IOS7I9100Mali::bridgeOnDisplayRelease" in mali_cpp
+    assert "IOS7I9100Mali::handleClientClose" in mali_cpp
+    assert "i9100_mali_bridge_release_all_scanout" in mali_cpp
     user_v2 = (DRV / "i9100_mali_user_v2.h").read_text(encoding="utf-8")
     assert "uint32_t last_call_trace;" in user_v2
 
@@ -643,7 +674,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 59700B blob + Wave 55B/61B/62B/64B/65B/66B/68B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 59696B blob + Wave 55B/61B/62B/64B/65B/66B/68B/70B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":
