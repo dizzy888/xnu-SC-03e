@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
 EXPECTED_BLOB_SIZE = 77572
-EXPECTED_BLOB_SHA256 = "1281f2d226483a6b566abe91636a9391e3b252e686c32388aca84e60de50d756"
+EXPECTED_BLOB_SHA256 = "5a629f09a0225a022f7d1bc341f03cc0203fbf655d3bc87f7fc4fa8f0fe60759"
 
 HARNESS = r'''
 #include <assert.h>
