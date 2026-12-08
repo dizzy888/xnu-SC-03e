@@ -134,19 +134,29 @@ int ios7leo_display_power(uint32_t state)
  if(i9100_panel_sleep_enabled==1){
   /* Same-core GPIO transactions are excluded for each tiny SPI word, and
    * waits remain ordinary thread sleeps. Never attempt this in IRQ/fatal
-   * context or after SMP enable without a common bank ownership gate. */
-  if(!i9100_panel_gpio || processor_avail_count!=1 || ml_at_interrupt_context() || !ml_get_interrupts_enabled()){
+   * context or after SMP enable without a common bank ownership gate.
+   * Wave 82B: When SMP is active (processor_avail_count > 1) in normal
+   * thread context, fall back cleanly to FIMD WIN0MAP blank/unblank instead
+   * of returning result=1 (kIOReturnNotReady) for every RequestPowerChange,
+   * which left backboardd/SpringBoard stuck in isDimmed=1 on sleep/wake. */
+  if(ml_at_interrupt_context() || !ml_get_interrupts_enabled()){
    result=1;
-  }else if(i9100_panel_sleep.stage==I9P_UNQUALIFIED){
-   if(i9100_panel_sleep.error || i9100_panel_probe(&i9100_panel_sleep))result=1;
-  }
-  if(!result){
-   if(!state){
-    result=i9100_display_power_change(&i9100_display_power_state,&io,0);
-    if(!result && i9100_panel_sleep_change(&i9100_panel_sleep,0))result=1;
-   }else{
-    if(i9100_panel_sleep_change(&i9100_panel_sleep,1))result=1;
-    if(!result)result=i9100_display_power_change(&i9100_display_power_state,&io,state);
+  }else if(processor_avail_count!=1){
+   result=i9100_display_power_change(&i9100_display_power_state,&io,state);
+  }else{
+   if(!i9100_panel_gpio){
+    result=1;
+   }else if(i9100_panel_sleep.stage==I9P_UNQUALIFIED){
+    if(i9100_panel_sleep.error || i9100_panel_probe(&i9100_panel_sleep))result=1;
+   }
+   if(!result){
+    if(!state){
+     result=i9100_display_power_change(&i9100_display_power_state,&io,0);
+     if(!result && i9100_panel_sleep_change(&i9100_panel_sleep,0))result=1;
+    }else{
+     if(i9100_panel_sleep_change(&i9100_panel_sleep,1))result=1;
+     if(!result)result=i9100_display_power_change(&i9100_display_power_state,&io,state);
+    }
    }
   }
   i9100_panel_diag_publish();

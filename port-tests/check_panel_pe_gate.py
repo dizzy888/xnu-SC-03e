@@ -52,8 +52,15 @@ int main(void){reset();assert(!ios7leo_display_power(1)&&i9100_panel_sleep.quali
  assert(ios7i9100_display_refresh_blocked());
  assert(!ios7leo_display_power(1)&&i9100_panel_sleep.stage==I9P_AWAKE&&!i9100_display_power_state.blanked&&mapping==0x80000000U);
  assert(!ios7i9100_display_refresh_blocked());
- for(unsigned scenario=0;scenario<3;scenario++){reset();if(scenario==0)irq=1;if(scenario==1)interrupts=0;if(scenario==2)processor_avail_count=2;
+ for(unsigned scenario=0;scenario<2;scenario++){reset();if(scenario==0)irq=1;if(scenario==1)interrupts=0;
   assert(ios7leo_display_power(0)==1&&!commands&&!map_writes&&!i9100_display_power_guard);}
+ /* Wave 82B: SMP (processor_avail_count > 1) skips GPIO2 bit-banged SPI (0 commands)
+  * and falls back cleanly to reversible FIMD WIN0MAP blank/unblank so RequestPowerChange succeeds. */
+ reset();processor_avail_count=2;
+ assert(!ios7leo_display_power(0)&&!commands&&map_writes==1&&i9100_display_power_state.blanked&&ios7i9100_display_refresh_blocked()&&!i9100_display_power_guard);
+ assert(i9100_panel_sleep.stage==I9P_UNQUALIFIED&&!i9100_panel_sleep.commands);
+ assert(!ios7leo_display_power(1)&&!commands&&map_writes==2&&!i9100_display_power_state.blanked&&mapping==0x80000000U&&!ios7i9100_display_refresh_blocked()&&!i9100_display_power_guard);
+ assert(i9100_panel_sleep.stage==I9P_UNQUALIFIED&&!i9100_panel_sleep.commands);
  reset();fail_mode=1;assert(ios7leo_display_power(0)==1&&i9100_display_power_state.blanked&&i9100_panel_sleep.stage==I9P_FAULT);
  assert(ios7i9100_display_refresh_blocked());
  unsigned count=commands;assert(!ios7leo_display_power(1)&&commands==count&&!i9100_display_power_state.blanked);
@@ -77,7 +84,10 @@ for n,cmd in enumerate((['clang','-std=c99','-O1','-g','-fno-pie','-no-pie','-Wa
  result=subprocess.run(cmd,text=True,capture_output=True);(out/f'command-{n}.log').write_text(result.stdout+result.stderr)
  if result.returncode:print((result.stdout+result.stderr)[-3000:],file=sys.stderr);result.check_returncode()
  if result.stdout:print(result.stdout.strip(),flush=True)
-spec=importlib.util.spec_from_file_location('panel_host',repo.parent/'uniloader-S2I9100/scripts/i9100/inspect-charge-health.py')
+host_script=repo.parent/'uniloader-S2I9100/scripts/i9100/inspect-charge-health.py'
+if not host_script.is_file():
+ host_script=repo.parents[1]/'charge-usb-fix/uniloader-S2I9100/scripts/i9100/inspect-charge-health.py'
+spec=importlib.util.spec_from_file_location('panel_host',host_script)
 host=importlib.util.module_from_spec(spec);spec.loader.exec_module(host)
 import struct
 raw=struct.pack('<16I',1,2,1,1,3,0,0,0,2,1,0x1003,0x1000,0xa1,0x12,0x11,0x3f)
