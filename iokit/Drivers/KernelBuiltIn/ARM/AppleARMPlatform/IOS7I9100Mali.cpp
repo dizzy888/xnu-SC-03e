@@ -561,15 +561,17 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
  }else if(req->op==I9100_MALI_BO_OP_IMPORT_IOSURFACE){
   /* Wave 77B: Allow userspace post-destroy recovery to import the kernel's live
    * active scanout surface without guessing stale IOSurfaceIDs. */
+  bool isActiveScanoutReq=(req->bo_handle==I9100_MALI_SURFACE_ID_ACTIVE_SCANOUT);
   uint32_t targetSid=req->bo_handle;
   uint32_t targetW=req->width,targetH=req->height,targetStride=req->stride;
   uint64_t targetResolvedBytes=resolvedBytes;
-  if(targetSid==I9100_MALI_SURFACE_ID_ACTIVE_SCANOUT){
+  if(isActiveScanoutReq){
    uint32_t aw=0,ah=0,as=0;
    targetSid=ios7i9100_display_active_scanout_surface_id(&aw,&ah,&as);
    if(!targetSid){
     rep->status=I9100_MALI_V2_ERR_BAD_SURFACE_ID;
     i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;
+    i9100_mali_gl_shim_diag.recover_fail++;
     IOLockUnlock(submitLock);return kIOReturnSuccess;
    }
    if(aw && ah && as){
@@ -601,6 +603,9 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
       IOFree(tmpPas,kMaxTmp*sizeof(uint32_t));
      }
      if(!upgraded){
+      if(isActiveScanoutReq){
+       continue;
+      }
       rep->status=I9100_MALI_V2_ERR_BAD_SURFACE_ID;
       /* Wave 77B: Do not poison bo_import_last_err when rejecting a preparedUserBuffer
        * client image from RW scanout upgrade (intentional Wave 74B safety guard). */
@@ -612,6 +617,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
     /* Wave 76B: Track shared import refcount so destroying one alias never kills active BOs. */
     v2BoImportRefs[i]++;
     i9100_mali_gl_shim_diag.import_ok++;
+    if(isActiveScanoutReq)i9100_mali_gl_shim_diag.recover_ok++;
     rep->status=I9100_MALI_V2_OK;rep->bo_handle=v2BoHandles[i];
     rep->stride=v2BoStrides[i];rep->size_bytes=targetResolvedBytes;
     rep->reserved0=(uint64_t)v2BoPhys[i];
@@ -623,19 +629,34 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
    if(!v2BoHandles[i]){slot=(int)i;break;}
   }
-  if(slot<0){rep->status=I9100_MALI_V2_ERR_TOO_LARGE;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;}
+  if(slot<0){rep->status=I9100_MALI_V2_ERR_TOO_LARGE;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;if(isActiveScanoutReq)i9100_mali_gl_shim_diag.recover_fail++;IOLockUnlock(submitLock);return kIOReturnSuccess;}
   const uint32_t kMaxImportPages=4096U;
   uint32_t *pagePas=(uint32_t *)IOMalloc(kMaxImportPages*sizeof(uint32_t));
-  if(!pagePas){rep->status=I9100_MALI_V2_ERR_HW_FAIL;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;}
+  if(!pagePas){rep->status=I9100_MALI_V2_ERR_HW_FAIL;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;if(isActiveScanoutReq)i9100_mali_gl_shim_diag.recover_fail++;IOLockUnlock(submitLock);return kIOReturnSuccess;}
   uint32_t pageCount=0,surfW=0,surfH=0,surfStride=0,surfBytes=0,physBase=0;
   void *retainedDesc=0;
   uint32_t markScanoutNc=(req->flags & I9100_MALI_BO_FLAG_IOSURFACE_SCANOUT)?1U:0U;
   int found=ios7i9100_display_lookup_surface_pages(targetSid,markScanoutNc,
    pagePas,kMaxImportPages,&pageCount,&surfW,&surfH,&surfStride,&surfBytes,&physBase,&retainedDesc);
+  /* Wave 78B: If ACTIVE_SCANOUT lookup missed (e.g. concurrent offscreen release),
+   * fall back directly to sentinel 0xFFFFFFFFu -> primarySurfaceID (0x43e00000). */
+  if(isActiveScanoutReq && (found<=0 || pageCount==0U)){
+   pageCount=0;surfW=0;surfH=0;surfStride=0;surfBytes=0;physBase=0;retainedDesc=0;
+   found=ios7i9100_display_lookup_surface_pages(I9100_MALI_SURFACE_ID_ACTIVE_SCANOUT,1U,
+    pagePas,kMaxImportPages,&pageCount,&surfW,&surfH,&surfStride,&surfBytes,&physBase,&retainedDesc);
+   if(found>0 && pageCount>0U){
+    targetSid=1U;
+    if(surfW && surfH && surfStride){
+     targetW=surfW;targetH=surfH;targetStride=surfStride;
+     targetResolvedBytes=(uint64_t)surfStride*(uint64_t)surfH;
+    }
+   }
+  }
   if(found<=0 || pageCount==0U){
    IOFree(pagePas,kMaxImportPages*sizeof(uint32_t));
    rep->status=I9100_MALI_V2_ERR_BAD_SURFACE_ID;
    if(found>=0)i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;
+   if(isActiveScanoutReq)i9100_mali_gl_shim_diag.recover_fail++;
    IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
   uint32_t allocBytes=pageCount*I9100_MALI_PAGE_SIZE;
@@ -679,6 +700,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   v2BoImported[slot]=true;v2BoScanoutNc[slot]=(markScanoutNc!=0U);
   v2BoImportRefs[slot]=1U;
   i9100_mali_gl_shim_diag.import_ok++;
+  if(isActiveScanoutReq)i9100_mali_gl_shim_diag.recover_ok++;
   rep->status=I9100_MALI_V2_OK;rep->bo_handle=handle;
   rep->stride=targetStride;rep->size_bytes=allocBytes;
   rep->reserved0=(uint64_t)physBase;
@@ -1034,6 +1056,8 @@ IOReturn IOS7I9100Mali::handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *req,
   i9100_mali_gl_shim_diag.probe_get_int_fail_rc=req->get_int_fail_rc;
  }
  if(req->last_call_trace)i9100_mali_gl_shim_diag.probe_last_call_trace=req->last_call_trace;
+ if((req->flags & I9100_MALI_GL_PROBE_SKIP_NO_DST)!=0U)i9100_mali_gl_shim_diag.skip_no_dst++;
+ if((req->flags & I9100_MALI_GL_PROBE_SKIP_NOT_DIRTY)!=0U)i9100_mali_gl_shim_diag.skip_not_dirty++;
  rep->status=I9100_MALI_V2_OK;
  rep->probe_calls=i9100_mali_gl_shim_diag.probe_calls;
  return kIOReturnSuccess;

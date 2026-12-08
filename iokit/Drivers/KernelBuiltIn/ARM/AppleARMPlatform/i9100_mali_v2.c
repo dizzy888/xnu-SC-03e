@@ -761,7 +761,8 @@ volatile struct i9100_mali_gl_shim_diag i9100_mali_gl_shim_diag = {
     0U, 0U, 0U, 0U, 0U, 0U, I9100_MALI_GL_DRIVER_BLOB_SIZE, 0,
     0U, 0U, 0U, 0, 0, 0,
     0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
-    0U, 0U, 0, 0U, 0, 0U
+    0U, 0U, 0, 0U, 0, 0U,
+    0U, 0U, 0U, 0U
 };
 
 const uint8_t *i9100_mali_gl_shim_driver_blob(uint32_t *out_len)

@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 77332
-EXPECTED_BLOB_SHA256 = "82586a7ebef10a8437aaa73d0619ccd843890357a79656883aa83ba56116dfc8"
+EXPECTED_BLOB_SIZE = 77496
+EXPECTED_BLOB_SHA256 = "4d93f8465a6af1604dd37f5b0bc6cc95e94d21931a028c3135d4736efb8e2337"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 77332U);
+    assert(drv != NULL && drv_len == 77496U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,8 +351,12 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 77332U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 77496U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
+    assert(i9100_mali_gl_shim_diag.recover_ok == 0U);
+    assert(i9100_mali_gl_shim_diag.recover_fail == 0U);
+    assert(i9100_mali_gl_shim_diag.skip_no_dst == 0U);
+    assert(i9100_mali_gl_shim_diag.skip_not_dirty == 0U);
 }
 
 static void test_swapmeta_ios6_and_retina720(void)
@@ -702,6 +706,14 @@ def verify_sources_and_blob():
     assert "if(found>=0)i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;" in mali_cpp
     assert "return -1;" in disp
 
+    # 10. Wave 78B regressions: direct 0xFFFFFFFFu fallback in IOS7LeoDisplay,
+    #     active scanout recovery fallback + tail diag counters in IOS7I9100Mali.
+    assert "else if (surface_id == 0xFFFFFFFFU)" in disp
+    assert "bool isActiveScanoutReq=(req->bo_handle==I9100_MALI_SURFACE_ID_ACTIVE_SCANOUT);" in mali_cpp
+    assert "i9100_mali_gl_shim_diag.recover_ok++;" in mali_cpp
+    assert "i9100_mali_gl_shim_diag.skip_no_dst++;" in mali_cpp
+    assert "i9100_mali_gl_shim_diag.skip_not_dirty++;" in mali_cpp
+
 def main():
     verify_sources_and_blob()
     with tempfile.TemporaryDirectory() as td:
@@ -725,7 +737,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77332B blob + Wave 55B..77B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77496B blob + Wave 55B..78B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

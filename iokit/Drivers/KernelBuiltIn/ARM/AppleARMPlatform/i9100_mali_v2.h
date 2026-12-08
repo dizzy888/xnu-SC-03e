@@ -259,6 +259,11 @@ struct i9100_mali_gl_shim_diag {
     int32_t  probe_get_int_fail_rc;
     /* Wave 64B: packed last GLD call/error trajectory ([7:0]=last,[15:8]=prev,[23:16]=err_slot,[31:24]=err_rc) */
     uint32_t probe_last_call_trace;
+    /* Wave 78B: Post-dim active scanout recovery & flush-skip diagnostics (tail-appended, 0 offset shift) */
+    uint32_t recover_ok;
+    uint32_t recover_fail;
+    uint32_t skip_no_dst;
+    uint32_t skip_not_dirty;
 };
 
 extern volatile struct i9100_mali_gl_shim_diag i9100_mali_gl_shim_diag;

@@ -577,6 +577,11 @@ static inline int i9100_mali_v2_validate_bind_scanout_req(
 /* =========================================================================
  * Selector 5: GL_PROBE (Wave 42A zero-side-effect entrypoint telemetry)
  * ========================================================================= */
+#define I9100_MALI_GL_PROBE_RECOVER_OK     (1u << 28)
+#define I9100_MALI_GL_PROBE_RECOVER_FAIL   (1u << 29)
+#define I9100_MALI_GL_PROBE_SKIP_NO_DST    (1u << 30)
+#define I9100_MALI_GL_PROBE_SKIP_NOT_DIRTY (1u << 31)
+
 typedef struct i9100_mali_v2_gl_probe_req {
     uint32_t version;
     uint32_t flags;

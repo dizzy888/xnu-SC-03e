@@ -373,6 +373,35 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
         targetH = leoHeight;
         targetRow = leoRow;
         targetAlloc = primaryBytes;
+    } else if (surface_id == 0xFFFFFFFFU) {
+        /* Wave 78B: Direct active-scanout sentinel fallback — resolve to live
+         * non-userBuffer fullscreen activeScanoutSurfaceID if present, else 100%
+         * fall back to primarySurfaceID (physical scanout framebuffer 0x43e00000). */
+        if (activeScanoutSurfaceID && activeScanoutSurfaceID != primarySurfaceID) {
+            for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
+                IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
+                if (v->id == activeScanoutSurfaceID && !v->preparedUserBuffer &&
+                    v->pixels && v->allocationSize &&
+                    v->width == leoWidth && v->height == leoHeight) {
+                    matchedOff = v;
+                    targetPixels = v->pixels;
+                    targetKernelPixels = v->kernelPixels;
+                    targetW = v->width;
+                    targetH = v->height;
+                    targetRow = v->rowBytes;
+                    targetAlloc = v->allocationSize;
+                    break;
+                }
+            }
+        }
+        if (!targetPixels && primaryPixels && primaryBytes) {
+            targetPixels = primaryPixels;
+            targetKernelPixels = primaryKernelPixels;
+            targetW = leoWidth;
+            targetH = leoHeight;
+            targetRow = leoRow;
+            targetAlloc = primaryBytes;
+        }
     } else {
         for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
             IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
@@ -506,7 +535,8 @@ extern "C" uint32_t ios7i9100_display_active_scanout_surface_id(uint32_t *out_wi
         for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
             IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
             if (v->id == activeScanoutSurfaceID && !v->preparedUserBuffer &&
-                v->pixels && v->allocationSize) {
+                v->pixels && v->allocationSize &&
+                v->width == leoWidth && v->height == leoHeight) {
                 sid = v->id; w = v->width; h = v->height; s = v->rowBytes;
                 break;
             }
