@@ -686,6 +686,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  int pmrc=i9100_mali_pm_acquire_job(&v2Pm,nowMs);
  if(pmrc!=I9100_MALI_PM_OK){
   rep->status=(pmrc==I9100_MALI_PM_ERR_QUARANTINED)?I9100_MALI_V2_ERR_QUARANTINED:I9100_MALI_V2_ERR_SUSPENDED;
+  i9100_mali_gl_shim_diag.submit_last_err=rep->status;
   rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
   IOLockUnlock(submitLock);return kIOReturnSuccess;
  }
@@ -694,6 +695,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  if(dstSlot<0 || (v2BoImported[dstSlot] && !v2BoScanoutNc[dstSlot])){
   i9100_mali_pm_release_job(&v2Pm,nowMs);
   rep->status=I9100_MALI_V2_ERR_BAD_HANDLE;
+  i9100_mali_gl_shim_diag.submit_last_err=rep->status;
   rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
   IOLockUnlock(submitLock);return kIOReturnSuccess;
  }
@@ -702,12 +704,14 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
                             I9100_MALI_PLB_MAX_BLK,&fb)!=I9100_MALI_OK){
   i9100_mali_pm_release_job(&v2Pm,nowMs);
   rep->status=I9100_MALI_V2_ERR_BAD_DIM;
+  i9100_mali_gl_shim_diag.submit_last_err=rep->status;
   rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
   IOLockUnlock(submitLock);return kIOReturnSuccess;
  }
  if(v2BoAllocBytes[dstSlot] && (uint64_t)fb.stride*(uint64_t)fb.height>(uint64_t)v2BoAllocBytes[dstSlot]){
   i9100_mali_pm_release_job(&v2Pm,nowMs);
   rep->status=I9100_MALI_V2_ERR_BAD_SIZE;
+  i9100_mali_gl_shim_diag.submit_last_err=rep->status;
   rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
   IOLockUnlock(submitLock);return kIOReturnSuccess;
  }
@@ -719,6 +723,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
   if(s<0){
    i9100_mali_pm_release_job(&v2Pm,nowMs);
    rep->status=I9100_MALI_V2_ERR_BAD_HANDLE;
+   i9100_mali_gl_shim_diag.submit_last_err=rep->status;
    rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
    IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
@@ -727,6 +732,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  if(!v2CmdArena || !v2CmdArena->getBytesNoCopy()){
   i9100_mali_pm_release_job(&v2Pm,nowMs);
   rep->status=I9100_MALI_V2_ERR_HW_FAIL;
+  i9100_mali_gl_shim_diag.submit_last_err=rep->status;
   rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
   IOLockUnlock(submitLock);return kIOReturnSuccess;
  }

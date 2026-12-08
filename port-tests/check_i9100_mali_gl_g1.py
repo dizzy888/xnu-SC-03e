@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 76724
-EXPECTED_BLOB_SHA256 = "6266d5a5740105f19e541791be52369b591c888b692088a9e54d7d4e0557d85d"
+EXPECTED_BLOB_SIZE = 77184
+EXPECTED_BLOB_SHA256 = "b754e57b288cfce46a8aa1160877c9455e366d386216965d70044f9d29d63532"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 76724U);
+    assert(drv != NULL && drv_len == 77184U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 76724U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 77184U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
 }
 
@@ -686,6 +686,10 @@ def verify_sources_and_blob():
     assert 'mcr p15, 0, %0, c13, c0, 3\\n\\tisb' in pcb_c
     assert '__asm__ __volatile__("clrex" ::: "memory");' in pcb_c
 
+    # 7. Wave 75B regressions: dedicated malloc_zone isolation in blob + submit_last_err on RO dst reject
+    assert b"_malloc_create_zone\x00" in raw and b"_malloc_zone_calloc\x00" in raw
+    assert "rep->status=I9100_MALI_V2_ERR_BAD_HANDLE;\n  i9100_mali_gl_shim_diag.submit_last_err=rep->status;" in mali_cpp
+
 def main():
     verify_sources_and_blob()
     with tempfile.TemporaryDirectory() as td:
@@ -709,7 +713,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 76724B blob + Wave 55B..74B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77184B blob + Wave 55B..75B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":
