@@ -746,6 +746,11 @@ def verify_sources_and_blob():
     assert "if (!releasedFromMap) {" in disp
     assert "if (mappingLock) {\n        IOLockLock(mappingLock);\n        releaseMaps();" in disp
 
+    # 16. Wave 87B regressions: IOSurfaceClientSetTiled (selector 24) &
+    #     IOSurfaceClientSetPurgeable (selector 23) to eliminate 3-surface/cycle QC pool leak.
+    assert "} else if (selector == 24 && args->scalarInputCount == 2" in disp
+    assert "} else if (selector == 23 && args->scalarInputCount == 2" in disp
+
 def main():
     verify_sources_and_blob()
     with tempfile.TemporaryDirectory() as td:
@@ -769,7 +774,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77572B blob + Wave 55B..86B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77572B blob + Wave 55B..87B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

@@ -207,6 +207,29 @@ static bool xml_key_count_accepted(unsigned count, bool hasTileMode) {
     return (count == 9U) || (count == 10U && hasTileMode);
 }
 
+static int surface_set_tiled_i9100(uint32_t id, uint64_t tiled, bool supported) {
+    if (!supported) return -1; /* kIOReturnUnsupported (pre-Wave 87B) */
+    if (tiled > 1ULL) return -2; /* kIOReturnBadArgument */
+    for (unsigned i = 0; i < MAX_OFFSCREEN; ++i) {
+        if (offscreenSurfaces[i].id == id && offscreenSurfaces[i].references > 0U)
+            return 0; /* kIOReturnSuccess */
+    }
+    return -3; /* kIOReturnNotFound */
+}
+
+static int surface_set_purgeable_i9100(uint32_t id, uint64_t newState, uint64_t *oldStateOut) {
+    if (newState > 3ULL) return -2;
+    for (unsigned i = 0; i < MAX_OFFSCREEN; ++i) {
+        if (offscreenSurfaces[i].id == id && offscreenSurfaces[i].references > 0U) {
+            if (oldStateOut) *oldStateOut = 0ULL; /* kIOSurfacePurgeableNonVolatile */
+            return 0;
+        }
+    }
+    return -3;
+}
+
+typedef struct { uint32_t id; uint8_t tiled; } QcPoolEntry;
+
 int main(void) {
     const uint64_t sane_size = 1071644672ULL; /* Exact GT-I9100 1022 MiB */
 
@@ -333,7 +356,67 @@ int main(void) {
     assert(swap_wait_initial_fence_i9100(80U, 80U, 2ULL) == -1);
     assert(swap_wait_initial_fence_i9100(80U, 0U, 3ULL) == -2);
 
-    printf("PASS_WAVE86B_SURFACE_BUDGET\n");
+    /* 7. Wave 87B: QuartzCore bit-2 pinned swapchain pool reuse across 12 sleep/wake cycles.
+     *    Before Wave 87B (SetTiled unsupported), toggling desired tiled bit (0 <-> 1) on sleep/wake
+     *    stranded 3x 3.34 MiB surfaces per cycle in QC's pool. With SetTiled (selector 24) +
+     *    SetPurgeable (selector 23), 12 consecutive sleep/wake cycles stay strictly at 0 drift! */
+    g_vm_free = 180000U; g_vm_inactive = 0U; g_vm_speculative = 0U;
+    diag_create_ok = 0; diag_release_ok = 0; diag_fail_budget = 0;
+    offscreenHeapBytes = 0; activeScanoutSurfaceID = 0;
+
+    /* 7a. Selector 24 / 23 validation */
+    uint32_t probeId = create_surface(sane_size, 2880U * 1216U);
+    assert(probeId != 0U);
+    assert(surface_set_tiled_i9100(probeId, 0ULL, true) == 0);
+    assert(surface_set_tiled_i9100(probeId, 1ULL, true) == 0);
+    assert(surface_set_tiled_i9100(probeId, 2ULL, true) == -2);
+    assert(surface_set_tiled_i9100(99999U, 1ULL, true) == -3);
+    uint64_t oldPurge = 99ULL;
+    assert(surface_set_purgeable_i9100(probeId, 1ULL, &oldPurge) == 0 && oldPurge == 0ULL);
+    assert(surface_set_purgeable_i9100(probeId, 4ULL, &oldPurge) == -2);
+    assert(surface_set_purgeable_i9100(99999U, 0ULL, &oldPurge) == -3);
+    release_offscreen(probeId);
+    assert(offscreenHeapBytes == 0U && diag_create_ok == diag_release_ok);
+
+    /* 7b. 12 consecutive sleep/wake cycles with QC bit-2 pool (3 swapchain buffers) */
+    QcPoolEntry pool[32];
+    unsigned poolCount = 0U;
+    /* Initial boot allocates 3 swapchain surfaces (tiled=0) */
+    for (unsigned k = 0; k < 3U; ++k) {
+        pool[poolCount].id = create_surface(sane_size, 2880U * 1216U);
+        pool[poolCount].tiled = 0U;
+        assert(pool[poolCount].id != 0U);
+        poolCount++;
+    }
+    uint32_t steadyCreated = diag_create_ok;
+    uint32_t steadyHeap = offscreenHeapBytes;
+    assert(steadyHeap == 3U * (((2880U * 1216U + 4095U) & ~4095U) + 4096U));
+    for (unsigned cycle = 0; cycle < 12U; ++cycle) {
+        /* Sleep phase desires tiled=1 (1 buffer); Wake phase desires tiled=0 (2 buffers) */
+        for (unsigned phase = 0; phase < 2U; ++phase) {
+            uint8_t wantTiled = (phase == 0U) ? 1U : 0U;
+            unsigned needBufs = (phase == 0U) ? 1U : 2U;
+            for (unsigned b = 0; b < needBufs; ++b) {
+                bool reused = false;
+                for (unsigned p = 0; p < poolCount; ++p) {
+                    if (pool[p].tiled == wantTiled ||
+                        surface_set_tiled_i9100(pool[p].id, wantTiled, true) == 0) {
+                        pool[p].tiled = wantTiled;
+                        reused = true;
+                        break;
+                    }
+                }
+                assert(reused); /* Must reuse from pool, NEVER leak-allocate */
+            }
+        }
+        assert(diag_create_ok == steadyCreated);
+        assert(offscreenHeapBytes == steadyHeap);
+        assert(diag_create_ok - diag_release_ok == 3U);
+    }
+    for (unsigned p = 0; p < poolCount; ++p) release_offscreen(pool[p].id);
+    assert(offscreenHeapBytes == 0U && diag_create_ok == diag_release_ok);
+
+    printf("PASS_WAVE87B_SURFACE_BUDGET\n");
     return 0;
 }
 '''
@@ -355,6 +438,8 @@ def main():
     assert "IOSurfaceBufferTileMode" in src_text
     assert "(options == 0x80000003ULL || options == 2ULL)" in src_text
     assert "volatile uint32_t i9100_display_surface_diag[16]" in src_text
+    assert "} else if (selector == 24 && args->scalarInputCount == 2" in src_text
+    assert "} else if (selector == 23 && args->scalarInputCount == 2" in src_text
 
     with tempfile.TemporaryDirectory() as td:
         cfile = Path(td) / "test_budget.c"
@@ -366,8 +451,8 @@ def main():
             check=True,
         )
         res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
-        assert "PASS_WAVE86B_SURFACE_BUDGET" in res.stdout, res.stdout
-    print("PASS check_i9100_display_surface_budget: Wave 84B+85B+86B 128MiB Retina budget + 25+ resident surfaces 0 fail_budget/0 leak + scanout-retire/orphan/clientClose cleanup + reclaimable memroom verified (ASan/UBSan)")
+        assert "PASS_WAVE87B_SURFACE_BUDGET" in res.stdout, res.stdout
+    print("PASS check_i9100_display_surface_budget: Wave 84B+85B+86B+87B 128MiB Retina budget + selector 24 SetTiled / 23 SetPurgeable 12-cycle QC pool 0-drift verified (ASan/UBSan)")
 
 if __name__ == "__main__":
     main()

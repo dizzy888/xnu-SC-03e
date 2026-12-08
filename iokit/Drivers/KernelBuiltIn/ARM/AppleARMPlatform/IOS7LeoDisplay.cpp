@@ -1375,6 +1375,43 @@ IOReturn IOS7LabSurfaceClient::externalMethod(uint32_t selector, IOExternalMetho
             owned = offscreenMaps[i].id == id && offscreenMaps[i].pixels;
         result = owned ? kIOReturnSuccess : kIOReturnNotFound;
         if (owned) args->scalarOutput[0] = 0;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+    } else if (selector == 24 && args->scalarInputCount == 2 && args->scalarInput &&
+               !args->structureInputSize && !args->scalarOutputCount &&
+               !args->structureOutputSize) {
+        /* Wave 87B: Native IOSurfaceClientSetTiled(id, tiled).
+         * All GT-I9100 surfaces are physically linear BGRA8888 (CPU + Mali-400).
+         * Accepting the tile-mode hint as a linear no-op lets QuartzCore's
+         * swapchain pool (QC_get_surface / QC_pool_alloc) reuse existing 720x1200
+         * surfaces across sleep/wake instead of stranding 3x 3.34 MiB/cycle in
+         * its bit-2 pinned pool list. */
+        uint64_t id = args->scalarInput[0];
+        uint64_t tiled = args->scalarInput[1];
+        if (tiled > 1ULL) {
+            result = kIOReturnBadArgument;
+        } else {
+            bool owned = id == primarySurfaceID && pixelsMap;
+            for (unsigned i = 0; !owned && i < IOS7LAB_MAX_OFFSCREEN; ++i)
+                owned = offscreenMaps[i].id == id && offscreenMaps[i].pixels;
+            result = owned ? kIOReturnSuccess : kIOReturnNotFound;
+        }
+    } else if (selector == 23 && args->scalarInputCount == 2 && args->scalarInput &&
+               !args->structureInputSize && args->scalarOutputCount == 1 &&
+               args->scalarOutput && !args->structureOutputSize) {
+        /* Wave 87B: Native IOSurfaceClientSetPurgeable(id, newState) -> oldState.
+         * Backing pages stay non-volatile (0 = kIOSurfacePurgeableNonVolatile). */
+        uint64_t id = args->scalarInput[0];
+        uint64_t newState = args->scalarInput[1];
+        if (newState > 3ULL) {
+            result = kIOReturnBadArgument;
+        } else {
+            bool owned = id == primarySurfaceID && pixelsMap;
+            for (unsigned i = 0; !owned && i < IOS7LAB_MAX_OFFSCREEN; ++i)
+                owned = offscreenMaps[i].id == id && offscreenMaps[i].pixels;
+            result = owned ? kIOReturnSuccess : kIOReturnNotFound;
+            if (owned) args->scalarOutput[0] = 0;
+        }
+#endif
     } else if ((selector == 6 || selector == 1) && args->scalarInputCount == 1 &&
                args->scalarInput && !args->structureInputSize) {
         uint32_t id = (uint32_t)args->scalarInput[0];
