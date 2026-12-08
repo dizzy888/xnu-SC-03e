@@ -210,22 +210,12 @@ static bool xml_key_count_accepted(unsigned count, bool hasTileMode) {
 static int surface_set_tiled_i9100(uint32_t id, uint64_t tiled, bool supported) {
     if (!supported) return -1; /* kIOReturnUnsupported (pre-Wave 87B) */
     if (tiled > 1ULL) return -2; /* kIOReturnBadArgument */
+    if (id == 1U) return -1; /* Wave 88B: primarySurfaceID stays kIOReturnUnsupported */
     for (unsigned i = 0; i < MAX_OFFSCREEN; ++i) {
         if (offscreenSurfaces[i].id == id && offscreenSurfaces[i].references > 0U)
             return 0; /* kIOReturnSuccess */
     }
     return -3; /* kIOReturnNotFound */
-}
-
-static int surface_set_purgeable_i9100(uint32_t id, uint64_t newState, uint64_t *oldStateOut) {
-    if (newState > 3ULL) return -2;
-    for (unsigned i = 0; i < MAX_OFFSCREEN; ++i) {
-        if (offscreenSurfaces[i].id == id && offscreenSurfaces[i].references > 0U) {
-            if (oldStateOut) *oldStateOut = 0ULL; /* kIOSurfacePurgeableNonVolatile */
-            return 0;
-        }
-    }
-    return -3;
 }
 
 typedef struct { uint32_t id; uint8_t tiled; } QcPoolEntry;
@@ -356,25 +346,25 @@ int main(void) {
     assert(swap_wait_initial_fence_i9100(80U, 80U, 2ULL) == -1);
     assert(swap_wait_initial_fence_i9100(80U, 0U, 3ULL) == -2);
 
-    /* 7. Wave 87B: QuartzCore bit-2 pinned swapchain pool reuse across 12 sleep/wake cycles.
-     *    Before Wave 87B (SetTiled unsupported), toggling desired tiled bit (0 <-> 1) on sleep/wake
-     *    stranded 3x 3.34 MiB surfaces per cycle in QC's pool. With SetTiled (selector 24) +
-     *    SetPurgeable (selector 23), 12 consecutive sleep/wake cycles stay strictly at 0 drift! */
+    /* 7. Wave 87B/88B: QuartzCore bit-2 pinned swapchain pool reuse across 12 sleep/wake cycles.
+     *    - Primary surface (id == 1) MUST return kIOReturnUnsupported (-1) for SetTiled so QC
+     *      never pulls primaryPixels (untracked by offscreenSurfaces[] ZC fences) into swapchain.
+     *    - Owned offscreen surfaces (id > 1) accept SetTiled(0|1) so 12 consecutive sleep/wake
+     *      cycles stay strictly at 0 drift! */
     g_vm_free = 180000U; g_vm_inactive = 0U; g_vm_speculative = 0U;
     diag_create_ok = 0; diag_release_ok = 0; diag_fail_budget = 0;
     offscreenHeapBytes = 0; activeScanoutSurfaceID = 0;
 
-    /* 7a. Selector 24 / 23 validation */
+    /* 7a. Wave 88B Selector 24 validation: reject primarySurfaceID (1), accept owned offscreen */
+    assert(surface_set_tiled_i9100(1U, 0ULL, true) == -1);
+    assert(surface_set_tiled_i9100(1U, 1ULL, true) == -1);
+    assert(surface_set_tiled_i9100(1U, 2ULL, true) == -2);
     uint32_t probeId = create_surface(sane_size, 2880U * 1216U);
-    assert(probeId != 0U);
+    assert(probeId > 1U);
     assert(surface_set_tiled_i9100(probeId, 0ULL, true) == 0);
     assert(surface_set_tiled_i9100(probeId, 1ULL, true) == 0);
     assert(surface_set_tiled_i9100(probeId, 2ULL, true) == -2);
     assert(surface_set_tiled_i9100(99999U, 1ULL, true) == -3);
-    uint64_t oldPurge = 99ULL;
-    assert(surface_set_purgeable_i9100(probeId, 1ULL, &oldPurge) == 0 && oldPurge == 0ULL);
-    assert(surface_set_purgeable_i9100(probeId, 4ULL, &oldPurge) == -2);
-    assert(surface_set_purgeable_i9100(99999U, 0ULL, &oldPurge) == -3);
     release_offscreen(probeId);
     assert(offscreenHeapBytes == 0U && diag_create_ok == diag_release_ok);
 
@@ -416,7 +406,7 @@ int main(void) {
     for (unsigned p = 0; p < poolCount; ++p) release_offscreen(pool[p].id);
     assert(offscreenHeapBytes == 0U && diag_create_ok == diag_release_ok);
 
-    printf("PASS_WAVE87B_SURFACE_BUDGET\n");
+    printf("PASS_WAVE88B_SURFACE_BUDGET\n");
     return 0;
 }
 '''
@@ -439,7 +429,8 @@ def main():
     assert "(options == 0x80000003ULL || options == 2ULL)" in src_text
     assert "volatile uint32_t i9100_display_surface_diag[16]" in src_text
     assert "} else if (selector == 24 && args->scalarInputCount == 2" in src_text
-    assert "} else if (selector == 23 && args->scalarInputCount == 2" in src_text
+    assert "} else if (id == primarySurfaceID) {" in src_text
+    assert "selector == 23" not in src_text
 
     with tempfile.TemporaryDirectory() as td:
         cfile = Path(td) / "test_budget.c"
@@ -451,8 +442,8 @@ def main():
             check=True,
         )
         res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
-        assert "PASS_WAVE87B_SURFACE_BUDGET" in res.stdout, res.stdout
-    print("PASS check_i9100_display_surface_budget: Wave 84B+85B+86B+87B 128MiB Retina budget + selector 24 SetTiled / 23 SetPurgeable 12-cycle QC pool 0-drift verified (ASan/UBSan)")
+        assert "PASS_WAVE88B_SURFACE_BUDGET" in res.stdout, res.stdout
+    print("PASS check_i9100_display_surface_budget: Wave 84B..88B 128MiB Retina budget + offscreen-only selector 24 SetTiled (primary rejected, selector 23 reverted) 12-cycle QC pool 0-drift verified (ASan/UBSan)")
 
 if __name__ == "__main__":
     main()

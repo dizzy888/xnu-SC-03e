@@ -1379,37 +1379,29 @@ IOReturn IOS7LabSurfaceClient::externalMethod(uint32_t selector, IOExternalMetho
     } else if (selector == 24 && args->scalarInputCount == 2 && args->scalarInput &&
                !args->structureInputSize && !args->scalarOutputCount &&
                !args->structureOutputSize) {
-        /* Wave 87B: Native IOSurfaceClientSetTiled(id, tiled).
-         * All GT-I9100 surfaces are physically linear BGRA8888 (CPU + Mali-400).
-         * Accepting the tile-mode hint as a linear no-op lets QuartzCore's
-         * swapchain pool (QC_get_surface / QC_pool_alloc) reuse existing 720x1200
-         * surfaces across sleep/wake instead of stranding 3x 3.34 MiB/cycle in
-         * its bit-2 pinned pool list. */
+        /* Wave 88B: Native IOSurfaceClientSetTiled(id, tiled) for owned offscreen
+         * swapchain surfaces ONLY.
+         * - Primary surface (id == primarySurfaceID) is intentionally rejected with
+         *   kIOReturnUnsupported so QuartzCore never pulls primaryPixels (not in
+         *   offscreenSurfaces[], lacking ZC acquireFence/releaseFence/scanoutPhysical
+         *   tracking) into its double-buffered swapchain (Wave 88A blackscreen fix).
+         * - Owned offscreen surfaces accept tiled={0,1} as a linear no-op so
+         *   QC_get_surface (0x32da93dc) / QC_pool_alloc (0x32da63d8) reuse pooled
+         *   720x1200 swapchain surfaces across sleep/wake (0-leak steady state).
+         * - Selector 23 (IOSurfaceClientSetPurgeable) stays kIOReturnUnsupported so
+         *   CA::Render (0x32cf3668) immediately releases expired cached surfaces
+         *   instead of pinning up to 256 MiB in a fake-volatile cache. */
         uint64_t id = args->scalarInput[0];
         uint64_t tiled = args->scalarInput[1];
         if (tiled > 1ULL) {
             result = kIOReturnBadArgument;
+        } else if (id == primarySurfaceID) {
+            result = kIOReturnUnsupported;
         } else {
-            bool owned = id == primarySurfaceID && pixelsMap;
+            bool owned = false;
             for (unsigned i = 0; !owned && i < IOS7LAB_MAX_OFFSCREEN; ++i)
                 owned = offscreenMaps[i].id == id && offscreenMaps[i].pixels;
             result = owned ? kIOReturnSuccess : kIOReturnNotFound;
-        }
-    } else if (selector == 23 && args->scalarInputCount == 2 && args->scalarInput &&
-               !args->structureInputSize && args->scalarOutputCount == 1 &&
-               args->scalarOutput && !args->structureOutputSize) {
-        /* Wave 87B: Native IOSurfaceClientSetPurgeable(id, newState) -> oldState.
-         * Backing pages stay non-volatile (0 = kIOSurfacePurgeableNonVolatile). */
-        uint64_t id = args->scalarInput[0];
-        uint64_t newState = args->scalarInput[1];
-        if (newState > 3ULL) {
-            result = kIOReturnBadArgument;
-        } else {
-            bool owned = id == primarySurfaceID && pixelsMap;
-            for (unsigned i = 0; !owned && i < IOS7LAB_MAX_OFFSCREEN; ++i)
-                owned = offscreenMaps[i].id == id && offscreenMaps[i].pixels;
-            result = owned ? kIOReturnSuccess : kIOReturnNotFound;
-            if (owned) args->scalarOutput[0] = 0;
         }
 #endif
     } else if ((selector == 6 || selector == 1) && args->scalarInputCount == 1 &&
