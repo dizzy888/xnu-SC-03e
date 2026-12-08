@@ -730,7 +730,6 @@ def verify_sources_and_blob():
     #     + bridge fence release outside primaryLock + Retina 720 48MiB displayBudget
     #     + post-wake SwapWait(0, 0x80000003, 0) idle check.
     assert "if (releasedZcID && gI9100DisplayReleaseFence)" in disp
-    assert "uint64_t maxBudget=(offscreenPixelBytes>1920U*800U)?(48U*1024U*1024U):(16U*1024U*1024U);" in disp
     assert "bool idle = !activeTransaction;" in disp
 
     # 14. Wave 85B regressions: reclaimable inactive+speculative pages in ios7leo_memory_room
@@ -740,6 +739,12 @@ def verify_sources_and_blob():
     assert "IOSurfaceBufferTileMode" in disp
     assert "(options == 0x80000003ULL || options == 2ULL)" in disp
     assert "volatile uint32_t i9100_display_surface_diag[16]" in disp
+
+    # 15. Wave 86B regressions: Retina 720 128 MiB displayBudget cap + scanout-retirement
+    #     diag parity + describeOffscreen orphan reclaim + clientClose immediate release.
+    assert "uint64_t maxBudget=(offscreenPixelBytes>1920U*800U)?(128U*1024U*1024U):(16U*1024U*1024U);" in disp
+    assert "if (!releasedFromMap) {" in disp
+    assert "if (mappingLock) {\n        IOLockLock(mappingLock);\n        releaseMaps();" in disp
 
 def main():
     verify_sources_and_blob()
@@ -764,7 +769,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77572B blob + Wave 55B..85B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77572B blob + Wave 55B..86B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

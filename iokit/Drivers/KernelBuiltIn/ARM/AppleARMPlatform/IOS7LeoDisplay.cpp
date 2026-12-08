@@ -807,7 +807,14 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
                             if (v->id == previous) {
                                 previousReleaseFence = v->releaseFence;
                                 if (!v->references) {
-                                    retired = *v; offscreenHeapBytes -= v->chargedBytes; bzero(v, sizeof(*v));
+                                    retired = *v;
+                                    if (offscreenHeapBytes >= v->chargedBytes)
+                                        offscreenHeapBytes -= v->chargedBytes;
+                                    else
+                                        offscreenHeapBytes = 0;
+                                    i9100_display_surface_diag[6]++;
+                                    i9100_display_surface_diag[7] = offscreenHeapBytes;
+                                    bzero(v, sizeof(*v));
                                 }
                                 break;
                             }
@@ -846,7 +853,18 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
                     previousReleaseFence = v->releaseFence;
                 }
 #endif
-                if(!v->references){retired=*v;offscreenHeapBytes-=v->chargedBytes;bzero(v,sizeof(*v));}
+                if(!v->references){
+                    retired=*v;
+                    if(offscreenHeapBytes>=v->chargedBytes)
+                        offscreenHeapBytes-=v->chargedBytes;
+                    else
+                        offscreenHeapBytes=0;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+                    i9100_display_surface_diag[6]++;
+                    i9100_display_surface_diag[7]=offscreenHeapBytes;
+#endif
+                    bzero(v,sizeof(*v));
+                }
                 break;
             }
         }
@@ -1220,8 +1238,39 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
         i9100_display_surface_diag[5]++;
 #endif
+        bool releasedFromMap = false;
         for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i)
-            if (offscreenMaps[i].id == id) { releaseOffscreen(i); break; }
+            if (offscreenMaps[i].id == id) { releaseOffscreen(i); releasedFromMap = true; break; }
+        if (!releasedFromMap) {
+            /* Wave 86B: Reclaim newly allocated surface if describeOffscreen()
+             * failed before binding offscreenMaps[], preventing orphan leaks. */
+            IOS7LabOffscreenSurface orphan;
+            bzero(&orphan, sizeof(orphan));
+            IOLockLock(primaryLock);
+            for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
+                IOS7LabOffscreenSurface *s = &offscreenSurfaces[i];
+                if (s->id != id) continue;
+                if (s->references) --s->references;
+                if (!s->references && id != activeScanoutSurfaceID) {
+                    orphan = *s;
+                    if (offscreenHeapBytes >= s->chargedBytes)
+                        offscreenHeapBytes -= s->chargedBytes;
+                    else
+                        offscreenHeapBytes = 0;
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+                    i9100_display_surface_diag[6]++;
+                    i9100_display_surface_diag[7] = offscreenHeapBytes;
+#endif
+                    bzero(s, sizeof(*s));
+                }
+                break;
+            }
+            IOLockUnlock(primaryLock);
+            if (orphan.kernelPixels) orphan.kernelPixels->release();
+            if (orphan.kernelControl) orphan.kernelControl->release();
+            if (orphan.pixels) { if (orphan.preparedUserBuffer) orphan.pixels->complete(kIODirectionInOut); orphan.pixels->release(); }
+            if (orphan.control) orphan.control->release();
+        }
     }
     return result;
 }
@@ -1238,6 +1287,13 @@ void IOS7LabSurfaceClient::free(void)
 
 IOReturn IOS7LabSurfaceClient::clientClose(void)
 {
+    if (mappingLock) {
+        IOLockLock(mappingLock);
+        releaseMaps();
+        for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i)
+            releaseOffscreen(i);
+        IOLockUnlock(mappingLock);
+    }
     terminate();
     return kIOReturnSuccess;
 }
@@ -2901,7 +2957,7 @@ void ios7leo_register_display(IOService *platform)
     if(freePages<=guard)return;
     uint64_t budget=(managed>>3)*4096U,available=((freePages-guard)/2U)*4096U;
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
-    uint64_t maxBudget=(offscreenPixelBytes>1920U*800U)?(48U*1024U*1024U):(16U*1024U*1024U);
+    uint64_t maxBudget=(offscreenPixelBytes>1920U*800U)?(128U*1024U*1024U):(16U*1024U*1024U);
     if(budget>available)budget=available;if(budget>maxBudget)budget=maxBudget;
 #else
     if(budget>available)budget=available;if(budget>16U*1024U*1024U)budget=16U*1024U*1024U;
