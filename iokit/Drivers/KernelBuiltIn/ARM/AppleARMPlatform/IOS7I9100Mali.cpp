@@ -57,6 +57,7 @@ class IOS7I9100Mali : public IOService {
  uint32_t v2BoAllocBytes[I9100_MALI_MAX_BOS];
  bool v2BoImported[I9100_MALI_MAX_BOS];
  bool v2BoScanoutNc[I9100_MALI_MAX_BOS];
+ uint32_t v2BoImportRefs[I9100_MALI_MAX_BOS];
  uint32_t v2NextGpuVa;
  static uint32_t read(void *,unsigned,unsigned);
  static void write(void *,unsigned,unsigned,uint32_t);
@@ -113,6 +114,7 @@ bool IOS7I9100Mali::init(void)
  bzero(v2BoAllocBytes,sizeof(v2BoAllocBytes));
  bzero(v2BoImported,sizeof(v2BoImported));
  bzero(v2BoScanoutNc,sizeof(v2BoScanoutNc));
+ bzero(v2BoImportRefs,sizeof(v2BoImportRefs));
  submitLock=IOLockAlloc();return submitLock!=0;
 }
 uint32_t IOS7I9100Mali::read(void *cookie,unsigned region,unsigned offset)
@@ -425,6 +427,7 @@ void IOS7I9100Mali::handleClientClose(void)
      v2BoStrides[i]=0;v2BoPhys[i]=0;v2BoGpuVas[i]=0;
      v2BoSurfaceIds[i]=0;v2BoAllocBytes[i]=0;
      v2BoImported[i]=false;v2BoScanoutNc[i]=false;
+     v2BoImportRefs[i]=0;
     }
    }
   }
@@ -442,7 +445,7 @@ void IOS7I9100Mali::free(void)
     v2BoDescs[i]->release();
     v2BoDescs[i]=0;
    }
-   v2BoImported[i]=false;v2BoHandles[i]=0;v2BoSurfaceIds[i]=0;
+   v2BoImported[i]=false;v2BoHandles[i]=0;v2BoSurfaceIds[i]=0;v2BoImportRefs[i]=0;
   }
   if(v2CmdArena){
    v2CmdArena->complete(kIODirectionInOut);
@@ -551,6 +554,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   v2BoStrides[slot]=req->stride;v2BoPhys[slot]=(uint32_t)pa;v2BoGpuVas[slot]=gpuVa;
   v2BoSurfaceIds[slot]=0U;v2BoAllocBytes[slot]=allocBytes;
   v2BoImported[slot]=false;v2BoScanoutNc[slot]=false;
+  v2BoImportRefs[slot]=1U;
   rep->status=I9100_MALI_V2_OK;rep->bo_handle=handle;
   i9100_mali_gl_shim_diag.bo_create_ok++;
   rep->stride=req->stride;rep->size_bytes=allocBytes;
@@ -583,6 +587,8 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
       return kIOReturnSuccess;
      }
     }
+    /* Wave 76B: Track shared import refcount so destroying one alias never kills active BOs. */
+    v2BoImportRefs[i]++;
     i9100_mali_gl_shim_diag.import_ok++;
     rep->status=I9100_MALI_V2_OK;rep->bo_handle=v2BoHandles[i];
     rep->stride=v2BoStrides[i];rep->size_bytes=resolvedBytes;
@@ -647,6 +653,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   v2BoStrides[slot]=req->stride;v2BoPhys[slot]=physBase;v2BoGpuVas[slot]=gpuVa;
   v2BoSurfaceIds[slot]=req->bo_handle;v2BoAllocBytes[slot]=allocBytes;
   v2BoImported[slot]=true;v2BoScanoutNc[slot]=(markScanoutNc!=0U);
+  v2BoImportRefs[slot]=1U;
   i9100_mali_gl_shim_diag.import_ok++;
   rep->status=I9100_MALI_V2_OK;rep->bo_handle=handle;
   rep->stride=req->stride;rep->size_bytes=allocBytes;
@@ -654,6 +661,14 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
  }else{
   int slot=findV2BoSlotLocked(req->bo_handle);
   if(slot<0){rep->status=I9100_MALI_V2_ERR_BAD_HANDLE;IOLockUnlock(submitLock);return kIOReturnSuccess;}
+  /* Wave 76B: Keep shared imported IOSurface BO alive while other owners hold references. */
+  if(v2BoImported[slot] && v2BoImportRefs[slot]>1U){
+   v2BoImportRefs[slot]--;
+   rep->status=I9100_MALI_V2_OK;rep->bo_handle=req->bo_handle;
+   rep->reserved0=(uint64_t)v2BoImportRefs[slot];
+   IOLockUnlock(submitLock);
+   return kIOReturnSuccess;
+  }
   int freedNow=0;
   int rc=i9100_mali_bo_release(&v2BoTable,&v2Vm,req->bo_handle,&freedNow);
   if(rc!=I9100_MALI_OK){rep->status=I9100_MALI_V2_ERR_BAD_HANDLE;IOLockUnlock(submitLock);return kIOReturnSuccess;}
@@ -667,8 +682,10 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
    v2BoStrides[slot]=0;v2BoPhys[slot]=0;v2BoGpuVas[slot]=0;
    v2BoSurfaceIds[slot]=0;v2BoAllocBytes[slot]=0;
    v2BoImported[slot]=false;v2BoScanoutNc[slot]=false;
+   v2BoImportRefs[slot]=0;
   }
   rep->status=I9100_MALI_V2_OK;rep->bo_handle=req->bo_handle;
+  rep->reserved0=0ULL;
  }
  IOLockUnlock(submitLock);
  return kIOReturnSuccess;

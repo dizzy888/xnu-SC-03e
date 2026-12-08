@@ -373,7 +373,8 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
     } else {
         for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
             IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
-            if (v->id == surface_id && v->references && v->pixels && v->allocationSize) {
+            if (v->id == surface_id && (v->references || surface_id == activeScanoutSurfaceID) &&
+                v->pixels && v->allocationSize) {
                 matchedOff = v;
                 targetPixels = v->pixels;
                 targetKernelPixels = v->kernelPixels;
