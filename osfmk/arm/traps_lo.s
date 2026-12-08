@@ -716,6 +716,9 @@ restart_kernel_execution:
 
     /* The following routine should also be shared with data abort. */
 restore_kernel_context:
+#ifdef _ARM_ARCH_7
+    clrex
+#endif
     ldmfd   sp, {r0-r12}
     add     sp, sp, #0x3C
     rfefd   sp!

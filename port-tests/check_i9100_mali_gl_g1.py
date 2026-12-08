@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 59684
-EXPECTED_BLOB_SHA256 = "6dda7dd47c3b3691bc3385f0127ed02c775e461d466933eaa743c8dc25bb2a2c"
+EXPECTED_BLOB_SIZE = 59732
+EXPECTED_BLOB_SHA256 = "48c85c19fec83e9257dccc9f9d77b0c8d651c7aecc9f41408b575a0f34699008"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 59684U);
+    assert(drv != NULL && drv_len == 59732U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 59684U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 59732U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
 }
 
@@ -674,7 +674,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 59684B blob + Wave 55B/61B/62B/64B/65B/66B/68B/70B/71B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 59732B blob + Wave 55B/61B/62B/64B/65B/66B/68B/70B/71B/72B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":
