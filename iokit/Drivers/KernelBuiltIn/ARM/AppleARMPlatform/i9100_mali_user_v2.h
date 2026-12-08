@@ -118,6 +118,7 @@ I9100_MALI_V2_STATIC_ASSERT(rect_size, sizeof(i9100_mali_v2_rect_t) == 16u);
 #define I9100_MALI_BO_OP_CREATE            1u
 #define I9100_MALI_BO_OP_DESTROY           2u
 #define I9100_MALI_BO_OP_IMPORT_IOSURFACE  3u  /* bo_handle carries IOSurfaceID */
+#define I9100_MALI_SURFACE_ID_ACTIVE_SCANOUT 0xFFFFFFFFu
 
 #define I9100_MALI_BO_TYPE_LINEAR_BGRA8888 1u
 #define I9100_MALI_BO_TYPE_GENERIC_DATA    2u

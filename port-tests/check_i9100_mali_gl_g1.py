@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 77216
-EXPECTED_BLOB_SHA256 = "4c86aa7942675a616765123dbb5fe328ca04eca14a024f139185f0f817f78ddf"
+EXPECTED_BLOB_SIZE = 77332
+EXPECTED_BLOB_SHA256 = "82586a7ebef10a8437aaa73d0619ccd843890357a79656883aa83ba56116dfc8"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 77216U);
+    assert(drv != NULL && drv_len == 77332U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 77216U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 77332U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
 }
 
@@ -695,6 +695,13 @@ def verify_sources_and_blob():
     assert "if(v2BoImported[slot] && v2BoImportRefs[slot]>1U)" in mali_cpp
     assert "surface_id == activeScanoutSurfaceID" in disp
 
+    # 9. Wave 77B regressions: active scanout surface recovery + preparedUserBuffer guard distinction
+    assert "ios7i9100_display_active_scanout_surface_id" in disp
+    assert "I9100_MALI_SURFACE_ID_ACTIVE_SCANOUT" in mali_cpp
+    assert "if(lookupRc>=0)i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;" in mali_cpp
+    assert "if(found>=0)i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;" in mali_cpp
+    assert "return -1;" in disp
+
 def main():
     verify_sources_and_blob()
     with tempfile.TemporaryDirectory() as td:
@@ -718,7 +725,7 @@ def main():
         assert "PASS_C_MALI_GL_G1" in res.stdout
     print(
         "PASS check_i9100_mali_gl_g1: BO_OP_IMPORT_IOSURFACE + Selector4 BIND_SCANOUT "
-        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77216B blob + Wave 55B..76B verified (ASan/UBSan)"
+        "+ 4-PP Hilbert exec/timeout/quarantine + iOS6 swapmeta & Retina 720x1200 + mali_gl_shim=0/1 & leo_cow 77332B blob + Wave 55B..77B verified (ASan/UBSan)"
     )
 
 if __name__ == "__main__":

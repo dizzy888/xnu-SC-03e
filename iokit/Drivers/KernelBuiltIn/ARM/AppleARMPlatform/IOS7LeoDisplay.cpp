@@ -67,6 +67,9 @@ int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
                                            uint32_t *out_alloc_bytes,
                                            uint32_t *out_phys_base,
                                            void **out_retained_desc);
+uint32_t ios7i9100_display_active_scanout_surface_id(uint32_t *out_width,
+                                                     uint32_t *out_height,
+                                                     uint32_t *out_stride);
 #include <vm/pmap.h>
 addr64_t kvtophys(vm_offset_t va);
 void pmap_set_cache_attributes(ppnum_t, unsigned int);
@@ -387,10 +390,11 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
         }
     }
     /* Wave 74B: Never flip a userBuffer (non-page-aligned user heap) IOSurface
-     * to Normal NC or allow it to be imported as a scanout/render target. */
+     * to Normal NC or allow it to be imported as a scanout/render target.
+     * Wave 77B: Return -1 (distinct from 0 = missing) so Mali recognizes the policy guard. */
     if (matchedOff && matchedOff->preparedUserBuffer && mark_scanout_nc) {
         IOLockUnlock(primaryLock);
-        return 0;
+        return -1;
     }
     if (targetPixels && targetAlloc) {
         uint32_t p = 0;
@@ -489,6 +493,33 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
     }
     IOLockUnlock(primaryLock);
     return ok;
+}
+extern "C" uint32_t ios7i9100_display_active_scanout_surface_id(uint32_t *out_width,
+                                                                uint32_t *out_height,
+                                                                uint32_t *out_stride)
+{
+    if (!primaryLock)
+        return 0U;
+    uint32_t sid = 0U, w = 0U, h = 0U, s = 0U;
+    IOLockLock(primaryLock);
+    if (activeScanoutSurfaceID && activeScanoutSurfaceID != primarySurfaceID) {
+        for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
+            IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
+            if (v->id == activeScanoutSurfaceID && !v->preparedUserBuffer &&
+                v->pixels && v->allocationSize) {
+                sid = v->id; w = v->width; h = v->height; s = v->rowBytes;
+                break;
+            }
+        }
+    }
+    if (!sid && primaryPixels && primaryBytes) {
+        sid = primarySurfaceID; w = leoWidth; h = leoHeight; s = leoRow;
+    }
+    IOLockUnlock(primaryLock);
+    if (out_width) *out_width = w;
+    if (out_height) *out_height = h;
+    if (out_stride) *out_stride = s;
+    return sid;
 }
 #endif
 static uint32_t nextOffscreenSurfaceID = 1;

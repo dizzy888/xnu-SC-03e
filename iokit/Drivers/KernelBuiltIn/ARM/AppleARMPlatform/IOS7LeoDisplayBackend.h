@@ -42,6 +42,9 @@ int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
                                            uint32_t *out_alloc_bytes,
                                            uint32_t *out_phys_base,
                                            void **out_retained_desc);
+uint32_t ios7i9100_display_active_scanout_surface_id(uint32_t *out_width,
+                                                     uint32_t *out_height,
+                                                     uint32_t *out_stride);
 #endif
 #ifdef __cplusplus
 }
