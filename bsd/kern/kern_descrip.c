@@ -4750,13 +4750,6 @@ flock(proc_t p, struct flock_args *uap, __unused int32_t *retval)
 
 	AUDIT_ARG(fd, uap->fd);
 	if ( (error = fp_getfvp(p, fd, &fp, &vp)) ) {
-		if (error == ENOTSUP) {
-			struct pshmnode *pnode = NULL;
-			if (fp_getfpshm(p, fd, &fp, &pnode) == 0) {
-				error = pshm_flock(pnode, how);
-				fp_drop(p, fd, fp, 0);
-			}
-		}
 		return(error);
 	}
 	if ( (error = vnode_getwithref(vp)) ) {

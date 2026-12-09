@@ -199,7 +199,6 @@ struct psemnode;
 int fp_getfpsem(struct proc *p, int fd, struct fileproc **resultfp, struct psemnode  **resultpsem);
 struct pshmnode;
 int fp_getfpshm(struct proc *p, int fd, struct fileproc **resultfp, struct pshmnode  **resultpshm);
-int pshm_flock(struct pshmnode *pnode, int how);
 struct pipe;
 int fp_getfpipe(struct proc *p, int fd, struct fileproc **resultfp, struct pipe  **resultpipe);
 struct atalk;

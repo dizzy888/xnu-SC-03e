@@ -65,7 +65,6 @@
 #include <sys/tty.h>
 #include <sys/malloc.h>
 #include <sys/mman.h>
-#include <sys/fcntl.h>
 #include <sys/stat.h>
 #include <sys/sysproto.h>
 #include <sys/proc_info.h>
@@ -110,9 +109,6 @@ struct pshminfo {
 	gid_t		pshm_gid;
 	char		pshm_name[PSHMNAMLEN + 1];	/* segment name */
 	struct pshmobj *pshm_memobjects;
-	unsigned int	pshm_flock_shcount;
-	unsigned int	pshm_flock_excount;
-	unsigned int	pshm_flock_waiters;
 #if DIAGNOSTIC
 	unsigned int 	pshm_readcount;
 	unsigned int 	pshm_writecount;
@@ -160,7 +156,6 @@ struct pshmnode {
 	user_size_t	map_size;	/* XXX unused ? */
 	struct pshminfo *pinfo;
 	unsigned int	pshm_usecount;
-	unsigned int	pshm_flock_state;
 #if DIAGNOSTIC
 	unsigned int readcnt;
 	unsigned int writecnt;
@@ -1191,127 +1186,6 @@ pshm_close(struct pshminfo *pinfo, int dropref)
 	return (error);
 }
 
-/* already called with PSHM_SUBSYS_LOCK held */
-static void
-pshm_flock_release_locked(struct pshmnode *pnode)
-{
-	struct pshminfo *pinfo;
-
-	if (pnode == NULL || pnode->pinfo == PSHMINFO_NULL)
-		return;
-
-	pinfo = pnode->pinfo;
-	if (pnode->pshm_flock_state == LOCK_SH) {
-		if (pinfo->pshm_flock_shcount > 0)
-			pinfo->pshm_flock_shcount--;
-		pnode->pshm_flock_state = 0;
-		if (pinfo->pshm_flock_waiters > 0)
-			wakeup(&pinfo->pshm_flock_waiters);
-	} else if (pnode->pshm_flock_state == LOCK_EX) {
-		if (pinfo->pshm_flock_excount > 0)
-			pinfo->pshm_flock_excount--;
-		pnode->pshm_flock_state = 0;
-		if (pinfo->pshm_flock_waiters > 0)
-			wakeup(&pinfo->pshm_flock_waiters);
-	}
-}
-
-int
-pshm_flock(struct pshmnode *pnode, int how)
-{
-	struct pshminfo *pinfo;
-	int error = 0;
-
-	if (pnode == NULL)
-		return (EBADF);
-
-	PSHM_SUBSYS_LOCK();
-	pinfo = pnode->pinfo;
-	if (pinfo == PSHMINFO_NULL) {
-		PSHM_SUBSYS_UNLOCK();
-		return (EBADF);
-	}
-
-	if (how & LOCK_UN) {
-		pshm_flock_release_locked(pnode);
-		PSHM_SUBSYS_UNLOCK();
-		return (0);
-	}
-
-	if (how & LOCK_EX) {
-		if (pnode->pshm_flock_state == LOCK_EX) {
-			PSHM_SUBSYS_UNLOCK();
-			return (0);
-		}
-		if (pnode->pshm_flock_state == LOCK_SH) {
-			if (pinfo->pshm_flock_shcount == 1 && pinfo->pshm_flock_excount == 0) {
-				pinfo->pshm_flock_shcount = 0;
-				pinfo->pshm_flock_excount = 1;
-				pnode->pshm_flock_state = LOCK_EX;
-				PSHM_SUBSYS_UNLOCK();
-				return (0);
-			}
-			if (how & LOCK_NB) {
-				PSHM_SUBSYS_UNLOCK();
-				return (EWOULDBLOCK);
-			}
-			pshm_flock_release_locked(pnode);
-		}
-		while (pinfo->pshm_flock_excount > 0 || pinfo->pshm_flock_shcount > 0) {
-			if (how & LOCK_NB) {
-				PSHM_SUBSYS_UNLOCK();
-				return (EWOULDBLOCK);
-			}
-			pinfo->pshm_flock_waiters++;
-			error = msleep(&pinfo->pshm_flock_waiters, &psx_shm_subsys_mutex,
-			    PVFS | PCATCH, "pshm_flock", 0);
-			pinfo->pshm_flock_waiters--;
-			if (error) {
-				PSHM_SUBSYS_UNLOCK();
-				return (error);
-			}
-		}
-		pinfo->pshm_flock_excount = 1;
-		pnode->pshm_flock_state = LOCK_EX;
-	} else if (how & LOCK_SH) {
-		if (pnode->pshm_flock_state == LOCK_SH) {
-			PSHM_SUBSYS_UNLOCK();
-			return (0);
-		}
-		if (pnode->pshm_flock_state == LOCK_EX) {
-			if (pinfo->pshm_flock_excount > 0)
-				pinfo->pshm_flock_excount--;
-			pinfo->pshm_flock_shcount++;
-			pnode->pshm_flock_state = LOCK_SH;
-			if (pinfo->pshm_flock_waiters > 0)
-				wakeup(&pinfo->pshm_flock_waiters);
-			PSHM_SUBSYS_UNLOCK();
-			return (0);
-		}
-		while (pinfo->pshm_flock_excount > 0) {
-			if (how & LOCK_NB) {
-				PSHM_SUBSYS_UNLOCK();
-				return (EWOULDBLOCK);
-			}
-			pinfo->pshm_flock_waiters++;
-			error = msleep(&pinfo->pshm_flock_waiters, &psx_shm_subsys_mutex,
-			    PVFS | PCATCH, "pshm_flock", 0);
-			pinfo->pshm_flock_waiters--;
-			if (error) {
-				PSHM_SUBSYS_UNLOCK();
-				return (error);
-			}
-		}
-		pinfo->pshm_flock_shcount++;
-		pnode->pshm_flock_state = LOCK_SH;
-	} else {
-		error = EBADF;
-	}
-
-	PSHM_SUBSYS_UNLOCK();
-	return (error);
-}
-
 /* vfs_context_t passed to match prototype for struct fileops */
 static int
 pshm_closefile(struct fileglob *fg, __unused vfs_context_t ctx)
@@ -1323,7 +1197,6 @@ pshm_closefile(struct fileglob *fg, __unused vfs_context_t ctx)
 
 	if ((pnode = (struct pshmnode *)fg->fg_data) != NULL) {
 		if (pnode->pinfo != PSHMINFO_NULL) {
-			pshm_flock_release_locked(pnode);
 			error =  pshm_close(pnode->pinfo, 0);
 		}
 		FREE(pnode, M_SHM);
