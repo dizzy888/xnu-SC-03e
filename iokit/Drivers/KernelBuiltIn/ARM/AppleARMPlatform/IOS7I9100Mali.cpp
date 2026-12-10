@@ -1205,6 +1205,18 @@ IOReturn IOS7I9100Mali::handleV2GeomDiag(const i9100_mali_v2_geom_diag_req_t *re
    i9100_mali_geom_diag.ok_quad_meta[qi][cj]=req->ok_quad_meta[qi][cj];
   }
  }
+ if(req->cpu_upload_ok>i9100_mali_geom_diag.cpu_upload_ok)
+  i9100_mali_geom_diag.cpu_upload_ok=req->cpu_upload_ok;
+ i9100_mali_geom_diag.cpu_upload_fail_mask |= req->cpu_upload_fail_mask;
+ if(req->cpu_upload_last_err!=0)
+  i9100_mali_geom_diag.cpu_upload_last_err=req->cpu_upload_last_err;
+ if(req->cpu_upload_fail_mask!=0U && i9100_mali_geom_diag.cpu_fail_w_h_flags_fmt[0]==0U &&
+    i9100_mali_geom_diag.cpu_fail_w_h_flags_fmt[3]==0U){
+  for(uint32_t k=0;k<4;++k)
+   i9100_mali_geom_diag.cpu_fail_w_h_flags_fmt[k]=req->cpu_fail_w_h_flags_fmt[k];
+ }
+ if(req->black_clear_guarded>i9100_mali_geom_diag.black_clear_guarded)
+  i9100_mali_geom_diag.black_clear_guarded=req->black_clear_guarded;
  rep->status=I9100_MALI_V2_OK;
  rep->report_calls=i9100_mali_geom_diag.report_calls;
  return kIOReturnSuccess;

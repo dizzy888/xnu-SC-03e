@@ -305,6 +305,12 @@ struct i9100_mali_geom_diag {
     int16_t  ok_dst_rects[4][4];
     int16_t  ok_src_rects[4][4];
     uint16_t ok_quad_meta[4][4];
+    /* Wave 107A: CPU-texel upload & 0-quad black-clear guard telemetry (tail-appended, +32B) */
+    uint32_t cpu_upload_ok;
+    uint32_t cpu_upload_fail_mask;
+    int32_t  cpu_upload_last_err;
+    uint32_t cpu_fail_w_h_flags_fmt[4];
+    uint32_t black_clear_guarded;
 };
 extern volatile struct i9100_mali_geom_diag i9100_mali_geom_diag;
 const uint8_t *i9100_mali_gl_shim_driver_blob(uint32_t *out_len);

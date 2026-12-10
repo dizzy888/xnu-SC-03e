@@ -636,6 +636,16 @@ I9100_MALI_V2_STATIC_ASSERT(gl_probe_rep_size,
 #define I9100_MALI_GEOM_REJ_NO_UV_ATTRIB       (1u << 12)
 #define I9100_MALI_GEOM_REJ_OTHER              (1u << 13)
 
+/* Wave 107A: CPU-texel upload failure stage bitmask (cpu_upload_fail_mask) */
+#define I9100_MALI_CPU_UPLOAD_FAIL_NULL_DESC   (1u << 0)
+#define I9100_MALI_CPU_UPLOAD_FAIL_FLAGS_IOS   (1u << 1)
+#define I9100_MALI_CPU_UPLOAD_FAIL_DIM_OR_PTR  (1u << 2)
+#define I9100_MALI_CPU_UPLOAD_FAIL_BAD_FMT     (1u << 3)
+#define I9100_MALI_CPU_UPLOAD_FAIL_BUDGET      (1u << 4)
+#define I9100_MALI_CPU_UPLOAD_FAIL_BO_CREATE   (1u << 5)
+#define I9100_MALI_CPU_UPLOAD_FAIL_BO_UPLOAD   (1u << 6)
+#define I9100_MALI_CPU_UPLOAD_FAIL_NO_CONN     (1u << 7)
+
 typedef struct i9100_mali_v2_geom_diag_req {
     uint32_t version;
     uint32_t es2_draw_calls;
@@ -672,6 +682,12 @@ typedef struct i9100_mali_v2_geom_diag_req {
     int16_t  ok_dst_rects[4][4]; /* Wave 104B: first 4 extracted dst_rects {x,y,w,h} */
     int16_t  ok_src_rects[4][4]; /* Wave 105A: first 4 extracted src_rects {x,y,w,h} */
     uint16_t ok_quad_meta[4][4]; /* Wave 105A: first 4 quad meta {src_w, src_h, blend_mode, src_kind} */
+    /* Wave 107A: CPU-texel upload & 0-quad black-clear guard telemetry (tail-appended, +32B) */
+    uint32_t cpu_upload_ok;
+    uint32_t cpu_upload_fail_mask;
+    int32_t  cpu_upload_last_err;
+    uint32_t cpu_fail_w_h_flags_fmt[4];
+    uint32_t black_clear_guarded;
 } i9100_mali_v2_geom_diag_req_t;
 
 typedef struct i9100_mali_v2_geom_diag_reply {
@@ -682,7 +698,7 @@ typedef struct i9100_mali_v2_geom_diag_reply {
 } i9100_mali_v2_geom_diag_reply_t;
 
 I9100_MALI_V2_STATIC_ASSERT(geom_diag_req_size,
-                            sizeof(i9100_mali_v2_geom_diag_req_t) == 224u);
+                            sizeof(i9100_mali_v2_geom_diag_req_t) == 256u);
 I9100_MALI_V2_STATIC_ASSERT(geom_diag_rep_size,
                             sizeof(i9100_mali_v2_geom_diag_reply_t) == 16u);
 
