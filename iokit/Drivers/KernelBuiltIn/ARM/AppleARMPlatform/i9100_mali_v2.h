@@ -178,7 +178,7 @@ int i9100_mali_pack_pp_frame(const struct i9100_mali_fb_info *fb,
                              uint32_t frame_reg[23], uint32_t wb0_reg[12]);
 
 /* BO handle & fence submission tracker (with STOP_BUS quarantine safety) */
-#define I9100_MALI_MAX_BOS      64U
+#define I9100_MALI_MAX_BOS      128U
 #define I9100_MALI_MAX_JOB_BOS  16U
 
 struct i9100_mali_bo_entry {
