@@ -668,6 +668,8 @@ typedef struct i9100_mali_v2_geom_diag_req {
     uint32_t snap_src_bo_and_quads;
     uint32_t snap_quad_diag;
     int16_t  ok_dst_rects[4][4]; /* Wave 104B: first 4 extracted dst_rects {x,y,w,h} */
+    int16_t  ok_src_rects[4][4]; /* Wave 105A: first 4 extracted src_rects {x,y,w,h} */
+    uint16_t ok_quad_meta[4][4]; /* Wave 105A: first 4 quad meta {src_w, src_h, blend_mode, src_kind} */
 } i9100_mali_v2_geom_diag_req_t;
 
 typedef struct i9100_mali_v2_geom_diag_reply {
@@ -678,7 +680,7 @@ typedef struct i9100_mali_v2_geom_diag_reply {
 } i9100_mali_v2_geom_diag_reply_t;
 
 I9100_MALI_V2_STATIC_ASSERT(geom_diag_req_size,
-                            sizeof(i9100_mali_v2_geom_diag_req_t) == 160u);
+                            sizeof(i9100_mali_v2_geom_diag_req_t) == 224u);
 I9100_MALI_V2_STATIC_ASSERT(geom_diag_rep_size,
                             sizeof(i9100_mali_v2_geom_diag_reply_t) == 16u);
 

@@ -1200,6 +1200,8 @@ IOReturn IOS7I9100Mali::handleV2GeomDiag(const i9100_mali_v2_geom_diag_req_t *re
  for(uint32_t qi=0;qi<4;++qi){
   for(uint32_t cj=0;cj<4;++cj){
    i9100_mali_geom_diag.ok_dst_rects[qi][cj]=req->ok_dst_rects[qi][cj];
+   i9100_mali_geom_diag.ok_src_rects[qi][cj]=req->ok_src_rects[qi][cj];
+   i9100_mali_geom_diag.ok_quad_meta[qi][cj]=req->ok_quad_meta[qi][cj];
   }
  }
  rep->status=I9100_MALI_V2_OK;

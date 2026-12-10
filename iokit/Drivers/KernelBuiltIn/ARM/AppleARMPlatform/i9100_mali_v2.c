@@ -770,6 +770,7 @@ volatile struct i9100_mali_geom_diag i9100_mali_geom_diag = {
     0U, 0U, 0, 0, 0U, 0U, 0U, 0U,
     0U, 0xFFFFU, 0U, 0, 0U, 0U, 0U, 0U,
     0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
+    , {{0}}, {{0}}, {{0}}
 };
 
 const uint8_t *i9100_mali_gl_shim_driver_blob(uint32_t *out_len)

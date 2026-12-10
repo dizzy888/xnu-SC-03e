@@ -303,6 +303,8 @@ struct i9100_mali_geom_diag {
     uint32_t snap_src_bo_and_quads;
     uint32_t snap_quad_diag;
     int16_t  ok_dst_rects[4][4];
+    int16_t  ok_src_rects[4][4];
+    uint16_t ok_quad_meta[4][4];
 };
 extern volatile struct i9100_mali_geom_diag i9100_mali_geom_diag;
 const uint8_t *i9100_mali_gl_shim_driver_blob(uint32_t *out_len);
