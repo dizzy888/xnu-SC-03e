@@ -47,6 +47,8 @@ extern "C" {
 #define I9100_MALI_SELECTOR_GL_PROBE       5u
 /* Wave 104A lightweight ES2 quad geometry rejection-reason diagnostic selector */
 #define I9100_MALI_SELECTOR_GEOM_DIAG      6u
+/* Wave 106A CPU-texel BGRA8888 upload selector for non-IOSurface BO_OP_CREATE BOs */
+#define I9100_MALI_SELECTOR_BO_UPLOAD      7u
 
 /* GL probe entrypoint flag bits */
 #define I9100_MALI_GL_PROBE_INIT_LIB       (1u << 0)
@@ -683,6 +685,68 @@ I9100_MALI_V2_STATIC_ASSERT(geom_diag_req_size,
                             sizeof(i9100_mali_v2_geom_diag_req_t) == 224u);
 I9100_MALI_V2_STATIC_ASSERT(geom_diag_rep_size,
                             sizeof(i9100_mali_v2_geom_diag_reply_t) == 16u);
+
+/* =========================================================================
+ * Selector 7: BO_UPLOAD (Wave 106A CPU-texel upload into BO_OP_CREATE BO)
+ * ========================================================================= */
+typedef struct i9100_mali_v2_bo_upload_req {
+    uint32_t version;
+    uint32_t bo_handle;
+    uint32_t dst_offset;
+    uint32_t byte_len;
+    uint64_t src_user_va;
+    uint32_t width;
+    uint32_t height;
+    uint32_t src_stride;
+    uint32_t dst_stride;
+    uint64_t reserved0;
+} i9100_mali_v2_bo_upload_req_t;
+
+typedef struct i9100_mali_v2_bo_upload_reply {
+    uint32_t version;
+    int32_t  status;
+    uint32_t bytes_copied;
+    uint32_t reserved0;
+} i9100_mali_v2_bo_upload_reply_t;
+
+I9100_MALI_V2_STATIC_ASSERT(bo_upload_req_size,
+                            sizeof(i9100_mali_v2_bo_upload_req_t) == 48u);
+I9100_MALI_V2_STATIC_ASSERT(bo_upload_rep_size,
+                            sizeof(i9100_mali_v2_bo_upload_reply_t) == 16u);
+
+static inline int i9100_mali_v2_validate_bo_upload_req(
+    const i9100_mali_v2_bo_upload_req_t *req)
+{
+    uint64_t row_bytes, src_total, dst_total;
+    if (!req)
+        return I9100_MALI_V2_ERR_NULL_PTR;
+    if (req->version != I9100_MALI_ABI_V2_VERSION)
+        return I9100_MALI_V2_ERR_BAD_VERSION;
+    if (req->reserved0 != 0ULL)
+        return I9100_MALI_V2_ERR_NONZERO_RESERVED;
+    if (req->bo_handle == 0u)
+        return I9100_MALI_V2_ERR_BAD_HANDLE;
+    if (req->src_user_va == 0ULL)
+        return I9100_MALI_V2_ERR_NULL_PTR;
+    if (req->width < I9100_MALI_V2_MIN_DIM || req->width > I9100_MALI_V2_MAX_DIM ||
+        req->height < I9100_MALI_V2_MIN_DIM || req->height > I9100_MALI_V2_MAX_DIM)
+        return I9100_MALI_V2_ERR_BAD_DIM;
+    row_bytes = (uint64_t)req->width * (uint64_t)I9100_MALI_V2_BGRA8888_BPP;
+    if (req->src_stride < row_bytes || req->dst_stride < row_bytes ||
+        (req->dst_stride & (I9100_MALI_V2_STRIDE_ALIGN_64 - 1u)) != 0u ||
+        (req->dst_offset & 3u) != 0u)
+        return I9100_MALI_V2_ERR_BAD_STRIDE;
+    src_total = (uint64_t)req->height * (uint64_t)req->src_stride;
+    dst_total = (uint64_t)req->height * (uint64_t)req->dst_stride;
+    if (src_total == 0ULL || src_total > (uint64_t)I9100_MALI_V2_BO_MAX_BYTES ||
+        dst_total == 0ULL || dst_total > (uint64_t)I9100_MALI_V2_BO_MAX_BYTES)
+        return I9100_MALI_V2_ERR_TOO_LARGE;
+    if ((uint64_t)req->byte_len != src_total)
+        return I9100_MALI_V2_ERR_BAD_SIZE;
+    if ((uint64_t)req->dst_offset + dst_total > (uint64_t)I9100_MALI_V2_BO_MAX_BYTES)
+        return I9100_MALI_V2_ERR_TOO_LARGE;
+    return I9100_MALI_V2_OK;
+}
 
 #ifdef __cplusplus
 }

@@ -99,6 +99,7 @@ public:
  IOReturn handleV2BindScanout(const i9100_mali_v2_bind_scanout_req_t *,i9100_mali_v2_bind_scanout_reply_t *);
  IOReturn handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *,i9100_mali_v2_gl_probe_reply_t *);
  IOReturn handleV2GeomDiag(const i9100_mali_v2_geom_diag_req_t *,i9100_mali_v2_geom_diag_reply_t *);
+ IOReturn handleV2BoUpload(const i9100_mali_v2_bo_upload_req_t *,i9100_mali_v2_bo_upload_reply_t *);
 };
 OSDefineMetaClassAndStructors(IOS7I9100Mali,IOService)
 static IOS7I9100Mali *gI9100MaliInstance=0;
@@ -1208,6 +1209,60 @@ IOReturn IOS7I9100Mali::handleV2GeomDiag(const i9100_mali_v2_geom_diag_req_t *re
  rep->report_calls=i9100_mali_geom_diag.report_calls;
  return kIOReturnSuccess;
 }
+IOReturn IOS7I9100Mali::handleV2BoUpload(const i9100_mali_v2_bo_upload_req_t *req,
+                                         i9100_mali_v2_bo_upload_reply_t *rep)
+{
+ if(!req || !rep)return kIOReturnBadArgument;
+ bzero(rep,sizeof(*rep));
+ rep->version=I9100_MALI_ABI_V2_VERSION;
+ int vrc=i9100_mali_v2_validate_bo_upload_req(req);
+ if(vrc!=I9100_MALI_V2_OK){rep->status=vrc;return kIOReturnSuccess;}
+ IOLockLock(submitLock);
+ if(!v2Ready || v2BoTable.quarantined || i9100_mali_pm_is_quarantined(&v2Pm)){
+  rep->status=I9100_MALI_V2_ERR_QUARANTINED;
+  IOLockUnlock(submitLock);
+  return kIOReturnSuccess;
+ }
+ int slot=findV2BoSlotLocked(req->bo_handle);
+ if(slot<0 || v2BoImported[slot] || !v2BoDescs[slot] || !isV2BoLiveLocked(req->bo_handle)){
+  rep->status=I9100_MALI_V2_ERR_BAD_HANDLE;
+  IOLockUnlock(submitLock);
+  return kIOReturnSuccess;
+ }
+ if(req->dst_stride!=v2BoStrides[slot] || req->width>v2BoWidths[slot] || req->height>v2BoHeights[slot]){
+  rep->status=I9100_MALI_V2_ERR_BAD_DIM;
+  IOLockUnlock(submitLock);
+  return kIOReturnSuccess;
+ }
+ uint64_t dstNeed=(uint64_t)req->dst_offset+(uint64_t)req->height*(uint64_t)req->dst_stride;
+ if(dstNeed>(uint64_t)v2BoAllocBytes[slot]){
+  rep->status=I9100_MALI_V2_ERR_BAD_SIZE;
+  IOLockUnlock(submitLock);
+  return kIOReturnSuccess;
+ }
+ uint8_t *dstBase=(uint8_t *)v2BoDescs[slot]->getBytesNoCopy();
+ if(!dstBase){
+  rep->status=I9100_MALI_V2_ERR_HW_FAIL;
+  IOLockUnlock(submitLock);
+  return kIOReturnSuccess;
+ }
+ uint32_t rowBytes=req->width*4U;
+ int copyErr=0;
+ if(req->src_stride==req->dst_stride){
+  copyErr=copyin((user_addr_t)req->src_user_va,dstBase+req->dst_offset,(vm_size_t)(req->height*req->dst_stride));
+ }else{
+  for(uint32_t r=0;r<req->height && !copyErr;r++){
+   copyErr=copyin((user_addr_t)(req->src_user_va+(uint64_t)r*(uint64_t)req->src_stride),
+                  dstBase+req->dst_offset+(uint64_t)r*(uint64_t)req->dst_stride,(vm_size_t)rowBytes);
+  }
+ }
+ asm volatile("dsb" ::: "memory");
+ IOLockUnlock(submitLock);
+ if(copyErr!=0){rep->status=I9100_MALI_V2_ERR_NULL_PTR;return kIOReturnSuccess;}
+ rep->status=I9100_MALI_V2_OK;
+ rep->bytes_copied=rowBytes*req->height;
+ return kIOReturnSuccess;
+}
 class IOS7I9100MaliClient : public IOUserClient {
  OSDeclareDefaultStructors(IOS7I9100MaliClient)
 public:
@@ -1290,6 +1345,15 @@ IOReturn IOS7I9100MaliClient::externalMethod(uint32_t selector,IOExternalMethodA
      a->structureOutputSize!=sizeof(i9100_mali_v2_geom_diag_reply_t))return kIOReturnBadArgument;
   return gpu->handleV2GeomDiag((const i9100_mali_v2_geom_diag_req_t *)a->structureInput,
                                (i9100_mali_v2_geom_diag_reply_t *)a->structureOutput);
+ }
+ if(selector==I9100_MALI_SELECTOR_BO_UPLOAD){
+  if(a->scalarInputCount || a->scalarOutputCount ||
+     a->structureInputDescriptor || a->structureOutputDescriptor ||
+     !a->structureInput || !a->structureOutput)return kIOReturnBadArgument;
+  if(a->structureInputSize!=sizeof(i9100_mali_v2_bo_upload_req_t) ||
+     a->structureOutputSize!=sizeof(i9100_mali_v2_bo_upload_reply_t))return kIOReturnBadArgument;
+  return gpu->handleV2BoUpload((const i9100_mali_v2_bo_upload_req_t *)a->structureInput,
+                               (i9100_mali_v2_bo_upload_reply_t *)a->structureOutput);
  }
  return kIOReturnUnsupported;
 }
