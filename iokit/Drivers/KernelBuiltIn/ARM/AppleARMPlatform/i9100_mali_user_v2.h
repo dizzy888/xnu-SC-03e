@@ -45,6 +45,8 @@ extern "C" {
 #define I9100_MALI_SELECTOR_BIND_SCANOUT   4u
 /* Wave 42A lightweight zero-side-effect GL entrypoint probe selector */
 #define I9100_MALI_SELECTOR_GL_PROBE       5u
+/* Wave 104A lightweight ES2 quad geometry rejection-reason diagnostic selector */
+#define I9100_MALI_SELECTOR_GEOM_DIAG      6u
 
 /* GL probe entrypoint flag bits */
 #define I9100_MALI_GL_PROBE_INIT_LIB       (1u << 0)
@@ -613,6 +615,72 @@ I9100_MALI_V2_STATIC_ASSERT(gl_probe_req_size,
                             sizeof(i9100_mali_v2_gl_probe_req_t) == 64u);
 I9100_MALI_V2_STATIC_ASSERT(gl_probe_rep_size,
                             sizeof(i9100_mali_v2_gl_probe_reply_t) == 16u);
+
+/* =========================================================================
+ * Selector 6: GEOM_DIAG (Wave 104A ES2 quad rejection-reason telemetry)
+ * ========================================================================= */
+#define I9100_MALI_GEOM_REJ_NO_GL_CTX          (1u << 0)
+#define I9100_MALI_GEOM_REJ_BAD_MODE_OR_COUNT  (1u << 1)
+#define I9100_MALI_GEOM_REJ_NO_VAO             (1u << 2)
+#define I9100_MALI_GEOM_REJ_NO_POS_ATTRIB_EN   (1u << 3)
+#define I9100_MALI_GEOM_REJ_NO_TEX_FOUND       (1u << 4)
+#define I9100_MALI_GEOM_REJ_NO_PROG            (1u << 5)
+#define I9100_MALI_GEOM_REJ_BAD_UNIFORM_CNT    (1u << 6)
+#define I9100_MALI_GEOM_REJ_NO_MAT4_FOUND      (1u << 7)
+#define I9100_MALI_GEOM_REJ_BAD_VIEWPORT       (1u << 8)
+#define I9100_MALI_GEOM_REJ_NO_VBO_DATA        (1u << 9)
+#define I9100_MALI_GEOM_REJ_NO_IBO_DATA        (1u << 10)
+#define I9100_MALI_GEOM_REJ_DEGEN_OR_CLIP      (1u << 11)
+#define I9100_MALI_GEOM_REJ_NO_UV_ATTRIB       (1u << 12)
+#define I9100_MALI_GEOM_REJ_OTHER              (1u << 13)
+
+typedef struct i9100_mali_v2_geom_diag_req {
+    uint32_t version;
+    uint32_t es2_draw_calls;
+    uint32_t va_draw_calls;
+    uint32_t prim_draw_calls;
+    uint32_t geom_ok_calls;
+    uint32_t scissor_culled_calls;
+    uint32_t geom_reject_mask;
+    uint32_t first_reject_reason;
+    uint32_t snap_is_indexed;
+    uint32_t snap_mode;
+    int32_t  snap_first;
+    int32_t  snap_count;
+    uint32_t snap_es2_enabled_mask;
+    uint32_t snap_vp_w_bits;
+    uint32_t snap_vp_h_bits;
+    uint32_t snap_uniform_count;
+    uint32_t snap_flags;
+    uint32_t snap_mat4_slot;
+    uint32_t snap_pos_pf;
+    int32_t  snap_pos_stride;
+    uint32_t snap_pos_pointer;
+    uint32_t snap_vbo0_byte_size;
+    uint32_t snap_index_type;
+    uint32_t snap_indices_lo;
+    uint32_t snap_ibo_byte_size;
+    uint32_t snap_gl_ctx_lo;
+    uint32_t snap_vao_lo;
+    uint32_t snap_prog_lo;
+    uint32_t snap_subcode;
+    uint32_t snap_fb_wh;
+    uint32_t snap_src_bo_and_quads;
+    uint32_t snap_quad_diag;
+    int16_t  ok_dst_rects[4][4]; /* Wave 104B: first 4 extracted dst_rects {x,y,w,h} */
+} i9100_mali_v2_geom_diag_req_t;
+
+typedef struct i9100_mali_v2_geom_diag_reply {
+    uint32_t version;
+    int32_t  status;
+    uint32_t report_calls;
+    uint32_t reserved;
+} i9100_mali_v2_geom_diag_reply_t;
+
+I9100_MALI_V2_STATIC_ASSERT(geom_diag_req_size,
+                            sizeof(i9100_mali_v2_geom_diag_req_t) == 160u);
+I9100_MALI_V2_STATIC_ASSERT(geom_diag_rep_size,
+                            sizeof(i9100_mali_v2_geom_diag_reply_t) == 16u);
 
 #ifdef __cplusplus
 }

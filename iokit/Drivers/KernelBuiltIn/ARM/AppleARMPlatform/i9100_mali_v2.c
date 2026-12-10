@@ -765,6 +765,13 @@ volatile struct i9100_mali_gl_shim_diag i9100_mali_gl_shim_diag = {
     0U, 0U, 0U, 0U
 };
 
+volatile struct i9100_mali_geom_diag i9100_mali_geom_diag = {
+    0U, 0U, 0U, 0U, 0U, 0U, 0U, 0xFFFFFFFFU,
+    0U, 0U, 0, 0, 0U, 0U, 0U, 0U,
+    0U, 0xFFFFU, 0U, 0, 0U, 0U, 0U, 0U,
+    0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
+};
+
 const uint8_t *i9100_mali_gl_shim_driver_blob(uint32_t *out_len)
 {
     if (out_len)

@@ -98,6 +98,7 @@ public:
  IOReturn handleV2QueryFence(const i9100_mali_v2_query_fence_req_t *,i9100_mali_v2_query_fence_reply_t *);
  IOReturn handleV2BindScanout(const i9100_mali_v2_bind_scanout_req_t *,i9100_mali_v2_bind_scanout_reply_t *);
  IOReturn handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *,i9100_mali_v2_gl_probe_reply_t *);
+ IOReturn handleV2GeomDiag(const i9100_mali_v2_geom_diag_req_t *,i9100_mali_v2_geom_diag_reply_t *);
 };
 OSDefineMetaClassAndStructors(IOS7I9100Mali,IOService)
 static IOS7I9100Mali *gI9100MaliInstance=0;
@@ -1152,6 +1153,59 @@ IOReturn IOS7I9100Mali::handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *req,
  rep->probe_calls=i9100_mali_gl_shim_diag.probe_calls;
  return kIOReturnSuccess;
 }
+IOReturn IOS7I9100Mali::handleV2GeomDiag(const i9100_mali_v2_geom_diag_req_t *req,
+                                         i9100_mali_v2_geom_diag_reply_t *rep)
+{
+ if(!req || !rep)return kIOReturnBadArgument;
+ bzero(rep,sizeof(*rep));
+ rep->version=I9100_MALI_ABI_V2_VERSION;
+ if(req->version!=I9100_MALI_ABI_V2_VERSION){
+  rep->status=I9100_MALI_V2_ERR_BAD_VERSION;
+  return kIOReturnSuccess;
+ }
+ i9100_mali_geom_diag.report_calls++;
+ if(req->es2_draw_calls>i9100_mali_geom_diag.es2_draw_calls)i9100_mali_geom_diag.es2_draw_calls=req->es2_draw_calls;
+ if(req->va_draw_calls>i9100_mali_geom_diag.va_draw_calls)i9100_mali_geom_diag.va_draw_calls=req->va_draw_calls;
+ if(req->prim_draw_calls>i9100_mali_geom_diag.prim_draw_calls)i9100_mali_geom_diag.prim_draw_calls=req->prim_draw_calls;
+ if(req->geom_ok_calls>i9100_mali_geom_diag.geom_ok_calls)i9100_mali_geom_diag.geom_ok_calls=req->geom_ok_calls;
+ if(req->scissor_culled_calls>i9100_mali_geom_diag.scissor_culled_calls)i9100_mali_geom_diag.scissor_culled_calls=req->scissor_culled_calls;
+ i9100_mali_geom_diag.geom_reject_mask |= req->geom_reject_mask;
+ if(req->first_reject_reason!=0xFFFFFFFFU && i9100_mali_geom_diag.first_reject_reason==0xFFFFFFFFU){
+  i9100_mali_geom_diag.first_reject_reason=req->first_reject_reason;
+  i9100_mali_geom_diag.snap_is_indexed=req->snap_is_indexed;
+  i9100_mali_geom_diag.snap_mode=req->snap_mode;
+  i9100_mali_geom_diag.snap_first=req->snap_first;
+  i9100_mali_geom_diag.snap_count=req->snap_count;
+  i9100_mali_geom_diag.snap_es2_enabled_mask=req->snap_es2_enabled_mask;
+  i9100_mali_geom_diag.snap_vp_w_bits=req->snap_vp_w_bits;
+  i9100_mali_geom_diag.snap_vp_h_bits=req->snap_vp_h_bits;
+  i9100_mali_geom_diag.snap_uniform_count=req->snap_uniform_count;
+  i9100_mali_geom_diag.snap_flags=req->snap_flags;
+  i9100_mali_geom_diag.snap_mat4_slot=req->snap_mat4_slot;
+  i9100_mali_geom_diag.snap_pos_pf=req->snap_pos_pf;
+  i9100_mali_geom_diag.snap_pos_stride=req->snap_pos_stride;
+  i9100_mali_geom_diag.snap_pos_pointer=req->snap_pos_pointer;
+  i9100_mali_geom_diag.snap_vbo0_byte_size=req->snap_vbo0_byte_size;
+  i9100_mali_geom_diag.snap_index_type=req->snap_index_type;
+  i9100_mali_geom_diag.snap_indices_lo=req->snap_indices_lo;
+  i9100_mali_geom_diag.snap_ibo_byte_size=req->snap_ibo_byte_size;
+  i9100_mali_geom_diag.snap_gl_ctx_lo=req->snap_gl_ctx_lo;
+  i9100_mali_geom_diag.snap_vao_lo=req->snap_vao_lo;
+  i9100_mali_geom_diag.snap_prog_lo=req->snap_prog_lo;
+  i9100_mali_geom_diag.snap_subcode=req->snap_subcode;
+  i9100_mali_geom_diag.snap_fb_wh=req->snap_fb_wh;
+  i9100_mali_geom_diag.snap_src_bo_and_quads=req->snap_src_bo_and_quads;
+  i9100_mali_geom_diag.snap_quad_diag=req->snap_quad_diag;
+ }
+ for(uint32_t qi=0;qi<4;++qi){
+  for(uint32_t cj=0;cj<4;++cj){
+   i9100_mali_geom_diag.ok_dst_rects[qi][cj]=req->ok_dst_rects[qi][cj];
+  }
+ }
+ rep->status=I9100_MALI_V2_OK;
+ rep->report_calls=i9100_mali_geom_diag.report_calls;
+ return kIOReturnSuccess;
+}
 class IOS7I9100MaliClient : public IOUserClient {
  OSDeclareDefaultStructors(IOS7I9100MaliClient)
 public:
@@ -1225,6 +1279,15 @@ IOReturn IOS7I9100MaliClient::externalMethod(uint32_t selector,IOExternalMethodA
      a->structureOutputSize!=sizeof(i9100_mali_v2_gl_probe_reply_t))return kIOReturnBadArgument;
   return gpu->handleV2GlProbe((const i9100_mali_v2_gl_probe_req_t *)a->structureInput,
                               (i9100_mali_v2_gl_probe_reply_t *)a->structureOutput);
+ }
+ if(selector==I9100_MALI_SELECTOR_GEOM_DIAG){
+  if(a->scalarInputCount || a->scalarOutputCount ||
+     a->structureInputDescriptor || a->structureOutputDescriptor ||
+     !a->structureInput || !a->structureOutput)return kIOReturnBadArgument;
+  if(a->structureInputSize!=sizeof(i9100_mali_v2_geom_diag_req_t) ||
+     a->structureOutputSize!=sizeof(i9100_mali_v2_geom_diag_reply_t))return kIOReturnBadArgument;
+  return gpu->handleV2GeomDiag((const i9100_mali_v2_geom_diag_req_t *)a->structureInput,
+                               (i9100_mali_v2_geom_diag_reply_t *)a->structureOutput);
  }
  return kIOReturnUnsupported;
 }

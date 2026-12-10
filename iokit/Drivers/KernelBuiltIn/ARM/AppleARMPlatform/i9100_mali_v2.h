@@ -267,6 +267,44 @@ struct i9100_mali_gl_shim_diag {
 };
 
 extern volatile struct i9100_mali_gl_shim_diag i9100_mali_gl_shim_diag;
+
+/* Wave 104A: Dedicated ES2 quad geometry diagnostic state (exported as _i9100_mali_geom_diag) */
+struct i9100_mali_geom_diag {
+    uint32_t report_calls;
+    uint32_t es2_draw_calls;
+    uint32_t va_draw_calls;
+    uint32_t prim_draw_calls;
+    uint32_t geom_ok_calls;
+    uint32_t scissor_culled_calls;
+    uint32_t geom_reject_mask;
+    uint32_t first_reject_reason;
+    uint32_t snap_is_indexed;
+    uint32_t snap_mode;
+    int32_t  snap_first;
+    int32_t  snap_count;
+    uint32_t snap_es2_enabled_mask;
+    uint32_t snap_vp_w_bits;
+    uint32_t snap_vp_h_bits;
+    uint32_t snap_uniform_count;
+    uint32_t snap_flags;
+    uint32_t snap_mat4_slot;
+    uint32_t snap_pos_pf;
+    int32_t  snap_pos_stride;
+    uint32_t snap_pos_pointer;
+    uint32_t snap_vbo0_byte_size;
+    uint32_t snap_index_type;
+    uint32_t snap_indices_lo;
+    uint32_t snap_ibo_byte_size;
+    uint32_t snap_gl_ctx_lo;
+    uint32_t snap_vao_lo;
+    uint32_t snap_prog_lo;
+    uint32_t snap_subcode;
+    uint32_t snap_fb_wh;
+    uint32_t snap_src_bo_and_quads;
+    uint32_t snap_quad_diag;
+    int16_t  ok_dst_rects[4][4];
+};
+extern volatile struct i9100_mali_geom_diag i9100_mali_geom_diag;
 const uint8_t *i9100_mali_gl_shim_driver_blob(uint32_t *out_len);
 const char *i9100_mali_gl_shim_info_plist(uint32_t *out_len);
 
