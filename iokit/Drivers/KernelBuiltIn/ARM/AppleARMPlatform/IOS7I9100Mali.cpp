@@ -560,16 +560,13 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   uint32_t allocBytes=(uint32_t)((resolvedBytes+I9100_MALI_PAGE_SIZE-1U)&~(uint64_t)(I9100_MALI_PAGE_SIZE-1U));
   uint32_t pageCount=allocBytes/I9100_MALI_PAGE_SIZE;
   if(pageCount==0U || pageCount>4096U){rep->status=I9100_MALI_V2_ERR_TOO_LARGE;IOLockUnlock(submitLock);return kIOReturnSuccess;}
+  /* Wave 110A: Mali-400 has a full 2-level 4KB-page MMU (v2Vm); do NOT require
+   * kIOMemoryPhysicallyContiguous for BO_OP_CREATE so large CPU textures
+   * (e.g. 720x1200 wallpaper = 3.45 MiB) allocate reliably under fragmented RAM. */
   IOBufferMemoryDescriptor *desc=IOBufferMemoryDescriptor::withOptions(
-   kIODirectionInOut|kIOMemoryPhysicallyContiguous|kIOMapInhibitCache,allocBytes,I9100_MALI_PAGE_SIZE);
+   kIODirectionInOut|kIOMapInhibitCache,allocBytes,I9100_MALI_PAGE_SIZE);
   if(!desc || desc->prepare(kIODirectionInOut)!=kIOReturnSuccess){
    if(desc)desc->release();
-   rep->status=I9100_MALI_V2_ERR_HW_FAIL;IOLockUnlock(submitLock);return kIOReturnSuccess;
-  }
-  IOByteCount segLen=0;
-  addr64_t pa=desc->getPhysicalSegment(0,&segLen);
-  if(!pa || pa>0xffffffffULL || segLen<allocBytes){
-   desc->complete(kIODirectionInOut);desc->release();
    rep->status=I9100_MALI_V2_ERR_HW_FAIL;IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
   uint32_t *pagePas=(uint32_t *)IOMalloc(pageCount*sizeof(uint32_t));
@@ -577,11 +574,29 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
    desc->complete(kIODirectionInOut);desc->release();
    rep->status=I9100_MALI_V2_ERR_HW_FAIL;IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
-  for(uint32_t p=0;p<pageCount;p++){
-   uint32_t pagePa=(uint32_t)(pa+p*I9100_MALI_PAGE_SIZE);
-   pmap_set_cache_attributes((ppnum_t)(pagePa>>12),VM_MEM_COHERENT|VM_MEM_NOT_CACHEABLE|VM_MEM_GUARDED);
-   pagePas[p]=pagePa;
+  uint32_t pIdx=0;
+  IOByteCount walkOff=0;
+  bool walkOk=true;
+  while(pIdx<pageCount){
+   IOByteCount segLen=0;
+   addr64_t segPa=desc->getPhysicalSegment(walkOff,&segLen);
+   if(!segPa || segPa>0xffffffffULL || segLen<I9100_MALI_PAGE_SIZE || (segPa&(I9100_MALI_PAGE_SIZE-1U))!=0U){
+    walkOk=false;break;
+   }
+   uint32_t segPages=(uint32_t)(segLen/I9100_MALI_PAGE_SIZE);
+   for(uint32_t sp=0;sp<segPages && pIdx<pageCount;sp++){
+    uint32_t pagePa=(uint32_t)(segPa+(addr64_t)sp*I9100_MALI_PAGE_SIZE);
+    pmap_set_cache_attributes((ppnum_t)(pagePa>>12),VM_MEM_COHERENT|VM_MEM_NOT_CACHEABLE|VM_MEM_GUARDED);
+    pagePas[pIdx++]=pagePa;
+   }
+   walkOff+=(IOByteCount)segPages*I9100_MALI_PAGE_SIZE;
   }
+  if(!walkOk || pIdx!=pageCount){
+   IOFree(pagePas,pageCount*sizeof(uint32_t));
+   desc->complete(kIODirectionInOut);desc->release();
+   rep->status=I9100_MALI_V2_ERR_HW_FAIL;IOLockUnlock(submitLock);return kIOReturnSuccess;
+  }
+  uint32_t firstPa=pagePas[0];
   uint32_t gpuVa=allocV2GpuVaLocked(allocBytes);
   uint32_t handle=0;
   int rc=gpuVa?i9100_mali_bo_register(&v2BoTable,&v2Vm,gpuVa,pagePas,pageCount,I9100_MALI_VM_RW_UNCACHED,&handle):I9100_MALI_ERR_NOMEM;
@@ -592,7 +607,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   }
   v2BoDescs[slot]=desc;v2BoHandles[slot]=handle;
   v2BoWidths[slot]=req->width;v2BoHeights[slot]=req->height;
-  v2BoStrides[slot]=req->stride;v2BoPhys[slot]=(uint32_t)pa;v2BoGpuVas[slot]=gpuVa;
+  v2BoStrides[slot]=req->stride;v2BoPhys[slot]=firstPa;v2BoGpuVas[slot]=gpuVa;
   v2BoSurfaceIds[slot]=0U;v2BoAllocBytes[slot]=allocBytes;
   v2BoImported[slot]=false;v2BoScanoutNc[slot]=false;
   v2BoImportRefs[slot]=1U;
