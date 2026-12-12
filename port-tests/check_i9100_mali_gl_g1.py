@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 112724
-EXPECTED_BLOB_SHA256 = "c6345d72955cb3702965dbe9d74dec729415bcbed98e7e019bc2870a5705ab1d"
+EXPECTED_BLOB_SIZE = 112720
+EXPECTED_BLOB_SHA256 = "2df58860467c6499587b0703fa8b3722b3d9991319fe0ee24327fa062233de67"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 112724U);
+    assert(drv != NULL && drv_len == 112720U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 112724U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 112720U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
     assert(i9100_mali_gl_shim_diag.recover_ok == 0U);
     assert(i9100_mali_gl_shim_diag.recover_fail == 0U);
@@ -726,7 +726,7 @@ def verify_sources_and_blob():
 
     # 11. Wave 80B regressions: Mali-400 hardware Tile Reload on non-clear batches
     #     so incremental / auto-flush batches never wipe previous frame pixels to black.
-    assert "bool doReload=((req->flags & I9100_MALI_BATCH_FLAG_CLEAR)==0U)" in mali_cpp
+    assert "bool doReload=(((req->flags & I9100_MALI_BATCH_FLAG_CLEAR)==0U) ||" in mali_cpp
     assert "struct i9100_mali_quad_desc qds[I9100_MALI_V2_MAX_QUADS+1U];" in mali_cpp
     assert "i9100_mali_emit_quad_batch(fb.width,fb.height,qds,qBase+req->quad_count,&addrs,&qout)" in mali_cpp
 

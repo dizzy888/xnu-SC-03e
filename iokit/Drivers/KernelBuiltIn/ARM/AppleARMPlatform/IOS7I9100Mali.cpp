@@ -889,12 +889,12 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  uint32_t vsCmdWords=0U;
  uint32_t plbuTotalWords=plbuHeadWords;
  if(req->quad_count>0U){
-  /* Wave 80B: Mali-400 PP clears every 16x16 tile to ep.clear_bgra before
-   * rasterizing quads. When I9100_MALI_BATCH_FLAG_CLEAR is NOT set (e.g.
-   * auto-flush >16 quads or incremental partial-damage flushes), prepend a
-   * Mesa Lima-style full-frame tile-reload quad sampling dstSlot (SRC_COPY,
-   * 1:1 NEAREST) so earlier batches are preserved instead of wiped to black. */
-  bool doReload=((req->flags & I9100_MALI_BATCH_FLAG_CLEAR)==0U) &&
+  /* Wave 80B + Wave 118B: Mali-400 PP clears every 16x16 tile to ep.clear_bgra before
+   * rasterizing quads. Always prepend a full-frame tile-reload quad when FLAG_CLEAR is
+   * NOT set OR when FLAG_SCISSOR is set (since PP tile clear is unscissored and would
+   * wipe tiles outside the scissor rect to black). */
+  bool doReload=(((req->flags & I9100_MALI_BATCH_FLAG_CLEAR)==0U) ||
+                 ((req->flags & I9100_MALI_BATCH_FLAG_SCISSOR)!=0U)) &&
                 ((fb.stride & 63U)==0U) &&
                 (fb.width>=I9100_MALI_QUAD_MIN_TEX_DIM) &&
                 (fb.height>=I9100_MALI_QUAD_MIN_TEX_DIM) &&
