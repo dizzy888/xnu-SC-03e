@@ -353,6 +353,37 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
                            const struct i9100_mali_v2_exec_params *params,
                            struct i9100_mali_v2_exec_result *out_res);
 
+/* Wave 119B: Persistent warm Mali-400 MP4 power state (avoids 17ms per-job
+ * MAX8997 I2C BUCK2 + PMU G3D power-cycling; idle timer powers down cleanly). */
+struct i9100_mali_v2_warm_state {
+    uint8_t  powered;
+    uint8_t  old_control;
+    uint8_t  old_voltage;
+    uint8_t  pad0;
+    uint32_t old_domain;
+    uint32_t old_status;
+    uint32_t old_src;
+    uint32_t old_div;
+    uint32_t old_gate;
+    uint32_t clock_mhz;
+    uint32_t pd_pa;
+    uint32_t use_267_mhz;
+};
+
+int i9100_mali_v2_power_up(const struct i9100_mali_io *io,
+                           uint32_t use_267_mhz,
+                           uint32_t pd_pa,
+                           struct i9100_mali_v2_warm_state *ws);
+
+int i9100_mali_v2_power_down(const struct i9100_mali_io *io,
+                             struct i9100_mali_v2_warm_state *ws,
+                             uint32_t *out_stop_bus_failed);
+
+int i9100_mali_v2_exec_4pp_warm(const struct i9100_mali_io *io,
+                                struct i9100_mali_v2_warm_state *ws,
+                                const struct i9100_mali_v2_exec_params *params,
+                                struct i9100_mali_v2_exec_result *out_res);
+
 #ifdef __cplusplus
 }
 #endif

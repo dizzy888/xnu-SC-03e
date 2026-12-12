@@ -61,6 +61,10 @@ class IOS7I9100Mali : public IOService {
  uint32_t v2NextGpuVa;
  bool v2FimdFbMapped;
  uint32_t v2FimdFbPa;
+ bool bootRunDone;
+ bool v2IdleTimerArmed;
+ uint64_t v2LastJobMs;
+ struct i9100_mali_v2_warm_state v2Warm;
  static uint32_t read(void *,unsigned,unsigned);
  static void write(void *,unsigned,unsigned,uint32_t);
  static uint32_t busRead(void *,unsigned,unsigned);
@@ -82,6 +86,7 @@ class IOS7I9100Mali : public IOService {
  static void bridgeOnDisplayRelease(uint32_t surfaceId,uint64_t releaseFence);
  static void tick(OSObject *,IOTimerEventSource *);
  void run(void);
+ void idlePowerDownTick(void);
  void initV2Locked(void);
  uint32_t allocV2GpuVaLocked(uint32_t allocBytes);
  int findV2BoSlotLocked(uint32_t handle) const;
@@ -113,6 +118,8 @@ bool IOS7I9100Mali::init(void)
  bzero(&pmic,sizeof(pmic));arena=0;loop=0;timer=0;usable=false;submissions=0;activeClients=0;
  v2Enabled=false;v2Ready=false;v2PageTableArena=0;v2CmdArena=0;v2CmdArenaPa=0;v2NextGpuVa=0x02000000U;
  v2FimdFbMapped=false;v2FimdFbPa=0U;
+ bootRunDone=false;v2IdleTimerArmed=false;v2LastJobMs=0ULL;
+ bzero(&v2Warm,sizeof(v2Warm));
  bzero(&v2Vm,sizeof(v2Vm));bzero(&v2BoTable,sizeof(v2BoTable));
  bzero(&v2Pm,sizeof(v2Pm));bzero(&v2Bridge,sizeof(v2Bridge));
  bzero(v2BoDescs,sizeof(v2BoDescs));bzero(v2BoHandles,sizeof(v2BoHandles));
@@ -287,7 +294,32 @@ bool IOS7I9100Mali::start(IOService *provider)
  timer->setTimeoutMS(20);return true;
 }
 void IOS7I9100Mali::tick(OSObject *owner,IOTimerEventSource *)
-{((IOS7I9100Mali *)owner)->run();}
+{
+ IOS7I9100Mali *self=(IOS7I9100Mali *)owner;
+ if(!self->bootRunDone){self->bootRunDone=true;self->run();}
+ else self->idlePowerDownTick();
+}
+void IOS7I9100Mali::idlePowerDownTick(void)
+{
+ if(!submitLock)return;
+ bool rearm=false;
+ IOLockLock(submitLock);
+ v2IdleTimerArmed=false;
+ if(v2Warm.powered){
+  uint64_t nowMs=bridgeNowTicks(this);
+  if(nowMs>=v2LastJobMs && (nowMs-v2LastJobMs)>=250ULL){
+   i9100_mali_io io={this,read,write,delay,barrier,pmicRead,pmicWrite};
+   uint32_t sbFail=0U;
+   (void)i9100_mali_v2_power_down(&io,&v2Warm,&sbFail);
+   if(sbFail)v2BoTable.quarantined=1U;
+  }else{
+   v2IdleTimerArmed=true;
+   rearm=true;
+  }
+ }
+ IOLockUnlock(submitLock);
+ if(rearm && timer)timer->setTimeoutMS(250);
+}
 void IOS7I9100Mali::run(void)
 {
  IOLockLock(submitLock);
@@ -465,6 +497,12 @@ void IOS7I9100Mali::handleClientClose(void)
  IOLockLock(submitLock);
  if(activeClients>0U)activeClients--;
  if(activeClients==0U){
+  if(v2Warm.powered){
+   i9100_mali_io io={this,read,write,delay,barrier,pmicRead,pmicWrite};
+   uint32_t sbFail=0U;
+   (void)i9100_mali_v2_power_down(&io,&v2Warm,&sbFail);
+   if(sbFail)v2BoTable.quarantined=1U;
+  }
   if(v2Bridge.initialized)(void)i9100_mali_bridge_release_all_scanout(&v2Bridge);
   /* Wave 74B: Release lingering BOs & unmap Mali MMU when last client exits. */
   if(!v2BoTable.quarantined && !i9100_mali_pm_is_quarantined(&v2Pm)){
@@ -1081,18 +1119,21 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  ep.fb=fb;
  i9100_mali_io io={this,read,write,delay,barrier,pmicRead,pmicWrite};
  struct i9100_mali_v2_exec_result eres;
- int hwErr=i9100_mali_v2_exec_4pp(&io,&ep,&eres);
+ int hwErr=i9100_mali_v2_exec_4pp_warm(&io,&v2Warm,&ep,&eres);
  if(eres.gp_irq)i9100_mali_observation.gp_irq++;
  if(eres.pp_done_mask)i9100_mali_observation.pp_irq++;
  if(eres.mmu_fault_mask)i9100_mali_observation.mmu_fault|=eres.mmu_fault_mask;
  uint32_t freedCount=0;
  (void)i9100_mali_job_complete(&v2BoTable,&v2Vm,fenceSeq,eres.stop_bus_failed?1:0,&freedCount);
  i9100_mali_pm_release_job(&v2Pm,nowMs);
+ bool armIdle=false;
  if(hwErr==I9100_MALI_OK){
   i9100_mali_gl_shim_diag.submit_ok++;
   i9100_mali_user_completed=++submissions;
   rep->status=I9100_MALI_V2_OK;
   rep->fence_seq=fenceSeq;
+  v2LastJobMs=bridgeNowTicks(this);
+  if(v2Warm.powered && !v2IdleTimerArmed){v2IdleTimerArmed=true;armIdle=true;}
  }else{
   i9100_mali_user_error=hwErr;
   i9100_mali_observation.trial=eres.pp_err_diag;
@@ -1104,6 +1145,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  }
  rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
  IOLockUnlock(submitLock);
+ if(armIdle && timer)timer->setTimeoutMS(250);
  return kIOReturnSuccess;
 }
 
@@ -1237,7 +1279,7 @@ int IOS7I9100Mali::scalePresentToFimd(uint32_t srcPhys,uint32_t srcW,uint32_t sr
  ep.fb=fb;
  i9100_mali_io io={this,read,write,delay,barrier,pmicRead,pmicWrite};
  struct i9100_mali_v2_exec_result eres;
- int hwErr=i9100_mali_v2_exec_4pp(&io,&ep,&eres);
+ int hwErr=i9100_mali_v2_exec_4pp_warm(&io,&v2Warm,&ep,&eres);
  if(eres.gp_irq)i9100_mali_observation.gp_irq++;
  if(eres.pp_done_mask)i9100_mali_observation.pp_irq++;
  if(eres.mmu_fault_mask)i9100_mali_observation.mmu_fault|=eres.mmu_fault_mask;
@@ -1247,7 +1289,11 @@ int IOS7I9100Mali::scalePresentToFimd(uint32_t srcPhys,uint32_t srcW,uint32_t sr
   if(eres.stop_bus_failed)v2BoTable.quarantined=1U;
   IOLockUnlock(submitLock);return 0;
  }
+ bool armIdle=false;
+ v2LastJobMs=bridgeNowTicks(this);
+ if(v2Warm.powered && !v2IdleTimerArmed){v2IdleTimerArmed=true;armIdle=true;}
  IOLockUnlock(submitLock);
+ if(armIdle && timer)timer->setTimeoutMS(250);
  return 1;
 }
 
