@@ -901,11 +901,11 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
                 ((v2BoGpuVas[dstSlot] & 63U)==0U);
   struct i9100_mali_quad_desc qds[I9100_MALI_V2_MAX_QUADS+1U];
   bzero(qds,sizeof(qds));
-  uint64_t cleanedSlotMask=0ULL;
+  uint64_t cleanedSlotMask[2]={0ULL,0ULL};
   uint32_t qBase=0U;
   if(doReload){
-   if(!v2BoScanoutNc[dstSlot] && dstSlot>=0 && dstSlot<64){
-    cleanedSlotMask|=(1ULL<<(unsigned)dstSlot);
+   if(!v2BoScanoutNc[dstSlot] && dstSlot>=0 && (unsigned)dstSlot<I9100_MALI_MAX_BOS){
+    cleanedSlotMask[(unsigned)dstSlot>>6]|=(1ULL<<((unsigned)dstSlot&63U));
     uint32_t dpages=v2BoAllocBytes[dstSlot]/I9100_MALI_PAGE_SIZE;
     for(uint32_t p=0;p<dpages;p++){
      uint32_t pagePa=0;
@@ -948,8 +948,10 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
     IOLockUnlock(submitLock);return kIOReturnSuccess;
    }
    /* Wave 73B: Clean CPU D-cache for cached source textures before Mali DMA read. */
-   if(!v2BoScanoutNc[s] && s>=0 && s<64 && !(cleanedSlotMask&(1ULL<<(unsigned)s))){
-    cleanedSlotMask|=(1ULL<<(unsigned)s);
+   /* Wave 117A: Cover all 128 BO slots (I9100_MALI_MAX_BOS=128) via cleanedSlotMask[2]. */
+   if(!v2BoScanoutNc[s] && s>=0 && (unsigned)s<I9100_MALI_MAX_BOS &&
+      !(cleanedSlotMask[(unsigned)s>>6]&(1ULL<<((unsigned)s&63U)))){
+    cleanedSlotMask[(unsigned)s>>6]|=(1ULL<<((unsigned)s&63U));
     uint32_t pages=v2BoAllocBytes[s]/I9100_MALI_PAGE_SIZE;
     for(uint32_t p=0;p<pages;p++){
      uint32_t pagePa=0;
@@ -963,7 +965,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
    tp.texel_va=v2BoGpuVas[s];tp.filter=I9100_MALI_TEX_FILTER_NEAREST;
    tp.unnorm_coords=0;tp.wrap_s=I9100_MALI_TEX_WRAP_CLAMP_TO_EDGE;tp.wrap_t=I9100_MALI_TEX_WRAP_CLAMP_TO_EDGE;
    uint32_t *texDesc=(uint32_t *)(cmdBase+V2_OFF_TEX_DESCS+qi*64U);
-   uint32_t *texList=(uint32_t *)(cmdBase+V2_OFF_TEX_LIST+qi*4U);
+   uint32_t *texList=(uint32_t *)(cmdBase+V2_OFF_TEX_LIST+qi*64U);
    uint32_t *rsw=(uint32_t *)(cmdBase+V2_OFF_QUAD_RSWS+qi*64U);
    if(i9100_mali_pack_tex_desc_bgra8888(&tp,texDesc)!=I9100_MALI_QUAD_OK){
     i9100_mali_pm_release_job(&v2Pm,nowMs);
@@ -973,8 +975,8 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
    }
    *texList=V2_CMD_ARENA_VA+V2_OFF_TEX_DESCS+qi*64U;
    (void)i9100_mali_pack_rsw_quad(V2_CMD_ARENA_VA+V2_OFF_FS_TEX_SHADER,
-                                  V2_CMD_ARENA_VA+V2_OFF_TEX_LIST+qi*4U,
-                                  V2_CMD_ARENA_VA+V2_OFF_UV_OUT,
+                                  V2_CMD_ARENA_VA+V2_OFF_TEX_LIST+qi*64U,
+                                  V2_CMD_ARENA_VA+V2_OFF_UV_OUT+qi*96U,
                                   req->quads[i].blend_mode!=I9100_MALI_BLEND_SRC_COPY?1U:0U,rsw);
    union{float f;uint32_t u;}cx,cy,cw,ch,cu0,cv0,cu1,cv1;
    cx.u=u32_to_f32_bits(req->quads[i].dst_rect.x);cy.u=u32_to_f32_bits(req->quads[i].dst_rect.y);

@@ -401,19 +401,23 @@ int i9100_mali_emit_quad_batch(uint32_t fb_w,
         uint32_t maxx = qd->has_scissor ? qd->scissor_maxx : fb_w;
         uint32_t miny = qd->has_scissor ? qd->scissor_miny : 0U;
         uint32_t maxy = qd->has_scissor ? qd->scissor_maxy : fb_h;
-        uint32_t start = q * I9100_MALI_QUAD_VERTS_PER_QUAD;
         uint32_t count = I9100_MALI_QUAD_VERTS_PER_QUAD;
+        /* Wave 117A: Mali-400 PP fetches vertices relative to each draw's
+         * RSW_VERTEX_ARRAY / varyings_address base using tile-list indices 0..5.
+         * Advance pos_out_va by q * 96B (6 verts * 16B, 32B-aligned) and emit
+         * start=0 so every quad rasterizes its own positions & UVs (Mesa Lima). */
+        uint32_t quad_pos_va = addrs->pos_out_va + q * (I9100_MALI_QUAD_VERTS_PER_QUAD * 16U);
 
         /* RSW_VERTEX_ARRAY */
         emit_cmd(out->plbu_cmd, &pi, qd->rsw_va,
-                 0x80000000U | (addrs->pos_out_va >> 4));
+                 0x80000000U | (quad_pos_va >> 4));
         /* SCISSORS (unconditional per draw to prevent cross-draw state bleed) */
         emit_cmd(out->plbu_cmd, &pi,
                  ((minx & 0x3U) << 30) | (((maxy - 1U) & 0x7FFFU) << 15) | (miny & 0x7FFFU),
                  0x70000000U | (((maxx - 1U) & 0x7FFFU) << 13) | ((minx >> 2) & 0x1FFFU));
-        /* DRAW_ARRAYS(mode=4 TRIANGLES, start=q*6, count=6) */
+        /* DRAW_ARRAYS(mode=4 TRIANGLES, start=0, count=6) */
         emit_cmd(out->plbu_cmd, &pi,
-                 (count << 24) | (start & 0x00FFFFFFU),
+                 (count << 24),
                  (4U << 16) | (count >> 8));
     }
 

@@ -529,6 +529,12 @@ static void test_wave55b_bridge_recycle_and_32quad_arena(void)
     qout.plbu_cmd = plbu_cmd; qout.plbu_cmd_cap = 900U;
     assert(i9100_mali_emit_quad_batch(720U, 1200U, qds, 32U, &addrs, &qout) == I9100_MALI_QUAD_OK);
     assert(qout.vs_cmd_words <= 64U);
+    /* Wave 117A: Verify per-quad pos_out_va (+q*96B) and start=0 in PLBU DRAW_ARRAYS */
+    for (uint32_t q = 0U; q < 32U; q++) {
+        uint32_t base = 18U + q * 6U;
+        assert(plbu_cmd[base + 1U] == (0x80000000U | ((addrs.pos_out_va + q * 96U) >> 4)));
+        assert(plbu_cmd[base + 4U] == (6U << 24));
+    }
 }
 
 static void test_wave70b_bridge_release_all_scanout(void)
@@ -657,7 +663,8 @@ def verify_sources_and_blob():
     assert "V2_OFF_TEX_DESCS    0x70000U" in mali_cpp
     assert "V2_OFF_QUAD_RSWS    0x71000U" in mali_cpp
     assert "clean_dcache_region(kva,I9100_MALI_PAGE_SIZE);" in mali_cpp
-    assert "uint64_t cleanedSlotMask=0ULL;" in mali_cpp
+    assert "uint64_t cleanedSlotMask[2]={0ULL,0ULL};" in mali_cpp
+    assert "V2_CMD_ARENA_VA+V2_OFF_UV_OUT+qi*96U," in mali_cpp
     assert "if(!markScanoutNc){\n   for(uint32_t p=0;p<pageCount;p++){\n    pmap_set_cache_attributes" not in mali_cpp
     user_v2 = (DRV / "i9100_mali_user_v2.h").read_text(encoding="utf-8")
     assert "uint32_t last_call_trace;" in user_v2
