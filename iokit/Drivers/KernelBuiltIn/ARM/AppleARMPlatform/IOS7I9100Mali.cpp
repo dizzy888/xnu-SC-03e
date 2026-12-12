@@ -208,6 +208,12 @@ bool IOS7I9100Mali::isV2BoLiveLocked(uint32_t handle) const
  }
  return false;
 }
+/* Wave 118C: Track last presented scanout BO slot so partial dirty-rect redraws on
+ * the alternate double-buffer swapchain BO reload from the latest presented frame
+ * instead of the alternate buffer's stale pixels (eliminates ping-pong flicker). */
+static int g_v2_last_presented_slot = -1;
+static int g_v2_last_rendered_slot  = -1;
+
 void IOS7I9100Mali::reapDeadV2BoSlotsLocked(void)
 {
  for(unsigned i=0;i<I9100_MALI_MAX_BOS;i++){
@@ -221,6 +227,8 @@ void IOS7I9100Mali::reapDeadV2BoSlotsLocked(void)
    }
   }
   if(!inTable){
+   if((int)i==g_v2_last_presented_slot)g_v2_last_presented_slot=-1;
+   if((int)i==g_v2_last_rendered_slot)g_v2_last_rendered_slot=-1;
    if(v2BoDescs[i]){
     v2BoDescs[i]->complete(kIODirectionInOut);
     v2BoDescs[i]->release();
@@ -905,12 +913,24 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
   uint64_t cleanedSlotMask[2]={0ULL,0ULL};
   uint32_t qBase=0U;
   if(doReload){
-   if(!v2BoScanoutNc[dstSlot] && dstSlot>=0 && (unsigned)dstSlot<I9100_MALI_MAX_BOS){
-    cleanedSlotMask[(unsigned)dstSlot>>6]|=(1ULL<<((unsigned)dstSlot&63U));
-    uint32_t dpages=v2BoAllocBytes[dstSlot]/I9100_MALI_PAGE_SIZE;
+   int reloadSlot=dstSlot;
+   if(g_v2_last_presented_slot>=0 &&
+      (unsigned)g_v2_last_presented_slot<I9100_MALI_MAX_BOS &&
+      g_v2_last_presented_slot!=dstSlot &&
+      g_v2_last_rendered_slot!=dstSlot &&
+      v2BoGpuVas[g_v2_last_presented_slot]!=0U &&
+      ((v2BoGpuVas[g_v2_last_presented_slot] & 63U)==0U) &&
+      v2BoWidths[g_v2_last_presented_slot]==fb.width &&
+      v2BoHeights[g_v2_last_presented_slot]==fb.height &&
+      v2BoStrides[g_v2_last_presented_slot]==fb.stride){
+    reloadSlot=g_v2_last_presented_slot;
+   }
+   if(!v2BoScanoutNc[reloadSlot] && reloadSlot>=0 && (unsigned)reloadSlot<I9100_MALI_MAX_BOS){
+    cleanedSlotMask[(unsigned)reloadSlot>>6]|=(1ULL<<((unsigned)reloadSlot&63U));
+    uint32_t dpages=v2BoAllocBytes[reloadSlot]/I9100_MALI_PAGE_SIZE;
     for(uint32_t p=0;p<dpages;p++){
      uint32_t pagePa=0;
-     if(i9100_mali_vm_translate(&v2Vm,v2BoGpuVas[dstSlot]+p*I9100_MALI_PAGE_SIZE,&pagePa,0)==I9100_MALI_OK){
+     if(i9100_mali_vm_translate(&v2Vm,v2BoGpuVas[reloadSlot]+p*I9100_MALI_PAGE_SIZE,&pagePa,0)==I9100_MALI_OK){
       vm_offset_t kva=ml_static_ptovirt((vm_offset_t)pagePa);
       if(kva)clean_dcache_region(kva,I9100_MALI_PAGE_SIZE);
      }
@@ -918,7 +938,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
    }
    struct i9100_mali_tex_params rtp;
    rtp.width=fb.width;rtp.height=fb.height;rtp.stride=fb.stride;
-   rtp.texel_va=v2BoGpuVas[dstSlot];rtp.filter=I9100_MALI_TEX_FILTER_NEAREST;
+   rtp.texel_va=v2BoGpuVas[reloadSlot];rtp.filter=I9100_MALI_TEX_FILTER_NEAREST;
    rtp.unnorm_coords=0;rtp.wrap_s=I9100_MALI_TEX_WRAP_CLAMP_TO_EDGE;rtp.wrap_t=I9100_MALI_TEX_WRAP_CLAMP_TO_EDGE;
    uint32_t *rTexDesc=(uint32_t *)(cmdBase+V2_OFF_TEX_DESCS);
    uint32_t *rTexList=(uint32_t *)(cmdBase+V2_OFF_TEX_LIST);
@@ -937,6 +957,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
     qBase=1U;
    }
   }
+  g_v2_last_rendered_slot=dstSlot;
   for(uint32_t i=0;i<req->quad_count;i++){
    uint32_t qi=qBase+i;
    int s=findV2BoSlotLocked(req->quads[i].src_bo_handle);
@@ -1129,6 +1150,8 @@ IOReturn IOS7I9100Mali::handleV2BindScanout(const i9100_mali_v2_bind_scanout_req
   i9100_mali_gl_shim_diag.bind_ok++;
   rep->status=I9100_MALI_V2_OK;
   rep->bound_phys=(uint64_t)phys;
+  g_v2_last_presented_slot=dstSlot;
+  g_v2_last_rendered_slot=-1;
  }else if(brc==I9100_MALI_BRIDGE_ERR_QUARANTINED){
   rep->status=I9100_MALI_V2_ERR_QUARANTINED;
  }else if(brc==I9100_MALI_BRIDGE_ERR_NOT_FOUND){
