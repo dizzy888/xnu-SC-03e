@@ -1124,6 +1124,52 @@ void ios7i9100_display_zc_note_fallback(void)
     i9100_fimd_restore_fb_locked();
 }
 
+uint32_t ios7i9100_display_fb_physical(void)
+{
+    if (!i9100_fimd_map || !i9100_fb_physical || !ios7i9100_display_ready())
+        return 0U;
+    return (uint32_t)i9100_fb_physical;
+}
+
+uint64_t ios7i9100_display_timebase(void)
+{
+    return I9100_get_timebase();
+}
+
+/* Wave 119A: Commit a Mali-400 MP4 hardware-downsampled 720x1200 -> 480x800 frame
+ * rendered directly into i9100_fb_physical (0x43e00000), eliminating the 25-31 ms CPU
+ * uncached DRAM read/downsample bottleneck on --retina-720. */
+int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, uint64_t *seq)
+{
+    if (!seq || !i9100_fimd_map || !ios7i9100_display_ready()) return 0;
+    if (ios7i9100_display_refresh_blocked() || i9100_display_power_guard) return 0;
+    i9100_expand_canvas_invalidate();
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint64_t ended = I9100_get_timebase();
+    struct I9100TimerSnapshot timer;
+    I9100_timer_snapshot(&timer);
+    i9100_frame_performance.frames++;
+    i9100_frame_performance.copy_us = (ended >= began_ticks) ?
+        (uint32_t)((ended - began_ticks) / 24ULL) : 0U;
+    i9100_frame_performance.gap_ms = i9100_perf_last_ticks ?
+        (uint32_t)((began_ticks - i9100_perf_last_ticks) / 24000ULL) : 0U;
+    i9100_frame_performance.irq_delta = i9100_perf_last_ticks ?
+        timer.irq_count - i9100_perf_last_irqs : 0U;
+    i9100_perf_last_ticks = began_ticks;
+    i9100_irq_frame_tick = (uint32_t)began_ticks;
+    i9100_irq_frame_seen = 1;
+    i9100_perf_last_irqs = timer.irq_count;
+    if (i9100_perf_strip) i9100_status_text();
+    __asm__ volatile("dsb sy" ::: "memory");
+    *seq = i9100_graphics_seq++;
+    if (!i9100_graphics_seq) i9100_graphics_seq = 1;
+    i9100_panel_console_enabled = 0;
+    i9100_zc_presents++;
+    i9100_fimd_restore_fb_locked();
+    *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3;
+    return 1;
+}
+
 int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
                                    uint32_t stride, uint32_t fmt, uint64_t *seq)
 {

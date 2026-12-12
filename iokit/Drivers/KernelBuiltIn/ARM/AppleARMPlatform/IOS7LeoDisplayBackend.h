@@ -19,6 +19,14 @@ int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
                                    uint32_t stride, uint32_t fmt,
                                    uint64_t *completed_sequence);
 void ios7i9100_display_zc_note_fallback(void);
+uint32_t ios7i9100_display_fb_physical(void);
+uint64_t ios7i9100_display_timebase(void);
+int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks,
+                                       uint64_t *completed_sequence);
+int ios7i9100_mali_scale_present_to_fimd(uint32_t src_phys,
+                                         uint32_t src_w,
+                                         uint32_t src_h,
+                                         uint32_t src_stride);
 #if defined(__cplusplus)
 }
 #endif

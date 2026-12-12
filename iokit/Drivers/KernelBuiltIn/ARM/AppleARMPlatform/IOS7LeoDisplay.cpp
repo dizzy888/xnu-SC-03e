@@ -46,6 +46,9 @@ extern "C" int ios7i9100_display_present_phys(uint32_t phys_addr,uint32_t bytes,
                                    uint32_t stride,uint32_t fmt,
                                    unsigned long long *seq);
 extern "C" void ios7i9100_display_zc_note_fallback(void);
+uint64_t ios7i9100_display_timebase(void);
+int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, unsigned long long *seq);
+int ios7i9100_mali_scale_present_to_fimd(uint32_t src_phys, uint32_t src_w, uint32_t src_h, uint32_t src_stride);
 
 typedef int (*ios7i9100_mali_fence_wait_fn)(uint64_t fence_seq,uint32_t timeout_ms);
 typedef int (*ios7i9100_mali_quarantine_fn)(void);
@@ -787,6 +790,11 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
             if (!fenceOk) {
                 ios7i9100_display_zc_note_fallback();
             } else {
+                uint64_t hwBegan = ios7i9100_display_timebase();
+                int hwScaled = 0;
+                if (leoWidth == 720U && leoHeight == 1200U && zcFmt == 0x42475241U) {
+                    hwScaled = ios7i9100_mali_scale_present_to_fimd(zcPhys, leoWidth, leoHeight, zcRow);
+                }
                 IOLockLock(primaryLock);
                 bool stillValid = false;
                 for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
@@ -797,7 +805,15 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
                     }
                 }
                 unsigned long long zcCompleted = 0;
-                if (stillValid && ios7i9100_display_present_phys(zcPhys, zcLen, zcRow, zcFmt, &zcCompleted)) {
+                bool presentedOk = false;
+                if (stillValid) {
+                    if (hwScaled) {
+                        presentedOk = (ios7i9100_display_commit_hw_scaled(hwBegan, &zcCompleted) != 0);
+                    } else {
+                        presentedOk = (ios7i9100_display_present_phys(zcPhys, zcLen, zcRow, zcFmt, &zcCompleted) != 0);
+                    }
+                }
+                if (presentedOk) {
                     uint32_t previous = activeScanoutSurfaceID;
                     activeScanoutSurfaceID = id; scanoutSequence = (uint64_t)zcCompleted;
                     if (previous != id) {
