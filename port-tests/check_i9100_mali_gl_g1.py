@@ -529,12 +529,14 @@ static void test_wave55b_bridge_recycle_and_32quad_arena(void)
     qout.plbu_cmd = plbu_cmd; qout.plbu_cmd_cap = 900U;
     assert(i9100_mali_emit_quad_batch(720U, 1200U, qds, 32U, &addrs, &qout) == I9100_MALI_QUAD_OK);
     assert(qout.vs_cmd_words <= 64U);
-    /* Wave 117A-r2: Verify 64B-aligned per-quad pos_out_va (+q*128B) and start=0 in PLBU DRAW_ARRAYS */
+    /* Wave 117A-r3: Verify 64B-aligned per-quad pos_out_va (+q*192B), start=0, count=12, and VS==PLBU vcount (384) */
+    assert(vs_cmd[18] == ((32U * 12U) << 24));
+    assert(vs_cmd[19] == ((32U * 12U) >> 8));
     for (uint32_t q = 0U; q < 32U; q++) {
         uint32_t base = 18U + q * 6U;
-        assert(((addrs.pos_out_va + q * 128U) & 0x3FU) == 0U);
-        assert(plbu_cmd[base + 1U] == (0x80000000U | ((addrs.pos_out_va + q * 128U) >> 4)));
-        assert(plbu_cmd[base + 4U] == (6U << 24));
+        assert(((addrs.pos_out_va + q * 192U) & 0x3FU) == 0U);
+        assert(plbu_cmd[base + 1U] == (0x80000000U | ((addrs.pos_out_va + q * 192U) >> 4)));
+        assert(plbu_cmd[base + 4U] == (12U << 24));
     }
 }
 

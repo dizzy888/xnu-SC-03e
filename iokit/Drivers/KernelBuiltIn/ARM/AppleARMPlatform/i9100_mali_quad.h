@@ -22,9 +22,9 @@ extern "C" {
 #define I9100_MALI_QUAD_MAX_STRIDE    32704U /* Max 64-byte aligned 15-bit stride */
 #define I9100_MALI_QUAD_MAX_BATCH     32U
 #define I9100_MALI_QUAD_VERTS_PER_QUAD  6U   /* 2 triangles drawn per quad */
-#define I9100_MALI_QUAD_STRIDE_VERTS    8U   /* 6 active + 2 pad = 128B (64B-aligned for PLB/PP) */
-#define I9100_MALI_QUAD_STRIDE_BYTES    128U /* 8 verts * 16B = 2 * 64B cache lines */
-#define I9100_MALI_QUAD_FLOATS_PER_QUAD 32U  /* 8 verts * 4 floats (128B stride) */
+#define I9100_MALI_QUAD_STRIDE_VERTS    12U  /* 6 active + 6 zero-area pad = 4 tris = 192B (64B-aligned & VS==PLBU count) */
+#define I9100_MALI_QUAD_STRIDE_BYTES    192U /* 12 verts * 16B = 3 * 64B cache lines */
+#define I9100_MALI_QUAD_FLOATS_PER_QUAD 48U  /* 12 verts * 4 floats (192B stride) */
 #define I9100_MALI_QUAD_VS_CMD_WORDS  24U
 
 /* Error codes (aligned with i9100_mali_v2.h conventions) */

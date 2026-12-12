@@ -345,7 +345,7 @@ void IOS7I9100Mali::run(void)
 /* Wave 73B: 32 quads * 64B = 2 KiB each; place in unused tail [0x70000..0x71800) < 0x80000. */
 #define V2_OFF_TEX_DESCS    0x70000U
 #define V2_OFF_QUAD_RSWS    0x71000U
-/* Wave 117A-r2: 33 quads * 128B (64B-aligned) = 4224 B -> 8 KiB each in [0x72000..0x7A000) < 0x80000. */
+/* Wave 117A-r3: 33 quads * 192B (64B-aligned, 12 verts) = 6336 B -> 8 KiB each in [0x72000..0x7A000) < 0x80000. */
 #define V2_OFF_POS_IN       0x72000U /* 8 KiB */
 #define V2_OFF_UV_IN        0x74000U /* 8 KiB */
 #define V2_OFF_POS_OUT      0x76000U /* 8 KiB */
@@ -1067,6 +1067,8 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
   rep->fence_seq=fenceSeq;
  }else{
   i9100_mali_user_error=hwErr;
+  i9100_mali_observation.trial=eres.pp_err_diag;
+  i9100_mali_observation.blends=eres.pp_err_iter;
   rep->status=eres.stop_bus_failed?I9100_MALI_V2_ERR_QUARANTINED:
               (hwErr==-11 || hwErr==-12)?I9100_MALI_V2_ERR_TIMEOUT:I9100_MALI_V2_ERR_HW_FAIL;
   i9100_mali_gl_shim_diag.submit_last_err=rep->status;

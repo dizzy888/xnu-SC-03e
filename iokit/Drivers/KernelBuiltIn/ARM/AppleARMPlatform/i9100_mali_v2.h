@@ -345,6 +345,8 @@ struct i9100_mali_v2_exec_result {
     uint32_t pp_done_mask;
     uint32_t mmu_fault_mask;
     uint32_t clock_mhz;
+    uint32_t pp_err_diag;
+    uint32_t pp_err_iter;
 };
 
 int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,

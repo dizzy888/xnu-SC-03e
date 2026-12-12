@@ -411,12 +411,14 @@ int i9100_mali_emit_quad_batch(uint32_t fb_w,
         uint32_t maxx = qd->has_scissor ? qd->scissor_maxx : fb_w;
         uint32_t miny = qd->has_scissor ? qd->scissor_miny : 0U;
         uint32_t maxy = qd->has_scissor ? qd->scissor_maxy : fb_h;
-        uint32_t count = I9100_MALI_QUAD_VERTS_PER_QUAD;
-        /* Wave 117A-r2: Mali-400 PLB tile lists encode gl_pos >> 6 (64B-aligned)
+        uint32_t count = I9100_MALI_QUAD_STRIDE_VERTS;
+        /* Wave 117A-r3: Mali-400 PLB tile lists encode gl_pos >> 6 (64B-aligned)
          * and PP fetches vertices 0..5 relative to each draw's RSW_VERTEX_ARRAY
-         * and varyings_address base. Pad each quad to 8 verts (128B = 2*64B) so
-         * every quad_pos_va & uv_varying_va is strictly 64B-aligned, with start=0,
-         * count=6 drawing only the 6 active vertices. */
+         * and varyings_address base, while GP VS<->PLBU semaphore requires total
+         * PLBU drawn vertices == VS shaded vertices. Pad each quad to 12 verts
+         * (192B = 3*64B: 2 real tris + 2 zero-area culled tris) and draw count=12
+         * with start=0 so every quad_pos_va & uv_varying_va is 64B-aligned AND
+         * VS/PLBU vertex counts match 1:1 (preventing GP_IRQ_HANG 0x20). */
         uint32_t quad_pos_va = addrs->pos_out_va + q * I9100_MALI_QUAD_STRIDE_BYTES;
 
         /* RSW_VERTEX_ARRAY */
@@ -426,7 +428,7 @@ int i9100_mali_emit_quad_batch(uint32_t fb_w,
         emit_cmd(out->plbu_cmd, &pi,
                  ((minx & 0x3U) << 30) | (((maxy - 1U) & 0x7FFFU) << 15) | (miny & 0x7FFFU),
                  0x70000000U | (((maxx - 1U) & 0x7FFFU) << 13) | ((minx >> 2) & 0x1FFFU));
-        /* DRAW_ARRAYS(mode=4 TRIANGLES, start=0, count=6) */
+        /* DRAW_ARRAYS(mode=4 TRIANGLES, start=0, count=12) */
         emit_cmd(out->plbu_cmd, &pi,
                  (count << 24),
                  (4U << 16) | (count >> 8));

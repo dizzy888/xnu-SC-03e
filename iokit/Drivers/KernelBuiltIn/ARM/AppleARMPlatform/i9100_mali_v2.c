@@ -1033,6 +1033,8 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
         res.gp_irq = v2_rd(io, V2_GPU, 0x24U);
         res.mmu_fault_mask = i9100_mali_hw_mmu_fault_mask(&gio, 0);
         if (res.mmu_fault_mask || (res.gp_irq & V2_GP_ERR)) {
+            res.pp_err_diag = 0x11000000U | (res.gp_irq & 0xFFFFFFU);
+            res.pp_err_iter = iter;
             error = res.mmu_fault_mask ? I9100_MALI_ERR_MMU_FAULT : -11;
             goto restore;
         }
@@ -1040,7 +1042,12 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
             break;
         io->delay_us(io->cookie, 10U);
     }
-    if (iter == 50000U) { error = -11; goto restore; }
+    if (iter == 50000U) {
+        res.pp_err_diag = 0x12000000U | (res.gp_irq & 0xFFFFFFU);
+        res.pp_err_iter = v2_rd(io, V2_GPU, 0x68U);
+        error = -11;
+        goto restore;
+    }
     v2_wr(io, V2_GPU, 0x28U, 0x7FFFFFU);
     error = i9100_mali_hw_l2_flush(&gio);
     if (error != I9100_MALI_OK) goto restore;
@@ -1074,7 +1081,12 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
             if (res.pp_done_mask & (1U << core)) continue;
             unsigned base = k_v2_pp_base[core];
             uint32_t pp_irq = v2_rd(io, V2_GPU, base + 0x1020U);
-            if (pp_irq & V2_PP_ERR) { error = -12; goto restore; }
+            if (pp_irq & V2_PP_ERR) {
+                res.pp_err_diag = (core << 28) | ((res.pp_done_mask & 0xFU) << 24) | (pp_irq & 0xFFFFFFU);
+                res.pp_err_iter = iter;
+                error = -12;
+                goto restore;
+            }
             if ((pp_irq & 1U) && !(v2_rd(io, V2_GPU, base + 0x1008U) & 1U))
                 res.pp_done_mask |= (1U << core);
         }
@@ -1082,7 +1094,12 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
             break;
         io->delay_us(io->cookie, 10U);
     }
-    if (res.pp_done_mask != 0xFU) { error = -12; goto restore; }
+    if (res.pp_done_mask != 0xFU) {
+        res.pp_err_diag = 0xF0000000U | ((res.pp_done_mask & 0xFU) << 24) | (v2_rd(io, V2_GPU, k_v2_pp_base[0] + 0x1008U) & 0xFFFFFFU);
+        res.pp_err_iter = iter;
+        error = -12;
+        goto restore;
+    }
 
     for (unsigned core = 0; core < I9100_MALI_MAX_PP; core++)
         v2_wr(io, V2_GPU, k_v2_pp_base[core] + 0x1024U, 0x1FFFU);
