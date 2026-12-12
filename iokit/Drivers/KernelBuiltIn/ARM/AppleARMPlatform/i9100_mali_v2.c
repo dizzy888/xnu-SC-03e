@@ -1329,7 +1329,13 @@ int i9100_mali_v2_exec_4pp_warm(const struct i9100_mali_io *io,
                                      v2_gpu_adapter_delay, v2_gpu_adapter_barrier };
     if (was_warm) {
         if (!v2_reset_cores(io)) { error = -8; goto fail_down; }
-        error = i9100_mali_hw_mmu_switch_all(&gio, p->pd_pa);
+        /* Wave 119C: Flush L2 and hard-reset/re-enable all 5 MMUs (~15us, 0 I2C) so
+         * newly allocated/freed PDEs after sleep/wake BO churn never hit stale DTE cache. */
+        error = i9100_mali_hw_l2_flush(&gio);
+        if (error != I9100_MALI_OK) goto fail_down;
+        v2_wr(io, V2_GPU, 0x101CU, 3U);
+        v2_wr(io, V2_GPU, 0x1018U, 0x1CU);
+        error = i9100_mali_hw_mmu_init_all(&gio, p->pd_pa);
         if (error != I9100_MALI_OK) goto fail_down;
     }
 
