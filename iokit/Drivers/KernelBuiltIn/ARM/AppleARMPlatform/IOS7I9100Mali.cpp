@@ -345,10 +345,11 @@ void IOS7I9100Mali::run(void)
 /* Wave 73B: 32 quads * 64B = 2 KiB each; place in unused tail [0x70000..0x71800) < 0x80000. */
 #define V2_OFF_TEX_DESCS    0x70000U
 #define V2_OFF_QUAD_RSWS    0x71000U
-#define V2_OFF_POS_IN       0x01000U /* 4 KiB: 32 quads * 96 B = 3072 B */
-#define V2_OFF_UV_IN        0x02000U /* 4 KiB */
-#define V2_OFF_POS_OUT      0x03000U /* 4 KiB */
-#define V2_OFF_UV_OUT       0x04000U /* 4 KiB */
+/* Wave 117A-r2: 33 quads * 128B (64B-aligned) = 4224 B -> 8 KiB each in [0x72000..0x7A000) < 0x80000. */
+#define V2_OFF_POS_IN       0x72000U /* 8 KiB */
+#define V2_OFF_UV_IN        0x74000U /* 8 KiB */
+#define V2_OFF_POS_OUT      0x76000U /* 8 KiB */
+#define V2_OFF_UV_OUT       0x78000U /* 8 KiB */
 #define V2_OFF_VS_CMD       0x05000U /* 512 B */
 #define V2_OFF_PLBU_CMD     0x05200U /* 3.5 KiB */
 #define V2_OFF_PP_STREAMS   0x06000U /* 64 KiB: up to 720x1200 4-PP Hilbert */
@@ -976,7 +977,7 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
    *texList=V2_CMD_ARENA_VA+V2_OFF_TEX_DESCS+qi*64U;
    (void)i9100_mali_pack_rsw_quad(V2_CMD_ARENA_VA+V2_OFF_FS_TEX_SHADER,
                                   V2_CMD_ARENA_VA+V2_OFF_TEX_LIST+qi*64U,
-                                  V2_CMD_ARENA_VA+V2_OFF_UV_OUT+qi*96U,
+                                  V2_CMD_ARENA_VA+V2_OFF_UV_OUT+qi*I9100_MALI_QUAD_STRIDE_BYTES,
                                   req->quads[i].blend_mode!=I9100_MALI_BLEND_SRC_COPY?1U:0U,rsw);
    union{float f;uint32_t u;}cx,cy,cw,ch,cu0,cv0,cu1,cv1;
    cx.u=u32_to_f32_bits(req->quads[i].dst_rect.x);cy.u=u32_to_f32_bits(req->quads[i].dst_rect.y);
@@ -1004,8 +1005,8 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
   };
   struct i9100_mali_quad_batch_out qout;
   bzero(&qout,sizeof(qout));
-  qout.pos_in=(float *)(cmdBase+V2_OFF_POS_IN);qout.pos_in_cap=(I9100_MALI_V2_MAX_QUADS+1U)*24U;
-  qout.uv_in=(float *)(cmdBase+V2_OFF_UV_IN);qout.uv_in_cap=(I9100_MALI_V2_MAX_QUADS+1U)*24U;
+  qout.pos_in=(float *)(cmdBase+V2_OFF_POS_IN);qout.pos_in_cap=(I9100_MALI_V2_MAX_QUADS+1U)*I9100_MALI_QUAD_FLOATS_PER_QUAD;
+  qout.uv_in=(float *)(cmdBase+V2_OFF_UV_IN);qout.uv_in_cap=(I9100_MALI_V2_MAX_QUADS+1U)*I9100_MALI_QUAD_FLOATS_PER_QUAD;
   qout.attr_in=(uint32_t *)(cmdBase+V2_OFF_ATTR_IN);
   qout.attr_out=(uint32_t *)(cmdBase+V2_OFF_ATTR_OUT);
   qout.vs_cmd=(uint32_t *)(cmdBase+V2_OFF_VS_CMD);qout.vs_cmd_cap=64U;

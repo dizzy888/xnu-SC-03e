@@ -257,8 +257,8 @@ int i9100_mali_emit_quad_batch(uint32_t fb_w,
         !addrs->vs_uv_va || (addrs->vs_uv_va & 0x3FU) != 0U ||
         !addrs->pos_in_va || (addrs->pos_in_va & 0xFU) != 0U ||
         !addrs->uv_in_va || (addrs->uv_in_va & 0xFU) != 0U ||
-        !addrs->pos_out_va || (addrs->pos_out_va & 0xFU) != 0U ||
-        !addrs->uv_out_va || (addrs->uv_out_va & 0xFU) != 0U ||
+        !addrs->pos_out_va || (addrs->pos_out_va & 0x3FU) != 0U ||
+        !addrs->uv_out_va || (addrs->uv_out_va & 0x3FU) != 0U ||
         !addrs->attr_in_va || (addrs->attr_in_va & 0xFU) != 0U ||
         !addrs->attr_out_va || (addrs->attr_out_va & 0xFU) != 0U)
         return I9100_MALI_QUAD_ERR_INVAL;
@@ -345,6 +345,16 @@ int i9100_mali_emit_quad_batch(uint32_t fb_w,
             bits_to_f32store(&u_dst[v * 4U + 2U], 0x00000000U);
             bits_to_f32store(&u_dst[v * 4U + 3U], 0x00000000U);
         }
+        for (uint32_t v = I9100_MALI_QUAD_VERTS_PER_QUAD; v < I9100_MALI_QUAD_STRIDE_VERTS; v++) {
+            bits_to_f32store(&p_dst[v * 4U + 0U], 0x00000000U);
+            bits_to_f32store(&p_dst[v * 4U + 1U], 0x00000000U);
+            bits_to_f32store(&p_dst[v * 4U + 2U], 0x00000000U);
+            bits_to_f32store(&p_dst[v * 4U + 3U], 0x3F800000U);
+            bits_to_f32store(&u_dst[v * 4U + 0U], 0x00000000U);
+            bits_to_f32store(&u_dst[v * 4U + 1U], 0x00000000U);
+            bits_to_f32store(&u_dst[v * 4U + 2U], 0x00000000U);
+            bits_to_f32store(&u_dst[v * 4U + 3U], 0x00000000U);
+        }
     }
 
     /* Attribute descriptor tables (matches i9100_mali.c 0x2a00 / 0x2a40) */
@@ -362,7 +372,7 @@ int i9100_mali_emit_quad_batch(uint32_t fb_w,
     }
 
     /* GP VS command stream (matches i9100_mali.c 0x2d80, 24 uint32_t) */
-    uint32_t vcount = quad_count * I9100_MALI_QUAD_VERTS_PER_QUAD;
+    uint32_t vcount = quad_count * I9100_MALI_QUAD_STRIDE_VERTS;
     uint32_t vi = 0U;
     emit_cmd(out->vs_cmd, &vi, 0x00028000U,       0x50000000U);
     emit_cmd(out->vs_cmd, &vi, 0x00000001U,       0x50000000U);
@@ -402,11 +412,12 @@ int i9100_mali_emit_quad_batch(uint32_t fb_w,
         uint32_t miny = qd->has_scissor ? qd->scissor_miny : 0U;
         uint32_t maxy = qd->has_scissor ? qd->scissor_maxy : fb_h;
         uint32_t count = I9100_MALI_QUAD_VERTS_PER_QUAD;
-        /* Wave 117A: Mali-400 PP fetches vertices relative to each draw's
-         * RSW_VERTEX_ARRAY / varyings_address base using tile-list indices 0..5.
-         * Advance pos_out_va by q * 96B (6 verts * 16B, 32B-aligned) and emit
-         * start=0 so every quad rasterizes its own positions & UVs (Mesa Lima). */
-        uint32_t quad_pos_va = addrs->pos_out_va + q * (I9100_MALI_QUAD_VERTS_PER_QUAD * 16U);
+        /* Wave 117A-r2: Mali-400 PLB tile lists encode gl_pos >> 6 (64B-aligned)
+         * and PP fetches vertices 0..5 relative to each draw's RSW_VERTEX_ARRAY
+         * and varyings_address base. Pad each quad to 8 verts (128B = 2*64B) so
+         * every quad_pos_va & uv_varying_va is strictly 64B-aligned, with start=0,
+         * count=6 drawing only the 6 active vertices. */
+        uint32_t quad_pos_va = addrs->pos_out_va + q * I9100_MALI_QUAD_STRIDE_BYTES;
 
         /* RSW_VERTEX_ARRAY */
         emit_cmd(out->plbu_cmd, &pi, qd->rsw_va,

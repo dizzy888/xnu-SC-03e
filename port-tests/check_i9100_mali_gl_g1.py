@@ -514,7 +514,7 @@ static void test_wave55b_bridge_recycle_and_32quad_arena(void)
         qds[i].uv_in_pixels = 1U;
         qds[i].rsw_va = 0x01000800U + i * 64U;
     }
-    static float pos_in[32 * 24], uv_in[32 * 24];
+    static float pos_in[32 * I9100_MALI_QUAD_FLOATS_PER_QUAD], uv_in[32 * I9100_MALI_QUAD_FLOATS_PER_QUAD];
     static uint32_t vs_cmd[64], plbu_cmd[900], attr_in[4], attr_out[4];
     struct i9100_mali_quad_batch_addrs addrs = {
         0x01000100U, 0x01000080U,
@@ -522,17 +522,18 @@ static void test_wave55b_bridge_recycle_and_32quad_arena(void)
         0x01000140U, 0x01000160U
     };
     struct i9100_mali_quad_batch_out qout = {0};
-    qout.pos_in = pos_in; qout.pos_in_cap = 32U * 24U;
-    qout.uv_in = uv_in; qout.uv_in_cap = 32U * 24U;
+    qout.pos_in = pos_in; qout.pos_in_cap = 32U * I9100_MALI_QUAD_FLOATS_PER_QUAD;
+    qout.uv_in = uv_in; qout.uv_in_cap = 32U * I9100_MALI_QUAD_FLOATS_PER_QUAD;
     qout.attr_in = attr_in; qout.attr_out = attr_out;
     qout.vs_cmd = vs_cmd; qout.vs_cmd_cap = 64U;
     qout.plbu_cmd = plbu_cmd; qout.plbu_cmd_cap = 900U;
     assert(i9100_mali_emit_quad_batch(720U, 1200U, qds, 32U, &addrs, &qout) == I9100_MALI_QUAD_OK);
     assert(qout.vs_cmd_words <= 64U);
-    /* Wave 117A: Verify per-quad pos_out_va (+q*96B) and start=0 in PLBU DRAW_ARRAYS */
+    /* Wave 117A-r2: Verify 64B-aligned per-quad pos_out_va (+q*128B) and start=0 in PLBU DRAW_ARRAYS */
     for (uint32_t q = 0U; q < 32U; q++) {
         uint32_t base = 18U + q * 6U;
-        assert(plbu_cmd[base + 1U] == (0x80000000U | ((addrs.pos_out_va + q * 96U) >> 4)));
+        assert(((addrs.pos_out_va + q * 128U) & 0x3FU) == 0U);
+        assert(plbu_cmd[base + 1U] == (0x80000000U | ((addrs.pos_out_va + q * 128U) >> 4)));
         assert(plbu_cmd[base + 4U] == (6U << 24));
     }
 }
@@ -653,7 +654,7 @@ def verify_sources_and_blob():
     assert "i9100_mali_v2_exec_4pp" in mali_cpp
     assert "i9100_mali_bridge_bind_scanout" in mali_cpp
     assert "allocV2GpuVaLocked" in mali_cpp
-    assert "V2_OFF_UV_OUT       0x04000U" in mali_cpp
+    assert "V2_OFF_UV_OUT       0x78000U" in mali_cpp
     assert "probe_last_call_trace" in mali_cpp
     assert "IOS7I9100Mali::bridgeOnDisplayRelease" in mali_cpp
     assert "IOS7I9100Mali::handleClientClose" in mali_cpp
@@ -664,7 +665,7 @@ def verify_sources_and_blob():
     assert "V2_OFF_QUAD_RSWS    0x71000U" in mali_cpp
     assert "clean_dcache_region(kva,I9100_MALI_PAGE_SIZE);" in mali_cpp
     assert "uint64_t cleanedSlotMask[2]={0ULL,0ULL};" in mali_cpp
-    assert "V2_CMD_ARENA_VA+V2_OFF_UV_OUT+qi*96U," in mali_cpp
+    assert "V2_CMD_ARENA_VA+V2_OFF_UV_OUT+qi*I9100_MALI_QUAD_STRIDE_BYTES," in mali_cpp
     assert "if(!markScanoutNc){\n   for(uint32_t p=0;p<pageCount;p++){\n    pmap_set_cache_attributes" not in mali_cpp
     user_v2 = (DRV / "i9100_mali_user_v2.h").read_text(encoding="utf-8")
     assert "uint32_t last_call_trace;" in user_v2
