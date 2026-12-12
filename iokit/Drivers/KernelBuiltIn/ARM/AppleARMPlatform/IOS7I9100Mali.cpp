@@ -914,8 +914,10 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
   uint32_t qBase=0U;
   if(doReload){
    int reloadSlot=dstSlot;
-   if(g_v2_last_presented_slot>=0 &&
+   if(v2BoScanoutNc[dstSlot] &&
+      g_v2_last_presented_slot>=0 &&
       (unsigned)g_v2_last_presented_slot<I9100_MALI_MAX_BOS &&
+      v2BoScanoutNc[g_v2_last_presented_slot] &&
       g_v2_last_presented_slot!=dstSlot &&
       g_v2_last_rendered_slot!=dstSlot &&
       v2BoGpuVas[g_v2_last_presented_slot]!=0U &&
@@ -1150,8 +1152,10 @@ IOReturn IOS7I9100Mali::handleV2BindScanout(const i9100_mali_v2_bind_scanout_req
   i9100_mali_gl_shim_diag.bind_ok++;
   rep->status=I9100_MALI_V2_OK;
   rep->bound_phys=(uint64_t)phys;
-  g_v2_last_presented_slot=dstSlot;
-  g_v2_last_rendered_slot=-1;
+  if(v2BoScanoutNc[dstSlot]){
+   g_v2_last_presented_slot=dstSlot;
+   g_v2_last_rendered_slot=-1;
+  }
  }else if(brc==I9100_MALI_BRIDGE_ERR_QUARANTINED){
   rep->status=I9100_MALI_V2_ERR_QUARANTINED;
  }else if(brc==I9100_MALI_BRIDGE_ERR_NOT_FOUND){
