@@ -60,6 +60,8 @@ static vm_offset_t i9100_fimd_map;
 #include "i9100_display_power.h"
 #include "i9100_panel_spi.h"
 #include "i9100_panel_sleep.h"
+#include "i9100_gps.h"
+volatile struct i9100_gps_diag i9100_gps_diag = { I9100_GPS_DIAG_MAGIC, I9100_GPS_DIAG_VERSION };
 extern void IODelay(unsigned);
 extern void IOSleep(unsigned);
 extern unsigned int processor_avail_count;
@@ -1444,6 +1446,11 @@ void PE_init_SocSupport_stub(void)
         uint32_t bus_val = 0U;
         int bus_present = PE_parse_boot_argn("i9100bus", &bus_val, sizeof(bus_val)) ? 1 : 0;
         (void)i9100_bus_boot_init(bus_present, bus_val);
+    }
+    {
+        uint32_t gps_val = 1U;
+        int gps_present = PE_parse_boot_argn("i9100gps", &gps_val, sizeof(gps_val)) ? 1 : 1;
+        i9100_gps_boot_contract_init(&i9100_gps_diag, gps_present, gps_val);
     }
 
     fb=io_map_spec((vm_map_offset_t)i9100_fb_physical, 1536000, VM_WIMG_WTHRU);
