@@ -109,6 +109,7 @@ public:
  IOReturn handleV2GlProbe(const i9100_mali_v2_gl_probe_req_t *,i9100_mali_v2_gl_probe_reply_t *);
  IOReturn handleV2GeomDiag(const i9100_mali_v2_geom_diag_req_t *,i9100_mali_v2_geom_diag_reply_t *);
  IOReturn handleV2BoUpload(const i9100_mali_v2_bo_upload_req_t *,i9100_mali_v2_bo_upload_reply_t *);
+ IOReturn handleV2DropDiag(const i9100_mali_v2_drop_diag_req_t *,i9100_mali_v2_drop_diag_reply_t *);
  int scalePresentToFimd(uint32_t srcPhys,uint32_t srcW,uint32_t srcH,uint32_t srcStride,
                         uint32_t *outFbPhys,void **outFbKva);
  void onDisplayBlank(void);
@@ -315,7 +316,7 @@ struct i9100_gpu_flight_entry {
  uint32_t bnd_delta;
  uint32_t quad_delta;
  uint32_t copy_us;
- uint32_t i80_wait_us;
+ uint32_t mali_exec_us; /* Wave 121A: Mali 4xPP hardware spin-wait us accumulated in this frame */
  uint32_t flags;
  uint32_t top_hash;
  uint32_t bot_hash;
@@ -329,20 +330,24 @@ struct i9100_gpu_flight_entry {
  uint32_t last_flags;
 };
 struct i9100_gpu_flight_ring {
- uint32_t magic;        /* 0x47464C52 ("GFLR") */
- uint32_t version;      /* 1 */
- uint32_t head;         /* total frames recorded (index = head & 63) */
- uint32_t i80_busy_cnt; /* total frames where prior I80 DMA was still busy */
- uint32_t dbl_buf_ok;   /* 1 if FB0<->FB1 double-buffered FIMD is active */
- uint32_t warm_hits;    /* total warm Mali jobs */
- uint32_t cold_hits;    /* total cold power-up Mali jobs */
- uint32_t idle_offs;    /* total idle auto-powerdown cycles */
+ uint32_t magic;              /* 0x47464C52 ("GFLR") */
+ uint32_t version;            /* 2 (Wave 121A: mali_exec_us latency replacing dead I80 fields) */
+ uint32_t head;               /* total frames recorded (index = head & 63) */
+ uint32_t mali_exec_us_max;   /* max single Mali 4xPP exec spin-wait in us */
+ uint32_t submit_lock_us_max; /* max submitLock hold time in us */
+ uint32_t warm_hits;          /* total warm Mali jobs */
+ uint32_t cold_hits;          /* total cold power-up Mali jobs */
+ uint32_t idle_offs;          /* total idle auto-powerdown cycles */
  struct i9100_gpu_flight_entry entries[I9100_GPU_FLIGHT_CAP];
 };
 extern "C" volatile struct i9100_gpu_flight_ring i9100_gpu_flight_ring = {
- 0x47464C52U, 1U, 0U, 0U, 0U, 0U, 0U, 0U, {}
+ 0x47464C52U, 2U, 0U, 0U, 0U, 0U, 0U, 0U, {}
 };
+extern "C" volatile struct i9100_mali_v2_drop_diag_req i9100_mali_drop_diag = {};
+static volatile uint32_t g_drop_diag_reports = 0U;
 static volatile uint32_t g_flight_quad_total = 0U;
+static volatile uint32_t g_flight_mali_exec_us_total = 0U;
+static volatile uint32_t g_flight_prev_exec_us = 0U;
 static volatile uint32_t g_flight_last_dst_bo = 0U;
 static volatile uint32_t g_flight_last_batch_flags = 0U;
 static volatile uint32_t g_flight_prev_sub = 0U;
@@ -364,7 +369,7 @@ static uint32_t flight_row_hash_and_luma(const uint8_t *row,
 
 extern "C" void ios7i9100_gpu_flight_record(uint32_t surface_id, uint32_t fb_pa,
                                             const uint8_t *fb_kva, uint32_t copy_us,
-                                            uint32_t i80_wait_us, uint32_t flags)
+                                            uint32_t flags)
 {
  uint32_t idx = i9100_gpu_flight_ring.head & (I9100_GPU_FLIGHT_CAP - 1U);
  struct i9100_gpu_flight_entry e;
@@ -376,16 +381,17 @@ extern "C" void ios7i9100_gpu_flight_record(uint32_t surface_id, uint32_t fb_pa,
  uint32_t cur_sub = i9100_mali_gl_shim_diag.submit_ok;
  uint32_t cur_bnd = i9100_mali_gl_shim_diag.bind_ok;
  uint32_t cur_quad = g_flight_quad_total;
+ uint32_t cur_exec = g_flight_mali_exec_us_total;
  e.sub_delta = cur_sub - g_flight_prev_sub;
  e.bnd_delta = cur_bnd - g_flight_prev_bnd;
  e.quad_delta = cur_quad - g_flight_prev_quad;
+ e.mali_exec_us = cur_exec - g_flight_prev_exec_us;
  g_flight_prev_sub = cur_sub;
  g_flight_prev_bnd = cur_bnd;
  g_flight_prev_quad = cur_quad;
+ g_flight_prev_exec_us = cur_exec;
  e.copy_us = copy_us;
- e.i80_wait_us = i80_wait_us;
  e.flags = flags;
- if (flags & 2U) i9100_gpu_flight_ring.i80_busy_cnt++;
  e.last_dst_bo = g_flight_last_dst_bo;
  e.last_flags = g_flight_last_batch_flags;
  if (fb_kva) {
@@ -1253,7 +1259,12 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  i9100_mali_io io={this,read,write,delay,barrier,pmicRead,pmicWrite};
  struct i9100_mali_v2_exec_result eres;
  bool wasWarmPre=(v2Warm.powered!=0U);
+ uint64_t execT0=ios7i9100_display_timebase();
  int hwErr=i9100_mali_v2_exec_4pp_warm(&io,&v2Warm,&ep,&eres);
+ uint64_t execT1=ios7i9100_display_timebase();
+ uint32_t execUs=(execT1>=execT0)?(uint32_t)((execT1-execT0)/24ULL):0U;
+ g_flight_mali_exec_us_total+=execUs;
+ if(execUs>i9100_gpu_flight_ring.mali_exec_us_max)i9100_gpu_flight_ring.mali_exec_us_max=execUs;
  if(wasWarmPre)i9100_gpu_flight_ring.warm_hits++;else i9100_gpu_flight_ring.cold_hits++;
  if(eres.gp_irq)i9100_mali_observation.gp_irq++;
  if(eres.pp_done_mask)i9100_mali_observation.pp_irq++;
@@ -1446,7 +1457,12 @@ int IOS7I9100Mali::scalePresentToFimd(uint32_t srcPhys,uint32_t srcW,uint32_t sr
  i9100_mali_io io={this,read,write,delay,barrier,pmicRead,pmicWrite};
  struct i9100_mali_v2_exec_result eres;
  bool wasWarmPre=(v2Warm.powered!=0U);
+ uint64_t execT0=ios7i9100_display_timebase();
  int hwErr=i9100_mali_v2_exec_4pp_warm(&io,&v2Warm,&ep,&eres);
+ uint64_t execT1=ios7i9100_display_timebase();
+ uint32_t execUs=(execT1>=execT0)?(uint32_t)((execT1-execT0)/24ULL):0U;
+ g_flight_mali_exec_us_total+=execUs;
+ if(execUs>i9100_gpu_flight_ring.mali_exec_us_max)i9100_gpu_flight_ring.mali_exec_us_max=execUs;
  if(wasWarmPre)i9100_gpu_flight_ring.warm_hits++;else i9100_gpu_flight_ring.cold_hits++;
  if(eres.gp_irq)i9100_mali_observation.gp_irq++;
  if(eres.pp_done_mask)i9100_mali_observation.pp_irq++;
@@ -1695,6 +1711,44 @@ IOReturn IOS7I9100Mali::handleV2BoUpload(const i9100_mali_v2_bo_upload_req_t *re
  rep->bytes_copied=rowBytes*req->height;
  return kIOReturnSuccess;
 }
+IOReturn IOS7I9100Mali::handleV2DropDiag(const i9100_mali_v2_drop_diag_req_t *req,
+                                         i9100_mali_v2_drop_diag_reply_t *rep)
+{
+ if(!req || !rep)return kIOReturnBadArgument;
+ bzero(rep,sizeof(*rep));
+ rep->version=I9100_MALI_ABI_V2_VERSION;
+ if(req->version!=I9100_MALI_ABI_V2_VERSION){
+  rep->status=I9100_MALI_V2_ERR_BAD_VERSION;
+  return kIOReturnSuccess;
+ }
+ g_drop_diag_reports++;
+ i9100_mali_drop_diag.version=req->version;
+ for(uint32_t i=0;i<8U;++i){
+  if(req->drop_counts[i]>i9100_mali_drop_diag.drop_counts[i])
+   i9100_mali_drop_diag.drop_counts[i]=req->drop_counts[i];
+ }
+ if(req->ok_solid_vcolor>i9100_mali_drop_diag.ok_solid_vcolor)
+  i9100_mali_drop_diag.ok_solid_vcolor=req->ok_solid_vcolor;
+ if(req->ok_alpha_mask_vcol>i9100_mali_drop_diag.ok_alpha_mask_vcol)
+  i9100_mali_drop_diag.ok_alpha_mask_vcol=req->ok_alpha_mask_vcol;
+ if(req->ok_alpha_mask_novc>i9100_mali_drop_diag.ok_alpha_mask_novc)
+  i9100_mali_drop_diag.ok_alpha_mask_novc=req->ok_alpha_mask_novc;
+ if(req->ok_rgba_with_vcol>i9100_mali_drop_diag.ok_rgba_with_vcol)
+  i9100_mali_drop_diag.ok_rgba_with_vcol=req->ok_rgba_with_vcol;
+ uint32_t sc=(req->sample_count<=8U)?req->sample_count:8U;
+ if(sc>i9100_mali_drop_diag.sample_count){
+  for(uint32_t s=i9100_mali_drop_diag.sample_count;s<sc;++s){
+   const uint32_t *src=(const uint32_t *)&req->samples[s];
+   volatile uint32_t *dst=(volatile uint32_t *)&i9100_mali_drop_diag.samples[s];
+   for(uint32_t w=0;w<sizeof(i9100_mali_drop_sample_t)/4U;++w)dst[w]=src[w];
+  }
+  i9100_mali_drop_diag.sample_count=sc;
+ }
+ i9100_mali_drop_diag.reserved0=g_drop_diag_reports;
+ rep->status=I9100_MALI_V2_OK;
+ rep->report_calls=g_drop_diag_reports;
+ return kIOReturnSuccess;
+}
 class IOS7I9100MaliClient : public IOUserClient {
  OSDeclareDefaultStructors(IOS7I9100MaliClient)
 public:
@@ -1786,6 +1840,15 @@ IOReturn IOS7I9100MaliClient::externalMethod(uint32_t selector,IOExternalMethodA
      a->structureOutputSize!=sizeof(i9100_mali_v2_bo_upload_reply_t))return kIOReturnBadArgument;
   return gpu->handleV2BoUpload((const i9100_mali_v2_bo_upload_req_t *)a->structureInput,
                                (i9100_mali_v2_bo_upload_reply_t *)a->structureOutput);
+ }
+ if(selector==I9100_MALI_SELECTOR_DROP_DIAG){
+  if(a->scalarInputCount || a->scalarOutputCount ||
+     a->structureInputDescriptor || a->structureOutputDescriptor ||
+     !a->structureInput || !a->structureOutput)return kIOReturnBadArgument;
+  if(a->structureInputSize!=sizeof(i9100_mali_v2_drop_diag_req_t) ||
+     a->structureOutputSize!=sizeof(i9100_mali_v2_drop_diag_reply_t))return kIOReturnBadArgument;
+  return gpu->handleV2DropDiag((const i9100_mali_v2_drop_diag_req_t *)a->structureInput,
+                               (i9100_mali_v2_drop_diag_reply_t *)a->structureOutput);
  }
  return kIOReturnUnsupported;
 }

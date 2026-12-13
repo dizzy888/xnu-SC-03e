@@ -76,9 +76,12 @@ int i9100_mali_pack_tex_desc_bgra8888(const struct i9100_mali_tex_params *params
         return I9100_MALI_QUAD_ERR_RANGE;
 
     uint32_t min_stride = params->width * 4U;
+    /* Wave 121B: Mali-400 PP lima_tex_desc stores raw byte stride (15 bits, has_stride=1)
+     * and supports 8-byte aligned linear BGRA8888 source textures (e.g. iOS 6 IOSurfaces
+     * 2x88 stride=16, 28x28 stride=112, 600x86 stride=2400). Base texel_va remains 64B-aligned. */
     if (params->stride < min_stride ||
         params->stride > I9100_MALI_QUAD_MAX_STRIDE ||
-        (params->stride & 63U) != 0U)
+        (params->stride & 7U) != 0U)
         return I9100_MALI_QUAD_ERR_INVAL;
 
     if (!params->texel_va || (params->texel_va & 63U) != 0U)

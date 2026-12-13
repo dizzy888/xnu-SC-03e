@@ -404,8 +404,6 @@ struct I9100WdtLiveDiag {
     uint32_t last_kick_tick;
 };
 volatile struct I9100WdtLiveDiag i9100_wdt_live_diag;
-/* Wave 120F: Retained warm-reset forensic snapshot from 0x7ffe0e00 (16 words, survives WDT/reboot). */
-volatile uint32_t i9100_prev_wdt_snap[16];
 void ios7i9100_wdt_live_kick(uint32_t tick)
 {
     if (!i9100_wdt_live_diag.enabled || !i9100_reboot_wdt) return;
@@ -461,13 +459,6 @@ static int i9100_halt_restart(unsigned int action)
     }
     if (action != kPERestartCPU) return -1;
     (void)ml_set_interrupts_enabled(FALSE);
-    if (i9100_trace_cell) {
-        volatile uint32_t *w = (volatile uint32_t *)(i9100_trace_cell + 0xE00U);
-        w[0] = 0x57445452U;
-        w[9] = action;
-        w[10] = (uint32_t)(uintptr_t)__builtin_return_address(0);
-        __asm__ volatile("dsb sy" ::: "memory");
-    }
     i9100_trace(0x0d00U | (action & 0xffU), 0x48414c54U,
                 (uint32_t)(uintptr_t)__builtin_return_address(0), 0, 0, 0);
     if (i9100_wdt_reboot_test && i9100_os_reboot_download) {
@@ -1002,15 +993,6 @@ void ios7i9100_timer_observe(unsigned t,unsigned count,unsigned pc,unsigned cpsr
  if(count%37U==0)i9100_pc_sample_record(&i9100_irq_pc_sample,pc,cpsr);
  if(count%100U)return;
  i9100_live_irq_pc=pc;i9100_live_irq_count=count;
- if(i9100_trace_cell && !i9100_fatal_active){
-  volatile uint32_t *w=(volatile uint32_t *)(i9100_trace_cell+0xE00U);
-  w[0]=0x57445452U; w[1]=count; w[2]=pc; w[3]=cpsr;
-  w[4]=i9100_wdt_live_diag.kicks;
-  w[5]=i9100_reboot_wdt ? *(volatile uint32_t *)(i9100_reboot_wdt+8U) : 0xdeadbeefU;
-  w[6]=i9100_power_percent; w[7]=i9100_power_mv;
-  w[8]=i9100_display_power_state.blanked;
-  w[11]=(uint32_t)i9100_power_temp;
- }
  if(!i9100_perf_strip)return;
  if(!i9100_irq_frame_seen ||
     i9100_panel_console_enabled || !i9100_pixels || i9100_fatal_active)return;
@@ -1163,15 +1145,10 @@ uint64_t ios7i9100_display_timebase(void)
     return I9100_get_timebase();
 }
 
-/* Wave 119A + Wave 120A: Commit a Mali-400 MP4 hardware-downsampled 720x1200 -> 480x800
- * double-buffered frame (FB0 <-> FB1). Waits for any prior FIMD I80 DMA transfer to finish
- * BEFORE flipping WIN0, guaranteeing zero single-buffer I80 tearing or black Mali-clear tiles. */
+/* Wave 121A: Commit a Mali-400 MP4 hardware-downsampled 720x1200 -> 480x800 frame. */
 int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, uint32_t fb_phys_addr,
-                                       uint32_t *out_i80_wait_us, uint32_t *out_i80_was_busy,
                                        uint64_t *seq)
 {
-    if (out_i80_wait_us) *out_i80_wait_us = 0U;
-    if (out_i80_was_busy) *out_i80_was_busy = 0U;
     if (!seq || !i9100_fimd_map || !ios7i9100_display_ready()) return 0;
     if (ios7i9100_display_refresh_blocked() || i9100_display_power_guard) return 0;
     if (!fb_phys_addr || (fb_phys_addr & 63U) != 0U) fb_phys_addr = i9100_fb_physical;
@@ -1179,13 +1156,6 @@ int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, uint32_t fb_phys_ad
 
     i9100_expand_canvas_invalidate();
     __asm__ volatile("dsb sy" ::: "memory");
-
-    /* Wave 120B: On S2 GT-I9100 (LD9040 video/RGB-mode FIMD), TRIGCON bit 0 never
-     * self-clears after software trigger (confirmed 161/161 25ms timeouts in Wave 120A
-     * blackbox). Do NOT spin 25ms; double-buffered FB0<->FB1 page flip isolates writes
-     * from scanout while keeping presentation at ~4.3 ms. */
-    uint32_t trig0 = *(volatile unsigned int *)(i9100_fimd_map + 0x1A4);
-    if ((trig0 & 1U) && out_i80_was_busy) *out_i80_was_busy = 1U;
 
     boolean_t irq = ml_set_interrupts_enabled(FALSE);
     if (i9100_scanout_pa != fb_phys_addr || i9100_scanout_stride != 1920U) {
@@ -1324,10 +1294,6 @@ void PE_init_SocSupport_stub(void)
         i9100_panel_diag_publish();
     }
     i9100_trace_cell=ml_io_map(0x7ffe0000, 0x1000);
-    if(i9100_trace_cell){
-        const volatile uint32_t *pw=(const volatile uint32_t *)(i9100_trace_cell+0xE00U);
-        for(unsigned n=0;n<16U;n++) i9100_prev_wdt_snap[n]=pw[n];
-    }
     i9100_previous_charge_usb_capture(i9100_previous_charge_usb_diag,
         (const volatile uint32_t *)i9100_trace_cell);
     i9100_capture_charge_clock_boot();

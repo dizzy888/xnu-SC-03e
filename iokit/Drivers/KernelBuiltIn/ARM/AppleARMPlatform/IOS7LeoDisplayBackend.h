@@ -24,8 +24,6 @@ void *ios7i9100_display_fb_kva(void);
 uint64_t ios7i9100_display_timebase(void);
 int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks,
                                        uint32_t fb_phys_addr,
-                                       uint32_t *out_i80_wait_us,
-                                       uint32_t *out_i80_was_busy,
                                        uint64_t *completed_sequence);
 int ios7i9100_mali_scale_present_to_fimd(uint32_t src_phys,
                                          uint32_t src_w,
@@ -37,7 +35,6 @@ void ios7i9100_gpu_flight_record(uint32_t surface_id,
                                  uint32_t fb_pa,
                                  const uint8_t *fb_kva,
                                  uint32_t copy_us,
-                                 uint32_t i80_wait_us,
                                  uint32_t flags);
 void ios7i9100_mali_on_display_blank(void);
 #if defined(__cplusplus)

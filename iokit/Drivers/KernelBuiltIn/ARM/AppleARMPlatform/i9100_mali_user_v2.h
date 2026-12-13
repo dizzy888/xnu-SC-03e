@@ -49,6 +49,8 @@ extern "C" {
 #define I9100_MALI_SELECTOR_GEOM_DIAG      6u
 /* Wave 106A CPU-texel BGRA8888 upload selector for non-IOSurface BO_OP_CREATE BOs */
 #define I9100_MALI_SELECTOR_BO_UPLOAD      7u
+/* Wave 121A dropped/skipped draw & shader uniform telemetry selector */
+#define I9100_MALI_SELECTOR_DROP_DIAG      8u
 
 /* GL probe entrypoint flag bits */
 #define I9100_MALI_GL_PROBE_INIT_LIB       (1u << 0)
@@ -763,6 +765,60 @@ static inline int i9100_mali_v2_validate_bo_upload_req(
         return I9100_MALI_V2_ERR_TOO_LARGE;
     return I9100_MALI_V2_OK;
 }
+
+/* =========================================================================
+ * Selector 8: DROP_DIAG (Wave 121A dropped/skipped draw & uniform telemetry)
+ * ========================================================================= */
+#define I9100_MALI_DROP_REASON_UNTEX_NOVC  1u
+#define I9100_MALI_DROP_REASON_UNTEX_A0    2u
+#define I9100_MALI_DROP_REASON_CPU_EMPTY   3u
+#define I9100_MALI_DROP_REASON_SELF_FB     4u
+#define I9100_MALI_DROP_REASON_IOSURF_OTH  5u
+#define I9100_MALI_DROP_REASON_SAMP_NOBO   6u
+#define I9100_MALI_DROP_REASON_DEGEN_CLIP  7u
+#define I9100_MALI_DROP_REASON_OTHER       8u
+
+typedef struct i9100_mali_drop_sample {
+    uint8_t  reason;        /* 1..8 */
+    uint8_t  flags;         /* bit0=sampler2d,1=uv,2=blend,3=scissor,4=rtt,5=iosurf,6=idx,7=vcol0 */
+    uint8_t  u_count;       /* shader uniform count */
+    uint8_t  vec4_count;    /* count of GL_FLOAT_VEC4 uniforms found */
+    uint16_t es2_mask;      /* enabled vertex attrib bitmask */
+    uint16_t tex0_fmt;      /* tex0 format or blend_mode */
+    int16_t  dst_x;
+    int16_t  dst_y;
+    int16_t  dst_w;
+    int16_t  dst_h;
+    uint32_t vec4_0_rgba;   /* 1st GL_FLOAT_VEC4 uniform packed RGBA8888 (R<<24|G<<16|B<<8|A) */
+    uint32_t tex0_wh_or_v1; /* if tex0 live: (tex0_w<<16)|tex0_h; else 2nd GL_FLOAT_VEC4 RGBA8888 */
+} i9100_mali_drop_sample_t;
+
+typedef struct i9100_mali_v2_drop_diag_req {
+    uint32_t version;
+    uint32_t drop_counts[8];
+    uint32_t ok_solid_vcolor;
+    uint32_t ok_alpha_mask_vcol;
+    uint32_t ok_alpha_mask_novc;
+    uint32_t ok_rgba_with_vcol;
+    uint32_t sample_count;
+    uint32_t reserved0;
+    uint32_t reserved1;
+    i9100_mali_drop_sample_t samples[8];
+} i9100_mali_v2_drop_diag_req_t;
+
+typedef struct i9100_mali_v2_drop_diag_reply {
+    uint32_t version;
+    int32_t  status;
+    uint32_t report_calls;
+    uint32_t reserved;
+} i9100_mali_v2_drop_diag_reply_t;
+
+I9100_MALI_V2_STATIC_ASSERT(drop_sample_size,
+                            sizeof(i9100_mali_drop_sample_t) == 24u);
+I9100_MALI_V2_STATIC_ASSERT(drop_diag_req_size,
+                            sizeof(i9100_mali_v2_drop_diag_req_t) == 256u);
+I9100_MALI_V2_STATIC_ASSERT(drop_diag_rep_size,
+                            sizeof(i9100_mali_v2_drop_diag_reply_t) == 16u);
 
 #ifdef __cplusplus
 }
