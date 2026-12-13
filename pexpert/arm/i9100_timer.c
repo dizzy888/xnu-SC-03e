@@ -378,7 +378,7 @@ void I9100_timer_enabled(int enable)
     uint32_t irq=I9100_TIMER_IRQ;
     if(!timebase_ready) panic("i9100 timer before timebase initialization");
     requested=clock_decrementer;
-    if(!enable || requested==~0ULL){
+    if(!enable){
         write_reg(i9100_mct, I9100_MCT_G_INT_ENB, 0);
         write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_CLEAR + (irq/32)*4, 1U<<(irq%32));
         armed=0;
@@ -388,9 +388,13 @@ void I9100_timer_enabled(int enable)
     write_reg(i9100_mct, I9100_MCT_G_INT_CSTAT, 1U);
     write_reg(i9100_gic_dist, I9100_GIC_DIST_PENDING_CLEAR + (irq/32)*4, 1U<<(irq%32));
     drain();
-    ticks=requested>0x7fffffffU?0x7fffffffU:(uint32_t)requested;
+    /* Wave 120D: When runtime hardware WDT (i9100wdtlive=1, ~15-20s timeout) is active,
+     * cap max tickless idle sleep interval (including requested==~0ULL) to 4 seconds
+     * (96M ticks at 24MHz MCT) so display_blanked=1 idle periods NEVER starve WDT! */
+    ticks=(requested==~0ULL || requested>(uint64_t)(I9100_MCT_HZ*4U))?(I9100_MCT_HZ*4U):(uint32_t)requested;
     if(ticks<I9100_MCT_MIN_MATCH_TICKS) ticks=I9100_MCT_MIN_MATCH_TICKS;
     frc=mct_get_frc();
+    ios7i9100_wdt_live_kick((uint32_t)frc);
     match=frc+ticks;
     mct_write((uint32_t)(match & 0xffffffffU), I9100_MCT_G_COMP0_L, I9100_MCT_WSTAT_COMP0_L);
     mct_write((uint32_t)(match >> 32), I9100_MCT_G_COMP0_U, I9100_MCT_WSTAT_COMP0_U);
@@ -512,7 +516,10 @@ void I9100_handle_interrupt(void *context)
         /* Observe before etimer callbacks: a stuck callback must not hide
          * the final interrupt that entered it. */
         ios7i9100_timer_observe(last_count_lo, irq_count, regs->pc,regs->cpsr);
-        if ((irq_count % 50U) == 0U) ios7i9100_wdt_live_kick(last_count_lo);
+        /* Wave 120D: Kick WDT on EVERY CPU0 MCT timer IRQ (single MMIO store, ~20ns).
+         * Previously (irq_count % 50U) == 0U starved the 15-20s WDT whenever
+         * display_blanked=1 tickless idle ran slower than ~3.3 Hz! */
+        ios7i9100_wdt_live_kick(last_count_lo);
         i9100_usbcdc_poll();
         rtclock_intr(regs);
         return;
