@@ -28,6 +28,7 @@ void clean_dcache_region(vm_offset_t,vm_size_t);
 }
 extern "C" void _disable_preemption(void);
 extern "C" void _enable_preemption(void);
+extern "C" unsigned ios7i9100_display_refresh_blocked(void);
 
 class IOS7I9100Mali : public IOService {
  OSDeclareDefaultStructors(IOS7I9100Mali)
@@ -584,40 +585,6 @@ void IOS7I9100Mali::initV2Locked(void)
   bcfg.register_fence_hooks=bridgeRegisterFenceHooks;
   gI9100MaliInstance=this;
   if(i9100_mali_bridge_init(&v2Bridge,&bcfg)==I9100_MALI_BRIDGE_OK)bridgeReady=1U;
- }
- /* Wave 120B: Pre-allocate contiguous 480x800 FB1 early during boot before userland
-  * fragments physical RAM, so FB0<->FB1 double-buffered FIMD page flipping is guaranteed. */
- {
-  const uint32_t kFbPages=375U;
-  IOBufferMemoryDescriptor *fb1=IOBufferMemoryDescriptor::withOptions(
-   kIODirectionInOut|kIOMemoryPhysicallyContiguous|kIOMapInhibitCache,
-   kFbPages*I9100_MALI_PAGE_SIZE,I9100_MALI_PAGE_SIZE);
-  if(fb1 && fb1->prepare(kIODirectionInOut)==kIOReturnSuccess){
-   IOByteCount b1=0;
-   addr64_t pa1=fb1->getPhysicalSegment(0,&b1);
-   void *kva1=fb1->getBytesNoCopy();
-   if(kva1 && pa1 && pa1<=0xffffffffULL && (pa1 & 0xFFFU)==0U && b1>=kFbPages*I9100_MALI_PAGE_SIZE){
-    uint32_t *fbPas=(uint32_t *)IOMalloc(kFbPages*sizeof(uint32_t));
-    if(fbPas){
-     for(uint32_t p=0;p<kFbPages;p++){
-      uint32_t ppa=(uint32_t)(pa1+(uint64_t)p*I9100_MALI_PAGE_SIZE);
-      pmap_set_cache_attributes((ppnum_t)(ppa>>12),VM_MEM_COHERENT|VM_MEM_NOT_CACHEABLE|VM_MEM_GUARDED);
-      fbPas[p]=ppa;
-     }
-     if(i9100_mali_vm_map_pages(&v2Vm,V2_FIMD_FB1_VA,fbPas,kFbPages,I9100_MALI_VM_RW_UNCACHED)==I9100_MALI_OK){
-      bzero(kva1,kFbPages*I9100_MALI_PAGE_SIZE);
-      v2FimdFb1Desc=fb1;
-      v2FimdFbPa[1]=(uint32_t)pa1;
-      v2FimdFbKva[1]=kva1;
-      v2FimdDoubleBuf=true;
-      v2FimdBackIdx=1U;
-      i9100_gpu_flight_ring.dbl_buf_ok=1U;
-     }
-     IOFree(fbPas,kFbPages*sizeof(uint32_t));
-    }
-   }
-  }
-  if(!v2FimdDoubleBuf && fb1){fb1->complete(kIODirectionInOut);fb1->release();}
  }
  v2Ready=true;
  setProperty("MaliV2Ready",true);
@@ -1304,6 +1271,14 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
   }
   rep->status=I9100_MALI_V2_OK;
   rep->fence_seq=fenceSeq;
+  /* Wave 120F: If a late GL submit arrived while display is already blanked, power Mali
+   * back down immediately so BUCK2 + 267MHz G3D can NEVER remain hot/draining during sleep! */
+  if(v2Warm.powered && ios7i9100_display_refresh_blocked()){
+   uint32_t sbFail=0U;
+   (void)i9100_mali_v2_power_down(&io,&v2Warm,&sbFail);
+   i9100_gpu_flight_ring.idle_offs++;
+   if(sbFail)v2BoTable.quarantined=1U;
+  }
  }else{
   i9100_mali_user_error=hwErr;
   i9100_mali_observation.trial=eres.pp_err_diag;
@@ -1346,34 +1321,6 @@ int IOS7I9100Mali::scalePresentToFimd(uint32_t srcPhys,uint32_t srcW,uint32_t sr
   v2FimdFbPa[0]=fbPa;
   v2FimdFbKva[0]=ios7i9100_display_fb_kva();
   v2FimdFbMapped=true;
-  if(!v2FimdDoubleBuf){
-   /* Fallback late allocation if boot-time pre-allocation did not run */
-   IOBufferMemoryDescriptor *fb1=IOBufferMemoryDescriptor::withOptions(
-    kIODirectionInOut|kIOMemoryPhysicallyContiguous|kIOMapInhibitCache,
-    kFbPages*I9100_MALI_PAGE_SIZE,I9100_MALI_PAGE_SIZE);
-   if(fb1 && fb1->prepare(kIODirectionInOut)==kIOReturnSuccess){
-    IOByteCount b1=0;
-    addr64_t pa1=fb1->getPhysicalSegment(0,&b1);
-    void *kva1=fb1->getBytesNoCopy();
-    if(kva1 && pa1 && pa1<=0xffffffffULL && (pa1 & 0xFFFU)==0U && b1>=kFbPages*I9100_MALI_PAGE_SIZE){
-     for(uint32_t p=0;p<kFbPages;p++){
-      uint32_t ppa=(uint32_t)(pa1+(uint64_t)p*I9100_MALI_PAGE_SIZE);
-      pmap_set_cache_attributes((ppnum_t)(ppa>>12),VM_MEM_COHERENT|VM_MEM_NOT_CACHEABLE|VM_MEM_GUARDED);
-      fbPas[p]=ppa;
-     }
-     if(i9100_mali_vm_map_pages(&v2Vm,V2_FIMD_FB1_VA,fbPas,kFbPages,I9100_MALI_VM_RW_UNCACHED)==I9100_MALI_OK){
-      bzero(kva1,kFbPages*I9100_MALI_PAGE_SIZE);
-      v2FimdFb1Desc=fb1;
-      v2FimdFbPa[1]=(uint32_t)pa1;
-      v2FimdFbKva[1]=kva1;
-      v2FimdDoubleBuf=true;
-      v2FimdBackIdx=1U;
-      i9100_gpu_flight_ring.dbl_buf_ok=1U;
-     }
-    }
-   }
-   if(!v2FimdDoubleBuf && fb1){fb1->complete(kIODirectionInOut);fb1->release();}
-  }
   IOFree(fbPas,kFbPages*sizeof(uint32_t));
  }
  uint32_t useIdx=v2FimdDoubleBuf?(v2FimdBackIdx & 1U):0U;

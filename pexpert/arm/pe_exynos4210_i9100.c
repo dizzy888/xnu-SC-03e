@@ -404,6 +404,8 @@ struct I9100WdtLiveDiag {
     uint32_t last_kick_tick;
 };
 volatile struct I9100WdtLiveDiag i9100_wdt_live_diag;
+/* Wave 120F: Retained warm-reset forensic snapshot from 0x7ffe0e00 (16 words, survives WDT/reboot). */
+volatile uint32_t i9100_prev_wdt_snap[16];
 void ios7i9100_wdt_live_kick(uint32_t tick)
 {
     if (!i9100_wdt_live_diag.enabled || !i9100_reboot_wdt) return;
@@ -416,6 +418,8 @@ static int i9100_lpm_loader_supported;
 static vm_offset_t i9100_lpm_gpio;
 extern volatile uint32_t i9100_power_connected;
 extern volatile uint32_t i9100_charge_epoch_live[I9100_CHARGE_EPOCH_WORDS];
+static void i9100_trace(unsigned int stage, unsigned int reason,
+    unsigned int pc, unsigned int lr, unsigned int far, unsigned int fsr);
 int ios7i9100_wdt_download_test(void);
 static int i9100_halt_restart(unsigned int action)
 {
@@ -457,6 +461,15 @@ static int i9100_halt_restart(unsigned int action)
     }
     if (action != kPERestartCPU) return -1;
     (void)ml_set_interrupts_enabled(FALSE);
+    if (i9100_trace_cell) {
+        volatile uint32_t *w = (volatile uint32_t *)(i9100_trace_cell + 0xE00U);
+        w[0] = 0x57445452U;
+        w[9] = action;
+        w[10] = (uint32_t)(uintptr_t)__builtin_return_address(0);
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    i9100_trace(0x0d00U | (action & 0xffU), 0x48414c54U,
+                (uint32_t)(uintptr_t)__builtin_return_address(0), 0, 0, 0);
     if (i9100_wdt_reboot_test && i9100_os_reboot_download) {
         unsigned result;
         i9100_wdt_reboot_diag[3]=1;
@@ -989,6 +1002,15 @@ void ios7i9100_timer_observe(unsigned t,unsigned count,unsigned pc,unsigned cpsr
  if(count%37U==0)i9100_pc_sample_record(&i9100_irq_pc_sample,pc,cpsr);
  if(count%100U)return;
  i9100_live_irq_pc=pc;i9100_live_irq_count=count;
+ if(i9100_trace_cell && !i9100_fatal_active){
+  volatile uint32_t *w=(volatile uint32_t *)(i9100_trace_cell+0xE00U);
+  w[0]=0x57445452U; w[1]=count; w[2]=pc; w[3]=cpsr;
+  w[4]=i9100_wdt_live_diag.kicks;
+  w[5]=i9100_reboot_wdt ? *(volatile uint32_t *)(i9100_reboot_wdt+8U) : 0xdeadbeefU;
+  w[6]=i9100_power_percent; w[7]=i9100_power_mv;
+  w[8]=i9100_display_power_state.blanked;
+  w[11]=(uint32_t)i9100_power_temp;
+ }
  if(!i9100_perf_strip)return;
  if(!i9100_irq_frame_seen ||
     i9100_panel_console_enabled || !i9100_pixels || i9100_fatal_active)return;
@@ -1302,6 +1324,10 @@ void PE_init_SocSupport_stub(void)
         i9100_panel_diag_publish();
     }
     i9100_trace_cell=ml_io_map(0x7ffe0000, 0x1000);
+    if(i9100_trace_cell){
+        const volatile uint32_t *pw=(const volatile uint32_t *)(i9100_trace_cell+0xE00U);
+        for(unsigned n=0;n<16U;n++) i9100_prev_wdt_snap[n]=pw[n];
+    }
     i9100_previous_charge_usb_capture(i9100_previous_charge_usb_diag,
         (const volatile uint32_t *)i9100_trace_cell);
     i9100_capture_charge_clock_boot();
