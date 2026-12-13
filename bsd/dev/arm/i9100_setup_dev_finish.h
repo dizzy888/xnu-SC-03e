@@ -8,6 +8,15 @@
  * No activation certificates, credentials or encrypted keybags are created. */
 volatile uint32_t i9100_setup_dev_finish_diag[16];
 static uint32_t i9100_setup_dev_finish_pending[4];
+volatile uint32_t i9100_sb_launch_guard_diag[8];
+static uint32_t i9100_sb_launch_guard_pending[4];
+static const uint8_t i9100_sb_launch_guard_uuid[16]={
+ 0xbd,0x1d,0x77,0xd1,0x54,0xef,0x3d,0xff,0xbb,0x53,0xd8,0x93,0x37,0xc8,0xa0,0x8f};
+static const uint8_t i9100_sb_launch_orig[8]={0xe3,0xf1,0x88,0xea,0x01,0x28,0x48,0xd0};
+static const uint8_t i9100_sb_launch_patch[4]={0x01,0x28,0x48,0xe0};
+static const uint8_t i9100_sb_insetup_orig[8]={0x4c,0xf2,0xc4,0x00,0xc0,0xf2,0x1a,0x00};
+static const uint8_t i9100_sb_bricked_orig[8]={0x90,0xb5,0x04,0x46,0x45,0xf6,0x02,0x40};
+static const uint8_t i9100_sb_ret0_patch[4]={0x00,0x20,0x70,0x47};
 static const uint8_t i9100_setup_dev_finish_uuid[16]={
  0x58,0x0d,0xfd,0x1e,0xdb,0xd5,0x3d,0x33,0x84,0x4b,0xca,0x66,0x35,0xc0,0xb3,0xcd};
 static const uint8_t i9100_setup_run_original[8]={0xf0,0xb5,0x03,0xaf,0x2d,0xe9,0x00,0x0d};
@@ -51,8 +60,85 @@ static unsigned i9100_setup_dev_finish_enabled(proc_t p)
  return p && enabled==1 && abi==6 && aks==1 && !strcmp(p->p_comm,"Setup") &&
   !memcmp(p->p_uuid,i9100_setup_dev_finish_uuid,16);
 }
+static unsigned i9100_sb_launch_guard_enabled(proc_t p)
+{
+ int abi=0;
+ PE_parse_boot_argn("i9100hidabi",&abi,4);
+ return p && abi==6 && !strcmp(p->p_comm,"SpringBoard") &&
+  !memcmp(p->p_uuid,i9100_sb_launch_guard_uuid,16);
+}
+static void i9100_sb_launch_guard_record(proc_t p,unsigned header)
+{
+ if(!i9100_sb_launch_guard_enabled(p) || !p->task || header<4096 ||
+    header>0x3ff00000U || (header&4095U))return;
+ i9100_sb_launch_guard_pending[0]=p->p_pid;
+ i9100_sb_launch_guard_pending[1]=(uint32_t)(uintptr_t)p->task;
+ i9100_sb_launch_guard_pending[2]=header;
+ i9100_sb_launch_guard_pending[3]=p->p_idversion;
+}
+static int i9100_sb_patch_site(vm_map_t map,unsigned check,const uint8_t orig[8],
+ unsigned site,const uint8_t patch[4],volatile uint32_t *d)
+{
+ uint8_t cur[8];
+ if(copyin(check,cur,8) || memcmp(cur,orig,8))return 1;
+ unsigned page=site&~4095U;
+ kern_return_t result=vm_map_protect(map,page,page+4096,
+  VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);
+ d[6]=result;
+ if(result!=KERN_SUCCESS)return 2;
+ d[7]=copyout(patch,site,4);
+ flush_dcache(site,4,FALSE);invalidate_icache(site,4,FALSE);
+ result=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+ d[6]=result;
+ if(d[7] || result!=KERN_SUCCESS){
+  kern_return_t r1=vm_map_protect(map,page,page+4096,
+   VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);
+  if(r1==KERN_SUCCESS)r1=copyout(cur+(site-check),site,4);
+  flush_dcache(site,4,FALSE);invalidate_icache(site,4,FALSE);
+  kern_return_t r2=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+  if(r1!=KERN_SUCCESS || r2!=KERN_SUCCESS)return -1;
+  return 3;
+ }
+ return 0;
+}
+static int i9100_sb_launch_guard_bootstrap(proc_t p)
+{
+ if(!i9100_sb_launch_guard_enabled(p) || !p->task || current_task()!=p->task ||
+    current_map()!=get_task_map(p->task) || get_task_numacts(p->task)!=1 ||
+    ml_at_interrupt_context() || !ml_get_interrupts_enabled() || get_preemption_level())return 0;
+ uint32_t *pending=i9100_sb_launch_guard_pending;
+ if(pending[0]!=(unsigned)p->p_pid || pending[1]!=(uint32_t)(uintptr_t)p->task ||
+    pending[3]!=(unsigned)p->p_idversion)return 0;
+ unsigned header=pending[2];memset(pending,0,sizeof(i9100_sb_launch_guard_pending));
+ volatile uint32_t *d=i9100_sb_launch_guard_diag;
+ d[0]=2;d[1]=1;d[2]=p->p_pid;d[3]=header;d[4]=p->p_idversion;d[5]=0;d[6]=0;d[7]=0;
+ vm_map_t map=current_map();
+ /* 1. Bypass SBApplication.m:1300 NSAssert([self activationState] == 1). */
+ int rc=i9100_sb_patch_site(map,header+0x2f910U,i9100_sb_launch_orig,
+  header+0x2f914U,i9100_sb_launch_patch,d);
+ if(rc<0){d[1]=3;i9100_ui_density_sync_current();return EIO;}
+ if(rc==0)d[5]|=1U;
+ /* 2 & 3. When i9100setupdevfinish=1, exit Setup mode cleanly on GT-I9100
+  * (no Apple baseband/activation ticket): SBInSetupMode()->0 and
+  * -[SBLockdownManager brickedDevice]->0, stopping the 5s Setup relaunch loop. */
+ int setup_dev=0;
+ PE_parse_boot_argn("i9100setupdevfinish",&setup_dev,4);
+ if(setup_dev==1){
+  rc=i9100_sb_patch_site(map,header+0xc2be0U,i9100_sb_insetup_orig,
+   header+0xc2be0U,i9100_sb_ret0_patch,d);
+  if(rc<0){d[1]=3;i9100_ui_density_sync_current();return EIO;}
+  if(rc==0)d[5]|=2U;
+  rc=i9100_sb_patch_site(map,header+0x975fcU,i9100_sb_bricked_orig,
+   header+0x975fcU,i9100_sb_ret0_patch,d);
+  if(rc<0){d[1]=3;i9100_ui_density_sync_current();return EIO;}
+  if(rc==0)d[5]|=4U;
+ }
+ i9100_ui_density_sync_current();
+ OSMemoryBarrier();d[1]=(d[5]!=0U)?2U:3U;return 0;
+}
 static void i9100_setup_dev_finish_record(proc_t p,unsigned header)
 {
+ i9100_sb_launch_guard_record(p,header);
  if(!i9100_setup_dev_finish_enabled(p) || !p->task || header<4096 ||
     header>0x3ff00000U || (header&4095U))return;
  i9100_setup_dev_finish_pending[0]=p->p_pid;
@@ -62,6 +148,8 @@ static void i9100_setup_dev_finish_record(proc_t p,unsigned header)
 }
 int i9100_setup_dev_finish_bootstrap(proc_t p)
 {
+ int sb_err=i9100_sb_launch_guard_bootstrap(p);
+ if(sb_err)return sb_err;
  if(!i9100_setup_dev_finish_enabled(p) || !p->task || current_task()!=p->task ||
     current_map()!=get_task_map(p->task) || get_task_numacts(p->task)!=1 ||
     ml_at_interrupt_context() || !ml_get_interrupts_enabled() || get_preemption_level())return 0;
