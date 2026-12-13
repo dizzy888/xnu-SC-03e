@@ -74,7 +74,7 @@ extern "C" {
 #define I9100_MALI_V2_STRIDE_ALIGN_8       8u
 #define I9100_MALI_V2_STRIDE_ALIGN_64      64u
 #define I9100_MALI_V2_BO_MAX_BYTES         (16u * 1024u * 1024u) /* 16 MiB */
-#define I9100_MALI_V2_MAX_QUADS            16u
+#define I9100_MALI_V2_MAX_QUADS            31u
 #define I9100_MALI_V2_MAX_WAIT_MS          5000u
 
 /* =========================================================================
@@ -205,7 +205,7 @@ typedef struct i9100_mali_v2_submit_reply {
 } i9100_mali_v2_submit_reply_t;
 
 I9100_MALI_V2_STATIC_ASSERT(quad_size,         sizeof(i9100_mali_v2_quad_t)         == 48u);
-I9100_MALI_V2_STATIC_ASSERT(submit_req_size,   sizeof(i9100_mali_v2_submit_req_t)   == 808u);
+I9100_MALI_V2_STATIC_ASSERT(submit_req_size,   sizeof(i9100_mali_v2_submit_req_t)   == 1528u);
 I9100_MALI_V2_STATIC_ASSERT(submit_reply_size, sizeof(i9100_mali_v2_submit_reply_t) == 24u);
 
 /* =========================================================================

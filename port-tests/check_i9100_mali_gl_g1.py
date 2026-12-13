@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRV = ROOT / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform"
 BSD_INIT = ROOT / "bsd/kern/bsd_init.c"
-EXPECTED_BLOB_SIZE = 112896
-EXPECTED_BLOB_SHA256 = "4c0f6f971704af0f50844511011cf012ebb07743cad68ea65ba1cdc86fc8ead5"
+EXPECTED_BLOB_SIZE = 112900
+EXPECTED_BLOB_SHA256 = "718c3e8f298532886700762ee24ffd592fd92951d69bb898199072bc713e0a4d"
 
 HARNESS = r'''
 #include <assert.h>
@@ -343,7 +343,7 @@ static void test_shim_blob_and_diag(void)
     uint32_t drv_len = 0, pl_len = 0;
     const uint8_t *drv = i9100_mali_gl_shim_driver_blob(&drv_len);
     const char *pl = i9100_mali_gl_shim_info_plist(&pl_len);
-    assert(drv != NULL && drv_len == 112896U);
+    assert(drv != NULL && drv_len == 112900U);
     /* Verify ARMv7 Mach-O MH_MAGIC (0xfeedface) */
     uint32_t magic = 0;
     memcpy(&magic, drv, 4U);
@@ -351,7 +351,7 @@ static void test_shim_blob_and_diag(void)
     assert(pl != NULL && pl_len > 100U);
     assert(strstr(pl, "I9100MaliGLDriver") != NULL);
     assert(i9100_mali_gl_shim_diag.enabled == 0U);
-    assert(i9100_mali_gl_shim_diag.driver_bytes == 112896U);
+    assert(i9100_mali_gl_shim_diag.driver_bytes == 112900U);
     assert(i9100_mali_gl_shim_diag.probe_last_call_trace == 0U);
     assert(i9100_mali_gl_shim_diag.recover_ok == 0U);
     assert(i9100_mali_gl_shim_diag.recover_fail == 0U);
@@ -666,7 +666,7 @@ def verify_sources_and_blob():
     assert "V2_OFF_TEX_DESCS    0x70000U" in mali_cpp
     assert "V2_OFF_QUAD_RSWS    0x71000U" in mali_cpp
     assert "clean_dcache_region(kva,I9100_MALI_PAGE_SIZE);" in mali_cpp
-    assert "uint64_t cleanedSlotMask[2]={0ULL,0ULL};" in mali_cpp
+    assert "uint64_t cleanedSlotMask[4]={0ULL,0ULL,0ULL,0ULL};" in mali_cpp
     assert "V2_CMD_ARENA_VA+V2_OFF_UV_OUT+qi*I9100_MALI_QUAD_STRIDE_BYTES," in mali_cpp
     assert "if(!markScanoutNc){\n   for(uint32_t p=0;p<pageCount;p++){\n    pmap_set_cache_attributes" not in mali_cpp
     user_v2 = (DRV / "i9100_mali_user_v2.h").read_text(encoding="utf-8")

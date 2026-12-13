@@ -456,7 +456,7 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
                         break;
                     }
                     uint32_t pagePa = (uint32_t)(pa & ~4095ULL);
-                    if (p == 0U) firstPa = pagePa;
+                    if (p == 0U) firstPa = pagePa | (uint32_t)(kvaStart & 4095U);
                     if (mark_scanout_nc) {
                         pmap_set_cache_attributes((ppnum_t)(pagePa >> 12),
                             VM_MEM_COHERENT | VM_MEM_NOT_CACHEABLE | VM_MEM_GUARDED);
@@ -492,7 +492,7 @@ extern "C" int ios7i9100_display_lookup_surface_pages(uint32_t surface_id,
                             pagesOk = false;
                             break;
                         }
-                        if (p == 0U) firstPa = pagePa;
+                        if (p == 0U) firstPa = curPa;
                         if (mark_scanout_nc) {
                             pmap_set_cache_attributes((ppnum_t)(pagePa >> 12),
                                 VM_MEM_COHERENT | VM_MEM_NOT_CACHEABLE | VM_MEM_GUARDED);
