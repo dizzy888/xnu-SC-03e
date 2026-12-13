@@ -1158,21 +1158,12 @@ int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, uint32_t fb_phys_ad
     i9100_expand_canvas_invalidate();
     __asm__ volatile("dsb sy" ::: "memory");
 
-    /* Wait for previous I80 SWTRGCMD_I80 transfer to complete before flipping WIN0.
-     * Bounded at 25 ms (600,000 ticks @ 24 MHz MCT) so we can never stall the WDT. */
+    /* Wave 120B: On S2 GT-I9100 (LD9040 video/RGB-mode FIMD), TRIGCON bit 0 never
+     * self-clears after software trigger (confirmed 161/161 25ms timeouts in Wave 120A
+     * blackbox). Do NOT spin 25ms; double-buffered FB0<->FB1 page flip isolates writes
+     * from scanout while keeping presentation at ~4.3 ms. */
     uint32_t trig0 = *(volatile unsigned int *)(i9100_fimd_map + 0x1A4);
-    if (trig0 & 1U) {
-        if (out_i80_was_busy) *out_i80_was_busy = 1U;
-        uint64_t w_start = I9100_get_timebase();
-        for (;;) {
-            if ((*(volatile unsigned int *)(i9100_fimd_map + 0x1A4) & 1U) == 0U) break;
-            if ((I9100_get_timebase() - w_start) >= 600000ULL) break;
-        }
-        if (out_i80_wait_us) {
-            uint64_t w_end = I9100_get_timebase();
-            *out_i80_wait_us = (w_end >= w_start) ? (uint32_t)((w_end - w_start) / 24ULL) : 0U;
-        }
-    }
+    if ((trig0 & 1U) && out_i80_was_busy) *out_i80_was_busy = 1U;
 
     boolean_t irq = ml_set_interrupts_enabled(FALSE);
     if (i9100_scanout_pa != fb_phys_addr || i9100_scanout_stride != 1920U) {

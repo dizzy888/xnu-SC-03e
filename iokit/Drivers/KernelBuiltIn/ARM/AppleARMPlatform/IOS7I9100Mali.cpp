@@ -589,6 +589,40 @@ void IOS7I9100Mali::initV2Locked(void)
   gI9100MaliInstance=this;
   if(i9100_mali_bridge_init(&v2Bridge,&bcfg)==I9100_MALI_BRIDGE_OK)bridgeReady=1U;
  }
+ /* Wave 120B: Pre-allocate contiguous 480x800 FB1 early during boot before userland
+  * fragments physical RAM, so FB0<->FB1 double-buffered FIMD page flipping is guaranteed. */
+ {
+  const uint32_t kFbPages=375U;
+  IOBufferMemoryDescriptor *fb1=IOBufferMemoryDescriptor::withOptions(
+   kIODirectionInOut|kIOMemoryPhysicallyContiguous|kIOMapInhibitCache,
+   kFbPages*I9100_MALI_PAGE_SIZE,I9100_MALI_PAGE_SIZE);
+  if(fb1 && fb1->prepare(kIODirectionInOut)==kIOReturnSuccess){
+   IOByteCount b1=0;
+   addr64_t pa1=fb1->getPhysicalSegment(0,&b1);
+   void *kva1=fb1->getBytesNoCopy();
+   if(kva1 && pa1 && pa1<=0xffffffffULL && (pa1 & 0xFFFU)==0U && b1>=kFbPages*I9100_MALI_PAGE_SIZE){
+    uint32_t *fbPas=(uint32_t *)IOMalloc(kFbPages*sizeof(uint32_t));
+    if(fbPas){
+     for(uint32_t p=0;p<kFbPages;p++){
+      uint32_t ppa=(uint32_t)(pa1+(uint64_t)p*I9100_MALI_PAGE_SIZE);
+      pmap_set_cache_attributes((ppnum_t)(ppa>>12),VM_MEM_COHERENT|VM_MEM_NOT_CACHEABLE|VM_MEM_GUARDED);
+      fbPas[p]=ppa;
+     }
+     if(i9100_mali_vm_map_pages(&v2Vm,V2_FIMD_FB1_VA,fbPas,kFbPages,I9100_MALI_VM_RW_UNCACHED)==I9100_MALI_OK){
+      bzero(kva1,kFbPages*I9100_MALI_PAGE_SIZE);
+      v2FimdFb1Desc=fb1;
+      v2FimdFbPa[1]=(uint32_t)pa1;
+      v2FimdFbKva[1]=kva1;
+      v2FimdDoubleBuf=true;
+      v2FimdBackIdx=1U;
+      i9100_gpu_flight_ring.dbl_buf_ok=1U;
+     }
+     IOFree(fbPas,kFbPages*sizeof(uint32_t));
+    }
+   }
+  }
+  if(!v2FimdDoubleBuf && fb1){fb1->complete(kIODirectionInOut);fb1->release();}
+ }
  v2Ready=true;
  setProperty("MaliV2Ready",true);
  setProperty("MaliV2DisplayBridge",bridgeReady!=0U);
@@ -1299,33 +1333,34 @@ int IOS7I9100Mali::scalePresentToFimd(uint32_t srcPhys,uint32_t srcW,uint32_t sr
   v2FimdFbPa[0]=fbPa;
   v2FimdFbKva[0]=ios7i9100_display_fb_kva();
   v2FimdFbMapped=true;
-  v2FimdDoubleBuf=false;
-  /* Allocate second contiguous Normal-NC 480x800 buffer (FB1) in the same PT slot 38 */
-  IOBufferMemoryDescriptor *fb1=IOBufferMemoryDescriptor::withOptions(
-   kIODirectionInOut|kIOMemoryPhysicallyContiguous|kIOMapInhibitCache,
-   kFbPages*I9100_MALI_PAGE_SIZE,I9100_MALI_PAGE_SIZE);
-  if(fb1 && fb1->prepare(kIODirectionInOut)==kIOReturnSuccess){
-   IOByteCount b1=0;
-   addr64_t pa1=fb1->getPhysicalSegment(0,&b1);
-   void *kva1=fb1->getBytesNoCopy();
-   if(kva1 && pa1 && pa1<=0xffffffffULL && (pa1 & 0xFFFU)==0U && b1>=kFbPages*I9100_MALI_PAGE_SIZE){
-    for(uint32_t p=0;p<kFbPages;p++){
-     uint32_t ppa=(uint32_t)(pa1+(uint64_t)p*I9100_MALI_PAGE_SIZE);
-     pmap_set_cache_attributes((ppnum_t)(ppa>>12),VM_MEM_COHERENT|VM_MEM_NOT_CACHEABLE|VM_MEM_GUARDED);
-     fbPas[p]=ppa;
-    }
-    if(i9100_mali_vm_map_pages(&v2Vm,V2_FIMD_FB1_VA,fbPas,kFbPages,I9100_MALI_VM_RW_UNCACHED)==I9100_MALI_OK){
-     bzero(kva1,kFbPages*I9100_MALI_PAGE_SIZE);
-     v2FimdFb1Desc=fb1;
-     v2FimdFbPa[1]=(uint32_t)pa1;
-     v2FimdFbKva[1]=kva1;
-     v2FimdDoubleBuf=true;
-     v2FimdBackIdx=1U; /* FIMD initially displays FB0, so first HW frame draws into FB1 */
-     i9100_gpu_flight_ring.dbl_buf_ok=1U;
+  if(!v2FimdDoubleBuf){
+   /* Fallback late allocation if boot-time pre-allocation did not run */
+   IOBufferMemoryDescriptor *fb1=IOBufferMemoryDescriptor::withOptions(
+    kIODirectionInOut|kIOMemoryPhysicallyContiguous|kIOMapInhibitCache,
+    kFbPages*I9100_MALI_PAGE_SIZE,I9100_MALI_PAGE_SIZE);
+   if(fb1 && fb1->prepare(kIODirectionInOut)==kIOReturnSuccess){
+    IOByteCount b1=0;
+    addr64_t pa1=fb1->getPhysicalSegment(0,&b1);
+    void *kva1=fb1->getBytesNoCopy();
+    if(kva1 && pa1 && pa1<=0xffffffffULL && (pa1 & 0xFFFU)==0U && b1>=kFbPages*I9100_MALI_PAGE_SIZE){
+     for(uint32_t p=0;p<kFbPages;p++){
+      uint32_t ppa=(uint32_t)(pa1+(uint64_t)p*I9100_MALI_PAGE_SIZE);
+      pmap_set_cache_attributes((ppnum_t)(ppa>>12),VM_MEM_COHERENT|VM_MEM_NOT_CACHEABLE|VM_MEM_GUARDED);
+      fbPas[p]=ppa;
+     }
+     if(i9100_mali_vm_map_pages(&v2Vm,V2_FIMD_FB1_VA,fbPas,kFbPages,I9100_MALI_VM_RW_UNCACHED)==I9100_MALI_OK){
+      bzero(kva1,kFbPages*I9100_MALI_PAGE_SIZE);
+      v2FimdFb1Desc=fb1;
+      v2FimdFbPa[1]=(uint32_t)pa1;
+      v2FimdFbKva[1]=kva1;
+      v2FimdDoubleBuf=true;
+      v2FimdBackIdx=1U;
+      i9100_gpu_flight_ring.dbl_buf_ok=1U;
+     }
     }
    }
+   if(!v2FimdDoubleBuf && fb1){fb1->complete(kIODirectionInOut);fb1->release();}
   }
-  if(!v2FimdDoubleBuf && fb1){fb1->complete(kIODirectionInOut);fb1->release();}
   IOFree(fbPas,kFbPages*sizeof(uint32_t));
  }
  uint32_t useIdx=v2FimdDoubleBuf?(v2FimdBackIdx & 1U):0U;
