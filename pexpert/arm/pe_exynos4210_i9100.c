@@ -166,13 +166,21 @@ int ios7leo_display_power(uint32_t state)
  i9100_display_power_diag[6]=i9100_display_power_state.blanked;
  i9100_display_power_diag[7]=i9100_display_power_state.saved_map;
  __sync_synchronize();i9100_display_power_diag[1]++;
- __sync_synchronize();i9100_display_power_guard=0;return result;
+ __sync_synchronize();i9100_display_power_guard=0;
+#ifdef KERNEL
+ {
+  extern void i9100_cpu_dvfs_on_display_blank(uint32_t blanked);
+  i9100_cpu_dvfs_on_display_blank(i9100_display_power_state.blanked);
+ }
+#endif
+ return result;
 }
 unsigned int i9100_fb_physical;
 volatile struct I9100CpuHwDiag i9100_cpu_hw_diag = {
     I9100_CPU_HW_DIAG_MAGIC, I9100_CPU_HW_DIAG_VERSION,
     0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
-    0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
+    0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+    0U, 0U, 0U, 0U
 };
 static void i9100_cpu_hw_diag_sample(vm_offset_t pmu_base)
 {

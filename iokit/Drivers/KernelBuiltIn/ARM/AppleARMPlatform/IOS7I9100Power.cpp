@@ -97,6 +97,39 @@ static void i9100_boost_delay_us(void *, unsigned us) { IODelay(us); }
 static uint32_t i9100_boost_irq_disable(void *) { return (uint32_t)ml_set_interrupts_enabled(FALSE); }
 static void i9100_boost_irq_restore(void *, uint32_t prev) { (void)ml_set_interrupts_enabled(prev ? TRUE : FALSE); }
 
+static IOLock *g_i9100_dvfs_lock = 0;
+static struct i9100_power_hw *g_i9100_dvfs_hw = 0;
+static IOMemoryDescriptor *g_i9100_dvfs_cmu_desc = 0;
+static IOMemoryMap *g_i9100_dvfs_cmu_map = 0;
+static volatile uint8_t *g_i9100_dvfs_cmu_base = 0;
+static volatile uint32_t g_i9100_dvfs_ready = 0U;
+static volatile uint32_t g_i9100_dvfs_faulted = 0U;
+
+extern "C" void i9100_cpu_dvfs_on_display_blank(uint32_t blanked)
+{
+ if (!g_i9100_dvfs_ready || g_i9100_dvfs_faulted || !g_i9100_dvfs_lock ||
+     !g_i9100_dvfs_hw || !g_i9100_dvfs_cmu_base)
+  return;
+ IOLockLock(g_i9100_dvfs_lock);
+ if (g_i9100_dvfs_ready && !g_i9100_dvfs_faulted) {
+  struct i9100_cpu_boost_ctx ctx = { g_i9100_dvfs_hw, g_i9100_dvfs_cmu_base };
+  struct I9100CpuBoostIo io = {
+   &ctx,
+   i9100_boost_pmic_read, i9100_boost_pmic_write,
+   i9100_boost_cmu_read, i9100_boost_cmu_write,
+   i9100_boost_delay_us,
+   i9100_boost_irq_disable, i9100_boost_irq_restore,
+   I9100_CPU_BOOST_POLL_LIMIT
+  };
+  int rc = i9100_cpu_dvfs_set_mode_exec(&io, &i9100_cpu_hw_diag, blanked ? 1U : 0U);
+  if (rc != (int)I9100_CPU_BOOST_RC_OK) {
+   g_i9100_dvfs_faulted = 1U;
+   IOLog("i9100 CPU DVFS fault rc=%d (blanked=%u) -> disabled\n", rc, blanked);
+  }
+ }
+ IOLockUnlock(g_i9100_dvfs_lock);
+}
+
 extern "C" int i9100_cpu_boost_1200mhz(struct i9100_power_hw *power_hw)
 {
  unsigned enable = 0U;
@@ -130,13 +163,31 @@ extern "C" int i9100_cpu_boost_1200mhz(struct i9100_power_hw *power_hw)
   I9100_CPU_BOOST_POLL_LIMIT
  };
  int rc = i9100_cpu_boost_1200mhz_exec(&io, &i9100_cpu_hw_diag);
- cmu_map->release();
- cmu_desc->release();
- IOLog("i9100 CPU boost1200: stage=%u rc=%u buck1=%02x->%02x apll=%08x div0=%08x div1=%08x armclk=%u MHz\n",
+ unsigned dvfs_en = 1U;
+ (void)PE_parse_boot_argn("i9100dvfs", &dvfs_en, sizeof(dvfs_en));
+ if (rc == (int)I9100_CPU_BOOST_RC_OK && dvfs_en != 0U && !g_i9100_dvfs_ready) {
+  if (!g_i9100_dvfs_lock) g_i9100_dvfs_lock = IOLockAlloc();
+  if (g_i9100_dvfs_lock) {
+   g_i9100_dvfs_hw = power_hw;
+   g_i9100_dvfs_cmu_desc = cmu_desc;
+   g_i9100_dvfs_cmu_map = cmu_map;
+   g_i9100_dvfs_cmu_base = (volatile uint8_t *)cmu_map->getAddress();
+   __sync_synchronize();
+   g_i9100_dvfs_ready = 1U;
+  } else {
+   cmu_map->release();
+   cmu_desc->release();
+  }
+ } else {
+  cmu_map->release();
+  cmu_desc->release();
+ }
+ IOLog("i9100 CPU boost1200: stage=%u rc=%u buck1=%02x->%02x apll=%08x div0=%08x div1=%08x armclk=%u MHz dvfs=%u\n",
   i9100_cpu_hw_diag.boost_stage, i9100_cpu_hw_diag.boost_rc,
   i9100_cpu_hw_diag.buck1_before, i9100_cpu_hw_diag.buck1_after,
   i9100_cpu_hw_diag.apll_after, i9100_cpu_hw_diag.div0_after,
-  i9100_cpu_hw_diag.div1_after, i9100_cpu_hw_diag.armclk_after_mhz);
+  i9100_cpu_hw_diag.div1_after, i9100_cpu_hw_diag.armclk_after_mhz,
+  g_i9100_dvfs_ready);
  return rc;
 }
 static void i9100_power_cdc_report(void)

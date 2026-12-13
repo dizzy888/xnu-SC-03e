@@ -173,7 +173,7 @@ static void mock_cmu_write(void *c, unsigned off, uint32_t val) {
         break;
     case I9100_CMU_CLK_DIV_CPU0_OFF:
         m->clk_div_cpu0 = val;
-        m->clk_div_stat_cpu0 = (val == I9100_CLK_DIV_CPU0_1200MHZ && m->timeout_div0) ? 1U : 0U;
+        m->clk_div_stat_cpu0 = ((val == I9100_CLK_DIV_CPU0_1200MHZ || val == I9100_CLK_DIV_CPU0_400MHZ) && m->timeout_div0) ? 1U : 0U;
         record(m, '0');
         break;
     case I9100_CMU_CLK_DIV_CPU1_OFF:
@@ -234,7 +234,7 @@ int main(void) {
     assert(__builtin_offsetof(struct I9100CpuHwDiag, reserved) == 0x3CU);
     assert(__builtin_offsetof(struct I9100CpuHwDiag, boost_enabled) == 0x40U);
     assert(__builtin_offsetof(struct I9100CpuHwDiag, armclk_after_mhz) == 0x60U);
-    assert(sizeof(struct I9100CpuHwDiag) == 100U);
+    assert(sizeof(struct I9100CpuHwDiag) == 116U);
     assert(I9100_MAX8997_BUCK1_1250MV == 0x18U);
     assert(I9100_MAX8997_BUCK1_1275MV == 0x19U);
     assert(I9100_APLL_LOCK_1200MHZ == 0x00000384U);
@@ -340,8 +340,34 @@ int main(void) {
     assert(d.boost_stage == I9100_CPU_BOOST_STAGE_MUX_TO_APLL);
     assert(m.clk_src_cpu == 1U && m.irq_enabled == 1U);
 
-    printf("PASS i9100_cpu_boost_1200 (10/10 cases: default-off, pmic-fail-abort, 800->1200 seq=%s, 4x timeout-rollback)\n",
-           "RWVDiMLP01AI");
+    /* 11. Wave 122B DVFS DOWN: 1200 -> 400 MHz (div first under IRQ-off, then PMIC 1.000V) */
+    mock_init(&m, 0x19U);
+    init_diag(&d);
+    assert(i9100_cpu_boost_1200mhz_exec(&io, &d) == 0);
+    m.seq_idx = 0U; m.seq[0] = '\0';
+    m.saw_cmu_write_with_irq_enabled = 0; m.saw_pmic_op_with_irq_disabled = 0;
+    rc = i9100_cpu_dvfs_set_mode_exec(&io, &d, 1U);
+    assert(rc == 0 && d.dvfs_mode == 1U && d.dvfs_down_count == 1U && d.armclk_after_mhz == 400U);
+    assert(d.buck1_after == I9100_MAX8997_BUCK1_1000MV && m.clk_div_cpu0 == I9100_CLK_DIV_CPU0_400MHZ);
+    assert(!m.saw_cmu_write_with_irq_enabled && !m.saw_pmic_op_with_irq_disabled);
+    assert(strcmp(m.seq, "i0IWV") == 0);
+
+    /* 12. Wave 122B DVFS UP: 400 -> 1200 MHz (PMIC 1.275V + settle first, then div under IRQ-off) */
+    m.seq_idx = 0U; m.seq[0] = '\0';
+    rc = i9100_cpu_dvfs_set_mode_exec(&io, &d, 0U);
+    assert(rc == 0 && d.dvfs_mode == 0U && d.dvfs_up_count == 1U && d.armclk_after_mhz == 1200U);
+    assert(d.buck1_after == I9100_MAX8997_BUCK1_1275MV && m.clk_div_cpu0 == I9100_CLK_DIV_CPU0_1200MHZ);
+    assert(!m.saw_cmu_write_with_irq_enabled && !m.saw_pmic_op_with_irq_disabled);
+    assert(strcmp(m.seq, "WVDi0I") == 0);
+
+    /* 13. Wave 122B DVFS DOWN timeout rollback keeps 1200 MHz & increments dvfs_err_count */
+    m.timeout_div0 = 1;
+    m.clk_div_stat_cpu0 = 1U;
+    rc = i9100_cpu_dvfs_set_mode_exec(&io, &d, 1U);
+    assert(rc == (int)I9100_CPU_BOOST_RC_DIV_TIMEOUT && d.dvfs_mode == 0U && d.dvfs_err_count == 1U);
+    assert(m.clk_div_cpu0 == I9100_CLK_DIV_CPU0_1200MHZ && m.buck1 == I9100_MAX8997_BUCK1_1275MV && m.irq_enabled == 1U);
+
+    printf("PASS i9100_cpu_boost_1200 (13/13 cases: boost 800->1200 + Wave 122B DVFS 1200<->400 seq=i0IWV/WVDi0I + rollback)\n");
     return 0;
 }
 """
@@ -355,5 +381,8 @@ with tempfile.TemporaryDirectory() as td:
          "-I" + str(repo / "pexpert/arm"), str(src), "-o", str(exe)],
         check=True,
     )
-    r = subprocess.run([str(exe)], check=True, text=True, capture_output=True)
+    r = subprocess.run([str(exe)], text=True, capture_output=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr)
+        sys.exit(r.returncode)
     print(r.stdout.strip())

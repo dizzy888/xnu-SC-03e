@@ -20,6 +20,7 @@
 
 /* Wave 33A-1: Exynos 4210 safe 800->1200 MHz APLL boost (i9100cpu1200=1). */
 #define I9100_MAX8997_REG_BUCK1DVS1    0x19U /* 650 mV + reg * 25 mV */
+#define I9100_MAX8997_BUCK1_1000MV     0x0EU /* 1.000 V (+25 mV margin for 400 MHz) */
 #define I9100_MAX8997_BUCK1_1250MV     0x18U /* 1.250 V */
 #define I9100_MAX8997_BUCK1_1275MV     0x19U /* 1.275 V (+25 mV margin for 1.2 GHz) */
 #define I9100_MAX8997_BUCK1_SETTLE_US  200U
@@ -39,6 +40,7 @@
 #define I9100_APLL_CON0_LOCKED_BIT     (1U << 29)
 #define I9100_CLK_SRC_MUX_CORE_SEL     (1U << 16)
 #define I9100_CLK_DIV_CPU0_1200MHZ     0x07143730U /* CORE=/1,COREM0=/4,COREM1=/8,PERIPH=/4,ATB=/5,PCLK_DBG=/2,APLL=/8 */
+#define I9100_CLK_DIV_CPU0_400MHZ      0x07143732U /* CORE=/3 (400 MHz), other dividers unchanged */
 #define I9100_CLK_DIV_CPU1_1200MHZ     0x00000005U /* COPY=/6, HPM=/1 */
 #define I9100_CPU_BOOST_POLL_LIMIT     100000U
 
@@ -95,6 +97,11 @@ struct I9100CpuHwDiag {
 	uint32_t div0_after;       /* 0x58: CLK_DIV_CPU0 (0x10044500) after boost */
 	uint32_t div1_after;       /* 0x5C: CLK_DIV_CPU1 (0x10044504) after boost */
 	uint32_t armclk_after_mhz; /* 0x60: computed ARMCLK MHz after boost */
+	/* Wave 122B: screen-off safe DVFS (1200 MHz @ 1.275V <-> 400 MHz @ 1.000V) */
+	uint32_t dvfs_mode;        /* 0x64: 0=1200 MHz, 1=400 MHz */
+	uint32_t dvfs_down_count;  /* 0x68: successful 1200->400 transitions */
+	uint32_t dvfs_up_count;    /* 0x6C: successful 400->1200 transitions */
+	uint32_t dvfs_err_count;   /* 0x70: failed transitions (auto-disables DVFS) */
 };
 
 /* Exynos 4210 (S5PV310) PLL45XX APLL formula (FINPLL = 24 MHz):
@@ -288,6 +295,96 @@ i9100_cpu_boost_1200mhz_exec(const struct I9100CpuBoostIo *io,
 	diag->boost_stage = I9100_CPU_BOOST_STAGE_DONE;
 	diag->boost_rc = I9100_CPU_BOOST_RC_OK;
 	return (int)I9100_CPU_BOOST_RC_OK;
+}
+
+/* Wave 122B: Glitch-free screen-off DVFS (1200 MHz @ 1.275V <-> 400 MHz @ 1.000V).
+ * Strict SSOT invariant:
+ *   - Scale DOWN (low_power=1): lower CLK_DIV_CPU0 (CORE=/3 -> 400 MHz) FIRST,
+ *     wait for CLK_DIV_STAT_CPU0==0, THEN lower BUCK1DVS1 to 1.000V (0x0E).
+ *   - Scale UP   (low_power=0): raise BUCK1DVS1 to 1.275V (0x19) + verify +
+ *     200us settle FIRST, THEN restore CLK_DIV_CPU0 (CORE=/1 -> 1200 MHz).
+ * Never reprograms APLL -> wake latency < 0.3 ms. */
+static inline int
+i9100_cpu_dvfs_set_mode_exec(const struct I9100CpuBoostIo *io,
+                             volatile struct I9100CpuHwDiag *diag,
+                             uint32_t low_power)
+{
+	if (!io || !diag || !io->pmic_read || !io->pmic_write ||
+	    !io->cmu_read || !io->cmu_write || !io->delay_us ||
+	    !io->irq_disable || !io->irq_restore)
+		return (int)I9100_CPU_BOOST_RC_BAD_ARG;
+
+	uint32_t limit = io->poll_limit ? io->poll_limit : I9100_CPU_BOOST_POLL_LIMIT;
+	uint32_t target_mode = low_power ? 1U : 0U;
+	if (diag->dvfs_mode == target_mode)
+		return (int)I9100_CPU_BOOST_RC_OK;
+
+	if (target_mode == 1U) {
+		/* Step 1 (DOWN): Lower CORE divider to /3 (400 MHz) under IRQ-off */
+		uint32_t was_irq = io->irq_disable(io->cookie);
+		uint32_t orig_div0 = io->cmu_read(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF);
+		io->cmu_write(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF, I9100_CLK_DIV_CPU0_400MHZ);
+		if (!i9100_cpu_boost_poll_eq(io, I9100_CMU_CLK_DIV_STAT_CPU0_OFF, 0xFFFFFFFFU, 0U, limit)) {
+			io->cmu_write(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF, orig_div0);
+			(void)i9100_cpu_boost_poll_eq(io, I9100_CMU_CLK_DIV_STAT_CPU0_OFF, 0xFFFFFFFFU, 0U, limit);
+			io->irq_restore(io->cookie, was_irq);
+			diag->dvfs_err_count++;
+			return (int)I9100_CPU_BOOST_RC_DIV_TIMEOUT;
+		}
+		io->irq_restore(io->cookie, was_irq);
+
+		/* Step 2 (DOWN): Lower BUCK1DVS1 to 1.000V (0x0E) and verify */
+		if (!io->pmic_write(io->cookie, I9100_MAX8997_REG_BUCK1DVS1,
+		                    (uint8_t)I9100_MAX8997_BUCK1_1000MV)) {
+			diag->dvfs_err_count++;
+			return (int)I9100_CPU_BOOST_RC_PMIC_WRITE_FAIL;
+		}
+		uint8_t b1_chk = 0U;
+		if (!io->pmic_read(io->cookie, I9100_MAX8997_REG_BUCK1DVS1, &b1_chk) ||
+		    b1_chk != I9100_MAX8997_BUCK1_1000MV) {
+			diag->dvfs_err_count++;
+			return (int)I9100_CPU_BOOST_RC_PMIC_VERIFY_FAIL;
+		}
+		diag->buck1_after = b1_chk;
+		diag->div0_after = I9100_CLK_DIV_CPU0_400MHZ;
+		diag->armclk_after_mhz = 400U;
+		diag->dvfs_mode = 1U;
+		diag->dvfs_down_count++;
+		return (int)I9100_CPU_BOOST_RC_OK;
+	} else {
+		/* Step 1 (UP): Raise BUCK1DVS1 to 1.275V (0x19) + verify + 200us settle FIRST */
+		if (!io->pmic_write(io->cookie, I9100_MAX8997_REG_BUCK1DVS1,
+		                    (uint8_t)I9100_MAX8997_BUCK1_1275MV)) {
+			diag->dvfs_err_count++;
+			return (int)I9100_CPU_BOOST_RC_PMIC_WRITE_FAIL;
+		}
+		uint8_t b1_chk = 0U;
+		if (!io->pmic_read(io->cookie, I9100_MAX8997_REG_BUCK1DVS1, &b1_chk) ||
+		    b1_chk != I9100_MAX8997_BUCK1_1275MV) {
+			diag->dvfs_err_count++;
+			return (int)I9100_CPU_BOOST_RC_PMIC_VERIFY_FAIL;
+		}
+		io->delay_us(io->cookie, I9100_MAX8997_BUCK1_SETTLE_US);
+
+		/* Step 2 (UP): Restore CORE divider to /1 (1200 MHz) under IRQ-off */
+		uint32_t was_irq = io->irq_disable(io->cookie);
+		uint32_t orig_div0 = io->cmu_read(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF);
+		io->cmu_write(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF, I9100_CLK_DIV_CPU0_1200MHZ);
+		if (!i9100_cpu_boost_poll_eq(io, I9100_CMU_CLK_DIV_STAT_CPU0_OFF, 0xFFFFFFFFU, 0U, limit)) {
+			io->cmu_write(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF, orig_div0);
+			(void)i9100_cpu_boost_poll_eq(io, I9100_CMU_CLK_DIV_STAT_CPU0_OFF, 0xFFFFFFFFU, 0U, limit);
+			io->irq_restore(io->cookie, was_irq);
+			diag->dvfs_err_count++;
+			return (int)I9100_CPU_BOOST_RC_DIV_TIMEOUT;
+		}
+		io->irq_restore(io->cookie, was_irq);
+		diag->buck1_after = b1_chk;
+		diag->div0_after = I9100_CLK_DIV_CPU0_1200MHZ;
+		diag->armclk_after_mhz = 1200U;
+		diag->dvfs_mode = 0U;
+		diag->dvfs_up_count++;
+		return (int)I9100_CPU_BOOST_RC_OK;
+	}
 }
 
 #endif /* I9100_CPU_HW_DIAG_H */

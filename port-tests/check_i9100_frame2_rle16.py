@@ -179,7 +179,7 @@ int main(void) {
 
     /* 6. CPU/APLL/PL310 diag struct & clock calculation checks */
     assert(__builtin_offsetof(struct I9100CpuHwDiag, boost_enabled) == 64U);
-    assert(sizeof(struct I9100CpuHwDiag) == 100U);
+    assert(sizeof(struct I9100CpuHwDiag) == 116U);
     uint32_t apll = 0, armclk = 0;
     /* 1200 MHz: ENABLE=1, MDIV=150, PDIV=3, SDIV=1 */
     i9100_cpu_hw_calc_clocks((1U << 31) | (150U << 16) | (3U << 8) | 1U, 1U, 0U, &apll, &armclk);
