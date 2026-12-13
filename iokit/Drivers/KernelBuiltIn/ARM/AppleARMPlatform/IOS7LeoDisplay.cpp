@@ -54,6 +54,7 @@ int ios7i9100_mali_scale_present_to_fimd(uint32_t src_phys, uint32_t src_w, uint
                                          uint32_t *out_fb_phys, void **out_fb_kva);
 void ios7i9100_gpu_flight_record(uint32_t surface_id, uint32_t fb_pa, const uint8_t *fb_kva,
                                  uint32_t copy_us, uint32_t i80_wait_us, uint32_t flags);
+void ios7i9100_mali_on_display_blank(void);
 
 typedef int (*ios7i9100_mali_fence_wait_fn)(uint64_t fence_seq,uint32_t timeout_ms);
 typedef int (*ios7i9100_mali_quarantine_fn)(void);
@@ -1842,6 +1843,7 @@ IOReturn IOS7LabFramebufferClient::setDisplayPowerGated(uint32_t state)
      * only a real successful wake can rearm them. */
     observeVsyncPowerGated(state,hardwareResult,errors);
     recordDisplayPower(state,hardwareResult);
+    if(state==0 && !hardwareResult && hardwareBlocked)ios7i9100_mali_on_display_blank();
     return hardwareResult?hardwareResult==2?kIOReturnBusy:kIOReturnNotReady:
         errors?kIOReturnNotReady:kIOReturnSuccess;
 }

@@ -66,8 +66,6 @@ class IOS7I9100Mali : public IOService {
  uint32_t v2FimdBackIdx;
  bool v2FimdDoubleBuf;
  bool bootRunDone;
- bool v2IdleTimerArmed;
- uint64_t v2LastJobMs;
  struct i9100_mali_v2_warm_state v2Warm;
  static uint32_t read(void *,unsigned,unsigned);
  static void write(void *,unsigned,unsigned,uint32_t);
@@ -90,7 +88,6 @@ class IOS7I9100Mali : public IOService {
  static void bridgeOnDisplayRelease(uint32_t surfaceId,uint64_t releaseFence);
  static void tick(OSObject *,IOTimerEventSource *);
  void run(void);
- void idlePowerDownTick(void);
  void initV2Locked(void);
  uint32_t allocV2GpuVaLocked(uint32_t allocBytes);
  int findV2BoSlotLocked(uint32_t handle) const;
@@ -113,6 +110,7 @@ public:
  IOReturn handleV2BoUpload(const i9100_mali_v2_bo_upload_req_t *,i9100_mali_v2_bo_upload_reply_t *);
  int scalePresentToFimd(uint32_t srcPhys,uint32_t srcW,uint32_t srcH,uint32_t srcStride,
                         uint32_t *outFbPhys,void **outFbKva);
+ void onDisplayBlank(void);
 };
 OSDefineMetaClassAndStructors(IOS7I9100Mali,IOService)
 static IOS7I9100Mali *gI9100MaliInstance=0;
@@ -124,7 +122,7 @@ bool IOS7I9100Mali::init(void)
  v2Enabled=false;v2Ready=false;v2PageTableArena=0;v2CmdArena=0;v2CmdArenaPa=0;v2NextGpuVa=0x02000000U;
  v2FimdFbMapped=false;v2FimdFbPa[0]=0U;v2FimdFbPa[1]=0U;v2FimdFbKva[0]=0;v2FimdFbKva[1]=0;
  v2FimdFb1Desc=0;v2FimdBackIdx=0U;v2FimdDoubleBuf=false;
- bootRunDone=false;v2IdleTimerArmed=false;v2LastJobMs=0ULL;
+ bootRunDone=false;
  bzero(&v2Warm,sizeof(v2Warm));
  bzero(&v2Vm,sizeof(v2Vm));bzero(&v2BoTable,sizeof(v2BoTable));
  bzero(&v2Pm,sizeof(v2Pm));bzero(&v2Bridge,sizeof(v2Bridge));
@@ -303,7 +301,6 @@ void IOS7I9100Mali::tick(OSObject *owner,IOTimerEventSource *)
 {
  IOS7I9100Mali *self=(IOS7I9100Mali *)owner;
  if(!self->bootRunDone){self->bootRunDone=true;self->run();}
- else self->idlePowerDownTick();
 }
 /* Wave 120A: Zero-overhead 60 Hz GPU Blackbox Flight Recorder (64 frames x 64 B = 4 KiB).
  * Exported as _i9100_gpu_flight_ring for instant forensic readout over COM12 without slow frame2. */
@@ -415,27 +412,26 @@ extern "C" void ios7i9100_gpu_flight_record(uint32_t surface_id, uint32_t fb_pa,
  i9100_gpu_flight_ring.head = e.seq;
 }
 
-void IOS7I9100Mali::idlePowerDownTick(void)
+/* Wave 120C: Synchronous Mali warm power-down on display blank (replaces racy
+ * off-workloop 500ms IOTimerEventSource idlePowerDownTick that caused intermittent
+ * 15s hardware WDT resets to Download Mode after sleep). */
+void IOS7I9100Mali::onDisplayBlank(void)
 {
  if(!submitLock)return;
- bool rearm=false;
+ if(ml_at_interrupt_context() || !ml_get_interrupts_enabled())return;
  IOLockLock(submitLock);
- v2IdleTimerArmed=false;
  if(v2Warm.powered){
-  uint64_t nowMs=bridgeNowTicks(this);
-  if(nowMs>=v2LastJobMs && (nowMs-v2LastJobMs)>=500ULL){
-   i9100_mali_io io={this,read,write,delay,barrier,pmicRead,pmicWrite};
-   uint32_t sbFail=0U;
-   (void)i9100_mali_v2_power_down(&io,&v2Warm,&sbFail);
-   i9100_gpu_flight_ring.idle_offs++;
-   if(sbFail)v2BoTable.quarantined=1U;
-  }else{
-   v2IdleTimerArmed=true;
-   rearm=true;
-  }
+  i9100_mali_io io={this,read,write,delay,barrier,pmicRead,pmicWrite};
+  uint32_t sbFail=0U;
+  (void)i9100_mali_v2_power_down(&io,&v2Warm,&sbFail);
+  i9100_gpu_flight_ring.idle_offs++;
+  if(sbFail)v2BoTable.quarantined=1U;
  }
  IOLockUnlock(submitLock);
- if(rearm && timer)timer->setTimeoutMS(500);
+}
+extern "C" void ios7i9100_mali_on_display_blank(void)
+{
+ if(gI9100MaliInstance)gI9100MaliInstance->onDisplayBlank();
 }
 void IOS7I9100Mali::run(void)
 {
@@ -1154,7 +1150,9 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
     qBase=1U;
    }
   }
-  g_v2_last_rendered_slot=dstSlot;
+  /* Wave 120C: Only track scanout BOs in g_v2_last_rendered_slot so intermediate
+   * RTT offscreen draws never break cross-buffer reload on the active scanout BO. */
+  if(v2BoScanoutNc[dstSlot])g_v2_last_rendered_slot=dstSlot;
   for(uint32_t i=0;i<req->quad_count;i++){
    uint32_t qi=qBase+i;
    int s=findV2BoSlotLocked(req->quads[i].src_bo_handle);
@@ -1280,17 +1278,16 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  uint32_t freedCount=0;
  (void)i9100_mali_job_complete(&v2BoTable,&v2Vm,fenceSeq,eres.stop_bus_failed?1:0,&freedCount);
  i9100_mali_pm_release_job(&v2Pm,nowMs);
- bool armIdle=false;
  if(hwErr==I9100_MALI_OK){
   i9100_mali_gl_shim_diag.submit_ok++;
   i9100_mali_user_completed=++submissions;
   g_flight_quad_total+=req->quad_count;
-  g_flight_last_dst_bo=req->dst_bo_handle;
-  g_flight_last_batch_flags=req->flags | ((req->quad_count>0U && (((req->flags & I9100_MALI_BATCH_FLAG_CLEAR)==0U) || ((req->flags & I9100_MALI_BATCH_FLAG_SCISSOR)!=0U)))?0x100U:0U);
+  if(v2BoScanoutNc[dstSlot]){
+   g_flight_last_dst_bo=req->dst_bo_handle;
+   g_flight_last_batch_flags=req->flags | ((req->quad_count>0U && (((req->flags & I9100_MALI_BATCH_FLAG_CLEAR)==0U) || ((req->flags & I9100_MALI_BATCH_FLAG_SCISSOR)!=0U)))?0x100U:0U);
+  }
   rep->status=I9100_MALI_V2_OK;
   rep->fence_seq=fenceSeq;
-  v2LastJobMs=bridgeNowTicks(this);
-  if(v2Warm.powered && !v2IdleTimerArmed){v2IdleTimerArmed=true;armIdle=true;}
  }else{
   i9100_mali_user_error=hwErr;
   i9100_mali_observation.trial=eres.pp_err_diag;
@@ -1302,7 +1299,6 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
  }
  rep->pm_state=(uint32_t)i9100_mali_pm_get_state(&v2Pm);
  IOLockUnlock(submitLock);
- if(armIdle && timer)timer->setTimeoutMS(500);
  return kIOReturnSuccess;
 }
 
@@ -1486,11 +1482,7 @@ int IOS7I9100Mali::scalePresentToFimd(uint32_t srcPhys,uint32_t srcW,uint32_t sr
  if(outFbPhys)*outFbPhys=v2FimdFbPa[useIdx];
  if(outFbKva)*outFbKva=v2FimdFbKva[useIdx];
  if(v2FimdDoubleBuf)v2FimdBackIdx=useIdx^1U;
- bool armIdle=false;
- v2LastJobMs=bridgeNowTicks(this);
- if(v2Warm.powered && !v2IdleTimerArmed){v2IdleTimerArmed=true;armIdle=true;}
  IOLockUnlock(submitLock);
- if(armIdle && timer)timer->setTimeoutMS(500);
  return 1;
 }
 

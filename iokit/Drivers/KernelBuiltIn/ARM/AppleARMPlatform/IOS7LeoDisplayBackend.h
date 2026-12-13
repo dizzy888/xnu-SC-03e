@@ -39,6 +39,7 @@ void ios7i9100_gpu_flight_record(uint32_t surface_id,
                                  uint32_t copy_us,
                                  uint32_t i80_wait_us,
                                  uint32_t flags);
+void ios7i9100_mali_on_display_blank(void);
 #if defined(__cplusplus)
 }
 #endif
