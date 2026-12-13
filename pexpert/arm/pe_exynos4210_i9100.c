@@ -1417,14 +1417,14 @@ void PE_init_SocSupport_stub(void)
     }
     {
         extern int i9100_camera_boot_init(int boot_arg_present, uint32_t boot_arg_value);
-        uint32_t camera_val = 0U;
-        int camera_present = PE_parse_boot_argn("i9100camera", &camera_val, sizeof(camera_val)) ? 1 : 0;
+        uint32_t camera_val = 1U;
+        int camera_present = PE_parse_boot_argn("i9100camera", &camera_val, sizeof(camera_val)) ? 1 : 1;
         (void)i9100_camera_boot_init(camera_present, camera_val);
     }
     {
         extern int i9100_bt_diag_boot_init(int boot_arg_present, uint32_t boot_arg_value);
-        uint32_t bt_val = 0U;
-        int bt_present = PE_parse_boot_argn("i9100bt", &bt_val, sizeof(bt_val)) ? 1 : 0;
+        uint32_t bt_val = 1U;
+        int bt_present = PE_parse_boot_argn("i9100bt", &bt_val, sizeof(bt_val)) ? 1 : 1;
         (void)i9100_bt_diag_boot_init(bt_present, bt_val);
     }
     {
@@ -1435,8 +1435,8 @@ void PE_init_SocSupport_stub(void)
     }
     {
         extern int i9100_wifi_boot_init(int boot_arg_present, uint32_t boot_arg_value);
-        uint32_t wifi_val = 0U;
-        int wifi_present = PE_parse_boot_argn("i9100wifi", &wifi_val, sizeof(wifi_val)) ? 1 : 0;
+        uint32_t wifi_val = 1U;
+        int wifi_present = PE_parse_boot_argn("i9100wifi", &wifi_val, sizeof(wifi_val)) ? 1 : 1;
         (void)i9100_wifi_boot_init(wifi_present, wifi_val);
     }
     {
