@@ -47,8 +47,13 @@ extern "C" int ios7i9100_display_present_phys(uint32_t phys_addr,uint32_t bytes,
                                    unsigned long long *seq);
 extern "C" void ios7i9100_display_zc_note_fallback(void);
 uint64_t ios7i9100_display_timebase(void);
-int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, unsigned long long *seq);
-int ios7i9100_mali_scale_present_to_fimd(uint32_t src_phys, uint32_t src_w, uint32_t src_h, uint32_t src_stride);
+int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, uint32_t fb_phys_addr,
+                                       uint32_t *out_i80_wait_us, uint32_t *out_i80_was_busy,
+                                       unsigned long long *seq);
+int ios7i9100_mali_scale_present_to_fimd(uint32_t src_phys, uint32_t src_w, uint32_t src_h, uint32_t src_stride,
+                                         uint32_t *out_fb_phys, void **out_fb_kva);
+void ios7i9100_gpu_flight_record(uint32_t surface_id, uint32_t fb_pa, const uint8_t *fb_kva,
+                                 uint32_t copy_us, uint32_t i80_wait_us, uint32_t flags);
 
 typedef int (*ios7i9100_mali_fence_wait_fn)(uint64_t fence_seq,uint32_t timeout_ms);
 typedef int (*ios7i9100_mali_quarantine_fn)(void);
@@ -792,8 +797,13 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
             } else {
                 uint64_t hwBegan = ios7i9100_display_timebase();
                 int hwScaled = 0;
-                if (leoWidth == 720U && leoHeight == 1200U && zcFmt == 0x42475241U) {
-                    hwScaled = ios7i9100_mali_scale_present_to_fimd(zcPhys, leoWidth, leoHeight, zcRow);
+                uint32_t hwFbPhys = 0U;
+                void *hwFbKva = 0;
+                uint32_t i80WaitUs = 0U, i80WasBusy = 0U;
+                if (leoWidth == 720U && leoHeight == 1200U && zcFmt == 0x42475241U &&
+                    !ios7i9100_display_refresh_blocked()) {
+                    hwScaled = ios7i9100_mali_scale_present_to_fimd(zcPhys, leoWidth, leoHeight, zcRow,
+                                                                    &hwFbPhys, &hwFbKva);
                 }
                 IOLockLock(primaryLock);
                 bool stillValid = false;
@@ -808,12 +818,20 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
                 bool presentedOk = false;
                 if (stillValid) {
                     if (hwScaled) {
-                        presentedOk = (ios7i9100_display_commit_hw_scaled(hwBegan, &zcCompleted) != 0);
+                        presentedOk = (ios7i9100_display_commit_hw_scaled(hwBegan, hwFbPhys,
+                                                                          &i80WaitUs, &i80WasBusy,
+                                                                          &zcCompleted) != 0);
                     } else {
                         presentedOk = (ios7i9100_display_present_phys(zcPhys, zcLen, zcRow, zcFmt, &zcCompleted) != 0);
                     }
                 }
                 if (presentedOk) {
+                    if (hwScaled) {
+                        uint64_t hwEnd = ios7i9100_display_timebase();
+                        uint32_t cUs = (hwEnd >= hwBegan) ? (uint32_t)((hwEnd - hwBegan) / 24ULL) : 0U;
+                        ios7i9100_gpu_flight_record(id, hwFbPhys, (const uint8_t *)hwFbKva,
+                                                    cUs, i80WaitUs, 1U | (i80WasBusy ? 2U : 0U));
+                    }
                     uint32_t previous = activeScanoutSurfaceID;
                     activeScanoutSurfaceID = id; scanoutSequence = (uint64_t)zcCompleted;
                     if (previous != id) {

@@ -1,4 +1,4 @@
-/* Auto-generated from Wave 119C out/I9100MaliGLDriver (ARMv7 Mach-O). */
+/* Auto-generated from Wave 120A out/I9100MaliGLDriver (ARMv7 Mach-O). */
 /* Size: 112760 bytes, SHA256: 126db9db1e7e924288bcc15efd96a88af2501f0161e0275967d13b50649b9715 */
 #ifndef I9100_MALI_GL_DRIVER_BLOB_H
 #define I9100_MALI_GL_DRIVER_BLOB_H

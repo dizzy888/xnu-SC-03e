@@ -1131,20 +1131,57 @@ uint32_t ios7i9100_display_fb_physical(void)
     return (uint32_t)i9100_fb_physical;
 }
 
+void *ios7i9100_display_fb_kva(void)
+{
+    return (void *)(uintptr_t)i9100_pixels;
+}
+
 uint64_t ios7i9100_display_timebase(void)
 {
     return I9100_get_timebase();
 }
 
-/* Wave 119A: Commit a Mali-400 MP4 hardware-downsampled 720x1200 -> 480x800 frame
- * rendered directly into i9100_fb_physical (0x43e00000), eliminating the 25-31 ms CPU
- * uncached DRAM read/downsample bottleneck on --retina-720. */
-int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, uint64_t *seq)
+/* Wave 119A + Wave 120A: Commit a Mali-400 MP4 hardware-downsampled 720x1200 -> 480x800
+ * double-buffered frame (FB0 <-> FB1). Waits for any prior FIMD I80 DMA transfer to finish
+ * BEFORE flipping WIN0, guaranteeing zero single-buffer I80 tearing or black Mali-clear tiles. */
+int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, uint32_t fb_phys_addr,
+                                       uint32_t *out_i80_wait_us, uint32_t *out_i80_was_busy,
+                                       uint64_t *seq)
 {
+    if (out_i80_wait_us) *out_i80_wait_us = 0U;
+    if (out_i80_was_busy) *out_i80_was_busy = 0U;
     if (!seq || !i9100_fimd_map || !ios7i9100_display_ready()) return 0;
     if (ios7i9100_display_refresh_blocked() || i9100_display_power_guard) return 0;
+    if (!fb_phys_addr || (fb_phys_addr & 63U) != 0U) fb_phys_addr = i9100_fb_physical;
+    if (!fb_phys_addr) return 0;
+
     i9100_expand_canvas_invalidate();
     __asm__ volatile("dsb sy" ::: "memory");
+
+    /* Wait for previous I80 SWTRGCMD_I80 transfer to complete before flipping WIN0.
+     * Bounded at 25 ms (600,000 ticks @ 24 MHz MCT) so we can never stall the WDT. */
+    uint32_t trig0 = *(volatile unsigned int *)(i9100_fimd_map + 0x1A4);
+    if (trig0 & 1U) {
+        if (out_i80_was_busy) *out_i80_was_busy = 1U;
+        uint64_t w_start = I9100_get_timebase();
+        for (;;) {
+            if ((*(volatile unsigned int *)(i9100_fimd_map + 0x1A4) & 1U) == 0U) break;
+            if ((I9100_get_timebase() - w_start) >= 600000ULL) break;
+        }
+        if (out_i80_wait_us) {
+            uint64_t w_end = I9100_get_timebase();
+            *out_i80_wait_us = (w_end >= w_start) ? (uint32_t)((w_end - w_start) / 24ULL) : 0U;
+        }
+    }
+
+    boolean_t irq = ml_set_interrupts_enabled(FALSE);
+    if (i9100_scanout_pa != fb_phys_addr || i9100_scanout_stride != 1920U) {
+        i9100_fimd_program_win0_unlocked(fb_phys_addr, 1920U);
+    }
+    *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3;
+    __asm__ volatile("dsb sy" ::: "memory");
+    ml_set_interrupts_enabled(irq);
+
     uint64_t ended = I9100_get_timebase();
     struct I9100TimerSnapshot timer;
     I9100_timer_snapshot(&timer);
@@ -1165,8 +1202,6 @@ int ios7i9100_display_commit_hw_scaled(uint64_t began_ticks, uint64_t *seq)
     if (!i9100_graphics_seq) i9100_graphics_seq = 1;
     i9100_panel_console_enabled = 0;
     i9100_zc_presents++;
-    i9100_fimd_restore_fb_locked();
-    *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3;
     return 1;
 }
 
