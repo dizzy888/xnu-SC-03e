@@ -60,6 +60,8 @@ class IOS7I9100Mali : public IOService {
  bool v2BoScanoutNc[I9100_MALI_MAX_BOS];
  uint32_t v2BoImportRefs[I9100_MALI_MAX_BOS];
  uint32_t v2BoTexOffsets[I9100_MALI_MAX_BOS];
+ IOMemoryDescriptor *v2BoSrcDescs[I9100_MALI_MAX_BOS];
+ uint32_t v2BoSrcCopyBytes[I9100_MALI_MAX_BOS];
  uint32_t v2NextGpuVa;
  bool v2FimdFbMapped;
  uint32_t v2FimdFbPa[2];
@@ -138,6 +140,8 @@ bool IOS7I9100Mali::init(void)
  bzero(v2BoScanoutNc,sizeof(v2BoScanoutNc));
  bzero(v2BoImportRefs,sizeof(v2BoImportRefs));
  bzero(v2BoTexOffsets,sizeof(v2BoTexOffsets));
+ bzero(v2BoSrcDescs,sizeof(v2BoSrcDescs));
+ bzero(v2BoSrcCopyBytes,sizeof(v2BoSrcCopyBytes));
  submitLock=IOLockAlloc();return submitLock!=0;
 }
 uint32_t IOS7I9100Mali::read(void *cookie,unsigned region,unsigned offset)
@@ -253,6 +257,12 @@ void IOS7I9100Mali::reapDeadV2BoSlotsLocked(void)
     v2BoDescs[i]->release();
     v2BoDescs[i]=0;
    }
+   if(v2BoSrcDescs[i]){
+    v2BoSrcDescs[i]->complete(kIODirectionInOut);
+    v2BoSrcDescs[i]->release();
+    v2BoSrcDescs[i]=0;
+   }
+   v2BoSrcCopyBytes[i]=0;
    v2BoHandles[i]=0;v2BoWidths[i]=0;v2BoHeights[i]=0;
    v2BoStrides[i]=0;v2BoPhys[i]=0;v2BoGpuVas[i]=0;
    v2BoTexOffsets[i]=0;
@@ -644,6 +654,12 @@ void IOS7I9100Mali::handleClientClose(void)
       v2BoDescs[i]->release();
       v2BoDescs[i]=0;
      }
+     if(v2BoSrcDescs[i]){
+      v2BoSrcDescs[i]->complete(kIODirectionInOut);
+      v2BoSrcDescs[i]->release();
+      v2BoSrcDescs[i]=0;
+     }
+     v2BoSrcCopyBytes[i]=0;
      v2BoHandles[i]=0;v2BoWidths[i]=0;v2BoHeights[i]=0;
      v2BoStrides[i]=0;v2BoPhys[i]=0;v2BoGpuVas[i]=0;
      v2BoSurfaceIds[i]=0;v2BoAllocBytes[i]=0;
@@ -666,6 +682,12 @@ void IOS7I9100Mali::free(void)
     v2BoDescs[i]->release();
     v2BoDescs[i]=0;
    }
+   if(v2BoSrcDescs[i]){
+    v2BoSrcDescs[i]->complete(kIODirectionInOut);
+    v2BoSrcDescs[i]->release();
+    v2BoSrcDescs[i]=0;
+   }
+   v2BoSrcCopyBytes[i]=0;
    v2BoImported[i]=false;v2BoHandles[i]=0;v2BoSurfaceIds[i]=0;v2BoImportRefs[i]=0;v2BoTexOffsets[i]=0;
   }
   if(v2CmdArena){
@@ -792,6 +814,7 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
   v2BoSurfaceIds[slot]=0U;v2BoAllocBytes[slot]=allocBytes;
   v2BoImported[slot]=false;v2BoScanoutNc[slot]=false;
   v2BoImportRefs[slot]=1U;v2BoTexOffsets[slot]=0U;
+  v2BoSrcDescs[slot]=0;v2BoSrcCopyBytes[slot]=0U;
   rep->status=I9100_MALI_V2_OK;rep->bo_handle=handle;
   i9100_mali_gl_shim_diag.bo_create_ok++;
   rep->stride=req->stride;rep->size_bytes=allocBytes;
@@ -925,6 +948,8 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
    * IOSurface begins at a sub-64B intra-page offset (e.g. 0x10/0x20/0x30 from
    * 16B-aligned malloc), stage a 64B-aligned copy so every row starts at byte 0
    * with zero horizontal shift or right-edge wrap. 64B-aligned offsets stay zero-copy! */
+  IOMemoryDescriptor *origSrcDesc=0;
+  uint32_t origCopyBytes=0U;
   if(inPageOff!=0U && !markScanoutNc && (inPageOff&63U)!=0U &&
      targetResolvedBytes>0ULL && targetResolvedBytes<=(uint64_t)kMaxImportPages*I9100_MALI_PAGE_SIZE){
    uint32_t copyBytes=(uint32_t)targetResolvedBytes;
@@ -958,10 +983,10 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
      swOff+=(IOByteCount)nSeg*I9100_MALI_PAGE_SIZE;
     }
     if(swOk && spIdx==stgPages){
-     if(retainedDesc){
-      ((IOMemoryDescriptor *)retainedDesc)->complete(kIODirectionInOut);
-      ((IOMemoryDescriptor *)retainedDesc)->release();
-     }
+     /* Wave 123C: Retain original IOSurface descriptor so dynamic CPU-updated
+      * non-64B userBuffers (e.g. Lockscreen 'slide to unlock' glint) refresh live! */
+     origSrcDesc=(IOMemoryDescriptor *)retainedDesc;
+     origCopyBytes=copyBytes;
      retainedDesc=stgDesc;
      pageCount=stgPages;
      allocBytes=stgBytes;
@@ -988,9 +1013,15 @@ IOReturn IOS7I9100Mali::handleV2BoOp(const i9100_mali_v2_bo_req_t *req,i9100_mal
     ((IOMemoryDescriptor *)retainedDesc)->complete(kIODirectionInOut);
     ((IOMemoryDescriptor *)retainedDesc)->release();
    }
+   if(origSrcDesc){
+    origSrcDesc->complete(kIODirectionInOut);
+    origSrcDesc->release();
+   }
    rep->status=I9100_MALI_V2_ERR_HW_FAIL;i9100_mali_gl_shim_diag.bo_import_last_err=rep->status;IOLockUnlock(submitLock);return kIOReturnSuccess;
   }
   v2BoDescs[slot]=(IOBufferMemoryDescriptor *)retainedDesc;
+  v2BoSrcDescs[slot]=origSrcDesc;
+  v2BoSrcCopyBytes[slot]=origCopyBytes;
   v2BoHandles[slot]=handle;
   v2BoWidths[slot]=targetW;v2BoHeights[slot]=targetH;
   v2BoStrides[slot]=targetStride;v2BoPhys[slot]=basePagePa;v2BoGpuVas[slot]=gpuVa;
@@ -1218,13 +1249,19 @@ IOReturn IOS7I9100Mali::handleV2Submit(const i9100_mali_v2_submit_req_t *req,i91
    if(!v2BoScanoutNc[s] && s>=0 && (unsigned)s<I9100_MALI_MAX_BOS &&
       !(cleanedSlotMask[(unsigned)s>>6]&(1ULL<<((unsigned)s&63U)))){
     cleanedSlotMask[(unsigned)s>>6]|=(1ULL<<((unsigned)s&63U));
-    uint32_t pages=v2BoAllocBytes[s]/I9100_MALI_PAGE_SIZE;
-    for(uint32_t p=0;p<pages;p++){
-     uint32_t pagePa=0;
-     if(i9100_mali_vm_translate(&v2Vm,v2BoGpuVas[s]+p*I9100_MALI_PAGE_SIZE,&pagePa,0)==I9100_MALI_OK){
-      vm_offset_t kva=ml_static_ptovirt((vm_offset_t)pagePa);
-      if(kva)
-       clean_dcache_region(kva,I9100_MALI_PAGE_SIZE);
+    if(v2BoSrcCopyBytes[s]>0U && v2BoDescs[s] && v2BoSrcDescs[s] && v2BoDescs[s]->getBytesNoCopy()){
+     void *stgDst=v2BoDescs[s]->getBytesNoCopy();
+     (void)v2BoSrcDescs[s]->readBytes(0,stgDst,v2BoSrcCopyBytes[s]);
+     clean_dcache_region((vm_offset_t)stgDst,v2BoSrcCopyBytes[s]);
+    }else{
+     uint32_t pages=v2BoAllocBytes[s]/I9100_MALI_PAGE_SIZE;
+     for(uint32_t p=0;p<pages;p++){
+      uint32_t pagePa=0;
+      if(i9100_mali_vm_translate(&v2Vm,v2BoGpuVas[s]+p*I9100_MALI_PAGE_SIZE,&pagePa,0)==I9100_MALI_OK){
+       vm_offset_t kva=ml_static_ptovirt((vm_offset_t)pagePa);
+       if(kva)
+        clean_dcache_region(kva,I9100_MALI_PAGE_SIZE);
+      }
      }
     }
    }
