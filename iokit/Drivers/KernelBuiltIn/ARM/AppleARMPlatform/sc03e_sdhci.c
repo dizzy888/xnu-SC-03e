@@ -107,8 +107,8 @@ static int clock_rate(struct sc03e_sd_card *c, int slow)
 {
     int rc;
     wh(c, 0x2c, 0); /* stop SDCLK before changing the external divider */
-    /* mmc2 only: 24MHz/(4*16)=375kHz init, 24MHz/(2*1)=12MHz reads. */
-    update(c, SC03E_SD_CMU, 0x548, 0xff0f, slow ? 0x0f03 : 0x0001);
+    /* mmc2 only: 24MHz/(4*16)=375kHz init; 24MHz/(1*1)=24MHz fast reads (12MHz fallback when slow==2). */
+    update(c, SC03E_SD_CMU, 0x548, 0xff0f, slow == 1 ? 0x0f03 : (slow == 2 ? 0x0001 : 0x0000));
     rc = wait32(c, SC03E_SD_CMU, 0x648, 0x101, 0);
     if (rc) return fail(c, rc);
     delay(c, 1000);
@@ -121,10 +121,82 @@ static int clock_rate(struct sc03e_sd_card *c, int slow)
     return SC03E_SD_OK;
 }
 
+static void reset_dat_cmd(struct sc03e_sd_card *c)
+{
+    wb(c, 0x2f, 0x06); /* SW_RESET_CMD | SW_RESET_DAT */
+    (void)wait16(c, 0x2e, 0x0600, 0);
+    wh(c, INTSTS, 0xffff);
+    wh(c, ERRSTS, 0xffff);
+}
+
+static void read_fifo_512(struct sc03e_sd_card *c, uint8_t *out)
+{
+    uint32_t word;
+    if (((uintptr_t)out & 3U) == 0U) {
+        uint32_t *dst = (uint32_t *)out;
+        for (word = 0; word < 128U; word += 4U) {
+            dst[word]     = rd(c, SC03E_SD_HOST, 0x20);
+            dst[word + 1] = rd(c, SC03E_SD_HOST, 0x20);
+            dst[word + 2] = rd(c, SC03E_SD_HOST, 0x20);
+            dst[word + 3] = rd(c, SC03E_SD_HOST, 0x20);
+        }
+    } else {
+        for (word = 0; word < 128U; word++) {
+            uint32_t v = rd(c, SC03E_SD_HOST, 0x20);
+            *out++ = (uint8_t)v;
+            *out++ = (uint8_t)(v >> 8);
+            *out++ = (uint8_t)(v >> 16);
+            *out++ = (uint8_t)(v >> 24);
+        }
+    }
+}
+
+static int read_single(struct sc03e_sd_card *c, uint32_t lba, uint8_t *out)
+{
+    int rc;
+    c->stage = "CMD17";
+    rc = wait32(c, SC03E_SD_HOST, PRESENT, 3, 0);
+    if (rc) return fail(c, rc);
+    wh(c, 0x04, 512);
+    wh(c, 0x06, 1);
+    wh(c, 0x0c, 0x12); /* READ | BLKCNT_EN */
+    rc = r1(c, 17, lba, RESP48 | 0x20);
+    if (rc) return rc;
+    rc = event(c, READ_READY);
+    if (rc) return rc;
+    read_fifo_512(c, out);
+    rc = event(c, DATA_DONE);
+    if (rc) return rc;
+    return SC03E_SD_OK;
+}
+
+static int read_multi(struct sc03e_sd_card *c, uint32_t lba, uint8_t *out, uint32_t count)
+{
+    uint32_t i;
+    int rc;
+    c->stage = "CMD18";
+    rc = wait32(c, SC03E_SD_HOST, PRESENT, 3, 0);
+    if (rc) return fail(c, rc);
+    wh(c, 0x04, 512U | (7U << 12));
+    wh(c, 0x06, (uint16_t)count);
+    wh(c, 0x0c, 0x36); /* READ | MULTI | BLKCNT_EN | AUTO_CMD12 */
+    rc = r1(c, 18, lba, RESP48 | 0x20);
+    if (rc) return rc;
+    for (i = 0; i < count; i++) {
+        rc = event(c, READ_READY);
+        if (rc) return rc;
+        read_fifo_512(c, out + i * 512U);
+    }
+    rc = event(c, DATA_DONE);
+    if (rc) return rc;
+    return SC03E_SD_OK;
+}
+
 int sc03e_sd_probe(struct sc03e_sd_card *c)
 {
     unsigned n;
     int rc;
+    uint8_t probe_sec[512];
     c->ready = 0;
     c->sectors = 0;
     c->commands = 0;
@@ -143,10 +215,10 @@ int sc03e_sd_probe(struct sc03e_sd_card *c)
     wh(c, 0x2c, 0);
     update(c, SC03E_SD_CMU, 0x240, 0xf00, 0x100); /* xusbxti */
     update(c, SC03E_SD_CMU, 0x340, 1U << 8, 1U << 8);
-    /* CLK=K2.0 CMD=K2.1 DAT0=K2.3, leave other pins intact. */
-    update(c, SC03E_SD_GPIO, 0x080, 0xf0ff, 0x2022);
-    update(c, SC03E_SD_GPIO, 0x088, 0x00cf, 0);
-    update(c, SC03E_SD_GPIO, 0x08c, 0x00cf, 0x00cf);
+    /* CLK=K2.0 CMD=K2.1 DAT0..3=K2.3..6 (leave K2.2 and K2.7 intact). */
+    update(c, SC03E_SD_GPIO, 0x080, 0x0ffff0ffU, 0x02222022U);
+    update(c, SC03E_SD_GPIO, 0x088, 0x3fcfU, 0x3fc0U); /* pull-up on DAT0..3 */
+    update(c, SC03E_SD_GPIO, 0x08c, 0x3fcfU, 0x3fcfU); /* max drive */
     update(c, SC03E_SD_GPIO, 0xc60, 0x000f0000, 0);
     update(c, SC03E_SD_GPIO, 0xc68, 0x00000300, 0);
     /* Samsung cfg_card at low speed: busy conflict mask and RX feedback. */
@@ -192,8 +264,31 @@ int sc03e_sd_probe(struct sc03e_sd_card *c)
     rc = r1(c, 7, c->rca, RESP_BUSY); if (rc) return rc;
     rc = wait32(c, SC03E_SD_HOST, PRESENT, 1U << 20, 1U << 20);
     if (rc) return fail(c, rc);
-    c->stage = "read-clock";
-    rc = clock_rate(c, 0); if (rc) return rc;
+    /* Upgrade to 4-bit bus width + 24 MHz and self-verify sector 0; fall back
+     * cleanly to 1-bit 12 MHz if the card/wiring rejects 4-bit or 24 MHz. */
+    c->stage = "ACMD6-4bit";
+    if (r1(c, 55, c->rca, RESP48) == SC03E_SD_OK &&
+        r1(c, 6, 2U, RESP48) == SC03E_SD_OK) {
+        wb(c, 0x28, 0x02); /* 4-bit PIO */
+        rc = clock_rate(c, 0); /* 24 MHz */
+        if (rc != SC03E_SD_OK || read_single(c, 0, probe_sec) != SC03E_SD_OK) {
+            reset_dat_cmd(c);
+            rc = clock_rate(c, 2); /* 12 MHz 4-bit */
+            if (rc != SC03E_SD_OK || read_single(c, 0, probe_sec) != SC03E_SD_OK) {
+                reset_dat_cmd(c);
+                (void)r1(c, 55, c->rca, RESP48);
+                (void)r1(c, 6, 0U, RESP48);
+                wb(c, 0x28, 0x00); /* 1-bit fallback */
+                rc = clock_rate(c, 2);
+                if (rc) return rc;
+            }
+        }
+    } else {
+        reset_dat_cmd(c);
+        c->stage = "read-clock";
+        rc = clock_rate(c, 2);
+        if (rc) return rc;
+    }
     c->stage = "ready";
     c->ready = 1;
     return SC03E_SD_OK;
@@ -201,26 +296,27 @@ int sc03e_sd_probe(struct sc03e_sd_card *c)
 
 int sc03e_sd_read(struct sc03e_sd_card *c, uint64_t lba, uint8_t *out, uint32_t count)
 {
-    uint32_t block, word;
+    uint32_t block;
     int rc;
     if (!c || !c->ready || !out || !count || lba >= c->sectors ||
         count > c->sectors - lba || lba > 0xffffffffULL ||
         count - 1 > 0xffffffffULL - lba) return SC03E_SD_RANGE;
     if (rd(c, SC03E_SD_GPIO, 0xc64) & 0x10) return fail(c, SC03E_SD_NOCARD);
-    /* CMD17 deliberately avoids Auto CMD12 and partial multiblock state.
-     * DMA is never enabled; unaligned caller buffers are supported. */
-    for (block = 0; block < count; block++) {
-        c->stage = "CMD17";
-        wh(c, 0x04, 512); wh(c, 0x06, 1); wh(c, 0x0c, 0x12);
-        rc = r1(c, 17, (uint32_t)(lba + block), RESP48 | 0x20);
-        if (rc) return rc;
-        rc = event(c, READ_READY); if (rc) return rc;
-        for (word = 0; word < 128; word++) {
-            uint32_t v = rd(c, SC03E_SD_HOST, 0x20);
-            *out++ = (uint8_t)v; *out++ = (uint8_t)(v >> 8);
-            *out++ = (uint8_t)(v >> 16); *out++ = (uint8_t)(v >> 24);
+    if (count > 1U && count <= 65535U) {
+        rc = read_multi(c, (uint32_t)lba, out, count);
+        if (rc == SC03E_SD_OK) {
+            c->stage = "ready";
+            return SC03E_SD_OK;
         }
-        rc = event(c, DATA_DONE); if (rc) return rc;
+        /* Transparent recovery + sector-by-sector CMD17 fallback. */
+        reset_dat_cmd(c);
+        (void)command(c, 12, 0, RESP_BUSY);
+        reset_dat_cmd(c);
+        c->ready = 1;
+    }
+    for (block = 0; block < count; block++) {
+        rc = read_single(c, (uint32_t)(lba + block), out + block * 512U);
+        if (rc) return rc;
     }
     c->stage = "ready";
     return SC03E_SD_OK;

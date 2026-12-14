@@ -92,6 +92,7 @@
 #include <pexpert/pexpert.h>
 #include "ios7lab_iokit_wire.h"
 #include "ios7lab_named_map_wire.h"
+#include "ios7lab_read_wire.h"
 #include "ios7lab_remap_wire.h"
 #endif
 
@@ -342,6 +343,7 @@ ipc_kobject_server(
     int lab_context64 = 0;
     int lab_named_map64 = 0;
     int lab_remap64 = 0;
+    int lab_vm_read64 = 0;
 #endif
 
 	/*
@@ -379,6 +381,10 @@ ipc_kobject_server(
         lab_remap64 = ios7lab_remap_request32((unsigned char *)request->ikm_header,
                                             request->ikm_header->msgh_size);
         if (lab_remap64) reply_size += 4;
+    }
+    if (ptr && request->ikm_header->msgh_id == 4804) {
+        lab_vm_read64 = ios7lab_vm_read_request32((unsigned char *)request->ikm_header,
+                                                  request->ikm_header->msgh_size);
     }
     if (ptr && request->ikm_header->msgh_id == 4811) {
         lab_named_map64 = ios7lab_named_map_request32((unsigned char *)request->ikm_header,
@@ -458,6 +464,13 @@ ipc_kobject_server(
 	    if (ptr) {	
 		(*ptr->routine)(request->ikm_header, reply->ikm_header);
 #if IOS7_COMPAT_PLATFORM
+        if (lab_vm_read64) {
+            static unsigned int vm_read_logs = 0;
+            if (vm_read_logs++ < 16)
+                printf("IOS7LAB vm_read64 result=%d reply_bytes=%u\n",
+                       ((mig_reply_error_t *)reply->ikm_header)->RetCode,
+                       reply->ikm_header->msgh_size);
+        }
         if (lab_remap64) {
             static unsigned int remap_logs = 0;
             /* Preserve actual status and original success/error right cleanup. */

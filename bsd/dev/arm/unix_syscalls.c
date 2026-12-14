@@ -902,6 +902,18 @@ void unix_syscall(arm_saved_state_t * state)
             &uthread->uu_rval[0]);
     } else
 #endif
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (code >= NUM_SYSENT) {
+        /* iOS 7.1.2 (XNU 2422) syscalls >= 440 (memorystatus_control,
+         * proc_rlimit_control, connectx, memorystatus_get_level, etc.):
+         * return ENOSYS cleanly instead of killing the process with SIGSYS. */
+        static unsigned int sc03e_nosys_logs = 0;
+        if (sc03e_nosys_logs++ < 32)
+            printf("SC03E nosys->ENOSYS pid=%d[%s] code=%u\n",
+                   p->p_pid, p->p_comm, code);
+        error = ENOSYS;
+    } else
+#endif
     error = (*(callp->sy_call)) (p, (void *) uthread->uu_arg, &(uthread->uu_rval[0]));
 #if BOARD_CONFIG_EXYNOS4210_I9100
     i9100_vm_leave(i9100_vm_sequence,p->p_pid,(unsigned)(uintptr_t)current_thread(),

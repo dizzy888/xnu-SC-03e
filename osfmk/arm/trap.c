@@ -1148,6 +1148,21 @@ void sleh_undef(arm_saved_state_t * state)
          * dyld's faulting one. I really just need to redo all of the VFP detection
          * code, which will happen one day... I just hate myself for this.
          */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        if (!thread->machine.vfp_enable && instruction != 0xfedeffe7) {
+            /*
+             * Lazy VFP/NEON enable: only retry once when VFP was disabled.
+             * If VFP is already enabled, this is a real undefined instruction
+             * (such as Thumb2 udf #254 / __builtin_trap) and must deliver
+             * EXC_BAD_INSTRUCTION instead of spinning at 100% CPU forever.
+             */
+            thread->machine.vfp_dirty = 0;
+            vfp_enable_exception(TRUE);
+            vfp_context_load(&thread->machine.vfp_regs);
+            thread->machine.vfp_enable = TRUE;
+            return;
+        }
+#else
         if(instruction != 0xfedeffe7)
         {
             /*
@@ -1167,6 +1182,7 @@ void sleh_undef(arm_saved_state_t * state)
             }
             return;
         }
+#endif
 
 
 /* IOS7LEO_DYLD_BEGIN */

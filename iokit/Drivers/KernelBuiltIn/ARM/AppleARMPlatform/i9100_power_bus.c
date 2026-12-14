@@ -80,7 +80,7 @@ static int transfer(struct i9100_power_hw *hw,unsigned fuel,unsigned slave,unsig
 {
  if(!hw || !data || reg>255 || !count ||
     (count>2 && !(count==7 && !fuel && slave==0x06U && reg==0x10U && !writing)) ||
-    (fuel && writing) || slave>127)return 0;
+    (fuel == 1U && writing) || slave>127)return 0;
  I9_POWER_READY(hw,return 0);
  struct i9100_power_bus_ticket shared={0};
  if(!i9100_power_bus_enter(fuel==1U?1U:0U,&shared))return 0;

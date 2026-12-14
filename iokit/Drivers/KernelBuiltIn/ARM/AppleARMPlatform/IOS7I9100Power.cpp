@@ -306,7 +306,7 @@ bool IOS7I9100Power::start(IOService *provider)
   if(ok24) (void)i9100_sc03e_max77686_write(&hw,0x57,0xd4U); /* 1.8V ON */
   (void)i9100_sc03e_max77686_read(&hw,0x56,&l23a);
   (void)i9100_sc03e_max77686_read(&hw,0x57,&l24a);
-  if(ok23 || ok24) IODelay(80000);
+  if(ok23 || ok24) IODelay(150000);
   IOLog("SC03E TSP LDO: LDO23 %02x->%02x LDO24 %02x->%02x (ok=%d/%d)\n",l23,l23a,l24,l24a,ok23,ok24);
  }
  IOLog("I9100 POWER rev=%u controller=MAX77693+MAX17047 init=%d (SC-03E read-only telemetry)\n",

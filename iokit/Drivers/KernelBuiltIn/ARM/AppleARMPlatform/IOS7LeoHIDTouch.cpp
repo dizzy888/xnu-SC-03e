@@ -266,7 +266,11 @@ bool IOHIDEventService::init(OSDictionary *dictionary)
   int enabled=0,control=0;
   PE_parse_boot_argn("i9100inputtest",&enabled,sizeof(enabled));
   PE_parse_boot_argn("i9100control",&control,sizeof(control));
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+  i9100_input_test[0]=enabled==1 && control==1;
+#else
   i9100_input_test[0]=enabled==1 && control==1 && ios6Wire;
+#endif
   i9100_input_test[1]=i9100_input_test[0]?1U:0U;
  }
  i9100_home_reset(&homeState);bzero(&lastHomePacket,sizeof(lastHomePacket));lastHomeValid=false;
@@ -516,9 +520,11 @@ bool IOHIDEventService::start(IOService *provider)
   (unsigned)touchState.message_address,(unsigned)touchState.message_size,(unsigned)touchState.touch_address,
   (unsigned)touchState.first_report,(unsigned)(touchState.report_count?touchState.first_report+touchState.report_count-1U:0));
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
- IOLog("SC03E TOUCH range=%ux%u orient=%u drop=%u,%u; physical720x1280\n",
+ IOLog("SC03E TOUCH range=%ux%u orient=%u drop=%u,%u; physical720x1280 GPA1=%08x/%08x/%08x GPM2=%08x/%08x\n",
   (unsigned)touchState.x_max,(unsigned)touchState.y_max,(unsigned)touchState.orientation,
-  (unsigned)touchState.x_drop,(unsigned)touchState.y_drop);
+  (unsigned)touchState.x_drop,(unsigned)touchState.y_drop,
+  (unsigned)readRegister(this,0,0x20U),(unsigned)readRegister(this,0,0x24U),(unsigned)readRegister(this,0,0x28U),
+  (unsigned)readRegister(this,1,0x2a0U),(unsigned)readRegister(this,1,0x2a4U));
 #else
  IOLog("I9100 TOUCH range=%ux%u orient=%u drop=%u,%u; physical480x800\n",
   (unsigned)touchState.x_max,(unsigned)touchState.y_max,(unsigned)touchState.orientation,

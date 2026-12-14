@@ -191,7 +191,7 @@ static const int cs_enforcement_disable=1;
 void
 vm_fault_init(void)
 {
-#if !SECURE_KERNEL
+#if !SECURE_KERNEL || defined(BOARD_CONFIG_EXYNOS4412_SC03E)
 #if CONFIG_ENFORCE_SIGNED_CODE
 	PE_parse_boot_argn("cs_enforcement_disable", &cs_enforcement_disable, 
 			   sizeof (cs_enforcement_disable));

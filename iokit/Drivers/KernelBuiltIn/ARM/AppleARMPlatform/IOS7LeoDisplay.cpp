@@ -510,10 +510,17 @@ static uint32_t offscreenPixelBytes = 1536000U;
 static bool ios7leo_memory_room(uint32_t additional)
 {
  uint64_t managed=sane_size>>12,freePages=vm_page_free_count;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ uint64_t guard=(managed>>5)+(uint64_t)vm_page_free_reserved+vm_page_free_target;
+ uint64_t pages=((uint64_t)primaryBytes+4096U+offscreenHeapBytes+additional+65536U+4095U)>>12;
+ return managed && pages<=(managed>>2) && freePages>=guard &&
+  ((uint64_t)additional+4095U)/4096U<=(freePages-guard)/2U;
+#else
  uint64_t guard=(managed>>2)+(uint64_t)vm_page_free_reserved+vm_page_free_target;
  uint64_t pages=((uint64_t)primaryBytes+4096U+offscreenHeapBytes+additional+65536U+4095U)>>12;
  return managed && pages<=(managed>>3) && freePages>=guard &&
   ((uint64_t)additional+4095U)/4096U<=(freePages-guard)/2U;
+#endif
 }
 
 #if !defined(BOARD_CONFIG_EXYNOS4210_I9100)
@@ -553,6 +560,21 @@ static bool ios7lab_surface_xml_geometry(const void *bytes, unsigned length,
     OSObject *root = OSUnserializeXML(xml);
     OSDictionary *dict = OSDynamicCast(OSDictionary, root);
     bool valid = false;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (dict && !dict->getObject("IOSurfacePlaneInfo")) {
+        IOS7LabSimpleSurfaceRequest input = {0,0,0,0,0,0,0,0};
+        if (ios7lab_surface_number(dict, "IOSurfaceWidth", &input.width) &&
+            ios7lab_surface_number(dict, "IOSurfaceHeight", &input.height)) {
+            if (!ios7lab_surface_number(dict, "IOSurfacePixelFormat", &input.pixelFormat))
+                input.pixelFormat = 0x42475241U;
+            if (!ios7lab_surface_number(dict, "IOSurfaceBytesPerElement", &input.bytesPerElement))
+                input.bytesPerElement = 4U;
+            (void)ios7lab_surface_number(dict, "IOSurfaceBytesPerRow", &input.bytesPerRow);
+            (void)ios7lab_surface_number(dict, "IOSurfaceAllocSize", &input.allocationSize);
+            valid = ios7lab_surface_geometry(&input, geometry);
+        }
+    }
+#else
     if (dict && dict->getCount() == 9) {
         IOS7LabSimpleSurfaceRequest input = {0,0,0,0,0,0,0,0};
         uint32_t cache = 0;
@@ -568,6 +590,7 @@ static bool ios7lab_surface_xml_geometry(const void *bytes, unsigned length,
             ios7lab_surface_number(dict, "IOSurfaceCacheMode", &cache) && cache == 0x400 &&
             ios7lab_surface_geometry(&input, geometry);
     }
+#endif
     if (root) root->release();
     return valid;
 }
@@ -1008,7 +1031,11 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
         IOMemoryMap *kernelControl = control ? control->map(kIOMapCopybackCache) : 0;
         if (!pixels || !control || !kernelPixels || !kernelControl ||
             !kernelPixels->getAddress() || !kernelControl->getAddress() ||
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+            (uint64_t)vm_page_free_count < (sane_size>>17)+(uint64_t)vm_page_free_reserved+vm_page_free_target) {
+#else
             (uint64_t)vm_page_free_count < (sane_size>>14)+(uint64_t)vm_page_free_reserved+vm_page_free_target) {
+#endif
             if (kernelPixels) kernelPixels->release();
             if (kernelControl) kernelControl->release();
             if (pixels) {
@@ -1948,6 +1975,15 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
                 originalLayout = false;
             }
         } else {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+            if (surface == 0 &&
+                ((words[67] == 1U && words[68] == 1U) ||
+                 (words[67] == 0x80000007U && words[68] == 0x80000007U)) &&
+                words[13] == 0 && words[14] == 0 &&
+                words[53] == 0 && words[54] == 0) {
+                ios6NoopCommit = true;
+            } else
+#endif
             originalLayout = ios7lab_fullframe_scanout_layout(words, surface,
                 &metadataReason, &metadataMismatch);
         }
@@ -2709,7 +2745,12 @@ void ios7leo_register_display(IOService *platform)
     uint64_t guard=(managed>>2)+(uint64_t)vm_page_free_reserved+vm_page_free_target;
     if(freePages<=guard)return;
     uint64_t budget=(managed>>3)*4096U,available=((freePages-guard)/2U)*4096U;
-    if(budget>available)budget=available;if(budget>16U*1024U*1024U)budget=16U*1024U*1024U;
+    if(budget>available)budget=available;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if(budget>48U*1024U*1024U)budget=48U*1024U*1024U;
+#else
+    if(budget>16U*1024U*1024U)budget=16U*1024U*1024U;
+#endif
     displayBudget=(uint32_t)budget;
     if(displayBudget<offscreenPixelBytes+4096U+65536U || !ios7lab_primary_ready())return;
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)

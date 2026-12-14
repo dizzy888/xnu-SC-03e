@@ -561,6 +561,81 @@ static void i9100_render_boundary_record(const char *stage,int id,
     OSMemoryBarrier();row[1]=phase;
 }
 #endif
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern volatile uint32_t i9100_respawn_guard_diag[16];
+static ipc_port_t sc03e_dead_launchd_ports[8];
+
+static int
+sc03e_is_dead_launchd_port(ipc_port_t port)
+{
+    if (!IP_VALID(port))
+        return 0;
+    for (int i = 0; i < 8; i++) {
+        if (sc03e_dead_launchd_ports[i] == port)
+            return 1;
+    }
+    return 0;
+}
+
+static void
+sc03e_mark_dead_launchd_port(ipc_port_t port)
+{
+    if (!IP_VALID(port) || sc03e_is_dead_launchd_port(port))
+        return;
+    for (int i = 0; i < 8; i++) {
+        if (sc03e_dead_launchd_ports[i] == IP_NULL) {
+            sc03e_dead_launchd_ports[i] = port;
+            return;
+        }
+    }
+}
+
+static int
+sc03e_port_held_by_launchd(ipc_port_t start, int *out_in_transit, uint32_t *out_msgcount, ipc_port_t *out_root)
+{
+    ipc_port_t cur = start;
+    ipc_port_t ref_port = IP_NULL;
+    ipc_port_t root = IP_NULL;
+    int held = 0, transit = 0;
+    uint32_t msgcnt = 0;
+    for (int hop = 0; hop < 4 && IP_VALID(cur); hop++) {
+        ipc_port_t next = IP_NULL;
+        ip_lock(cur);
+        if (!ip_active(cur)) {
+            ip_unlock(cur);
+            break;
+        }
+        if (cur->ip_receiver_name != MACH_PORT_NULL) {
+            if (cur->ip_receiver && cur->ip_receiver->is_task) {
+                void *bsd = get_bsdtask_info(cur->ip_receiver->is_task);
+                if (bsd && proc_pid((struct proc *)bsd) == 1) {
+                    held = 1;
+                    transit = (hop > 0);
+                    msgcnt = cur->ip_messages.imq_msgcount;
+                    root = cur;
+                }
+            }
+            ip_unlock(cur);
+            break;
+        }
+        next = cur->ip_destination;
+        if (IP_VALID(next))
+            ip_reference(next);
+        ip_unlock(cur);
+        if (ref_port != IP_NULL)
+            ip_release(ref_port);
+        ref_port = next;
+        cur = next;
+    }
+    if (ref_port != IP_NULL)
+        ip_release(ref_port);
+    if (out_in_transit) *out_in_transit = transit;
+    if (out_msgcount) *out_msgcount = msgcnt;
+    if (out_root) *out_root = root;
+    return held;
+}
+#endif
+
 static int ios7lab_boundary_trace(mach_msg_header_t *header)
 {
     int enabled = 0, kind;
@@ -1419,6 +1494,106 @@ mach_msg_overwrite_trap(
         i9100_ls_publish_sequence=i9100_ls_publish_record(2,kmsg,option,MACH_MSG_SUCCESS);
         i9100_ls_query_sequence=i9100_ls_query_kmsg(2,kmsg,option,MACH_MSG_SUCCESS);
         i9100_fig_rpc_sequence=i9100_fig_rpc_kmsg(2,kmsg,option,MACH_MSG_SUCCESS);
+#endif
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        /* When i9100launchdguard=1 throttles crashing hardware daemons
+         * (CommCenter, BTServer, mDNSResponder), launchd retains their Mach
+         * service ports without a server (and per-connection XPC/MIG ports
+         * sent to them remain in transit with ip_destination pointing to
+         * launchd's port). Bound MIG RPCs targeting those ports, and drop
+         * XPC ('w00t' / 0x10000000..0x30000000) sends from SpringBoard/Setup
+         * via ipc_kmsg_destroy() once proven stuck on launchd, caching the
+         * dead launchd port so subsequent 'w00t' handshakes never fill
+         * qlimit=5 and libxpc unblocks immediately via DEAD_NAME/SEND_ONCE. */
+        int sc03e_fail_xpc_dest = 0;
+        {
+            uint32_t mid = (uint32_t)kmsg->ikm_header->msgh_id;
+            int known_throttled =
+                (mid >= 0x1c2e00U && mid <= 0x1c2fffU) || /* CoreLocation -> locationd */
+                (mid >= 0x0fa300U && mid <= 0x0fa4ffU) || /* MobileBluetooth -> BTServer */
+                (mid >= 0x0007e0U && mid <= 0x0008ffU) || /* FigRPC (2020/2120) -> mediaserverd */
+                (mid >= 0x002400U && mid <= 0x0028ffU) || /* AudioToolbox / FigRPC (9393/10076) -> mediaserverd */
+                (mid >= 0x003800U && mid <= 0x003affU);   /* CoreMedia/Audio -> mediaserverd */
+            int general_daemon_rpc = (!known_throttled && mid >= 0x2000U && mid < 0x01000000U);
+            int is_xpc_msg = (mid == 0x10000000U || mid == 0x20000000U || mid == 0x30000000U);
+            int is_xpc_w00t = (mid == 0x77303074U);
+            if (known_throttled || general_daemon_rpc || is_xpc_msg || is_xpc_w00t) {
+                int guard_on = 0;
+                if (PE_parse_boot_argn("i9100launchdguard", &guard_on, sizeof(guard_on)) && guard_on == 1) {
+                    ipc_port_t dst = (ipc_port_t)kmsg->ikm_header->msgh_remote_port;
+                    ipc_port_t root_port = IP_NULL;
+                    int in_transit = 0;
+                    uint32_t msgcnt = 0;
+                    if (sc03e_port_held_by_launchd(dst, &in_transit, &msgcnt, &root_port)) {
+                        if (is_xpc_msg || is_xpc_w00t) {
+                            if (proc_selfpid() != 1 && i9100_respawn_guard_diag[12] > 0) {
+                                char caller[24] = {0};
+                                proc_name(proc_selfpid(), caller, sizeof(caller));
+                                if (!strcmp(caller, "SpringBoard") || !strcmp(caller, "Setup")) {
+                                    if (is_xpc_msg && in_transit) {
+                                        if (sc03e_is_dead_launchd_port(root_port) && msgcnt >= 1) {
+                                            sc03e_fail_xpc_dest = 1;
+                                        } else {
+                                            int still_stuck = 1;
+                                            for (int tries = 0; tries < 40; tries++) {
+                                                assert_wait_timeout((event_t)&i9100_respawn_guard_diag,
+                                                    THREAD_UNINT, 50, 1000 * NSEC_PER_USEC);
+                                                thread_block(THREAD_CONTINUE_NULL);
+                                                if (!sc03e_port_held_by_launchd(dst, &in_transit, &msgcnt, &root_port) || !in_transit) {
+                                                    still_stuck = 0;
+                                                    break;
+                                                }
+                                            }
+                                            if (still_stuck) {
+                                                sc03e_mark_dead_launchd_port(root_port);
+                                                sc03e_fail_xpc_dest = 1;
+                                            }
+                                        }
+                                    } else if (is_xpc_w00t && !in_transit) {
+                                        if (sc03e_is_dead_launchd_port(root_port) && msgcnt >= 1) {
+                                            sc03e_fail_xpc_dest = 1;
+                                        } else if (msgcnt >= 3) {
+                                            int still_full = 1;
+                                            for (int tries = 0; tries < 20; tries++) {
+                                                assert_wait_timeout((event_t)&i9100_respawn_guard_diag,
+                                                    THREAD_UNINT, 50, 1000 * NSEC_PER_USEC);
+                                                thread_block(THREAD_CONTINUE_NULL);
+                                                if (!sc03e_port_held_by_launchd(dst, &in_transit, &msgcnt, &root_port) || msgcnt < 3) {
+                                                    still_full = 0;
+                                                    break;
+                                                }
+                                            }
+                                            if (still_full) {
+                                                sc03e_mark_dead_launchd_port(root_port);
+                                                sc03e_fail_xpc_dest = 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (known_throttled || in_transit || msgcnt >= 2) {
+                            mach_msg_timeout_t cap = (known_throttled || in_transit) ? 20 : 100;
+                            if ((option & MACH_RCV_MSG) &&
+                                (!(option & MACH_RCV_TIMEOUT) || msg_timeout == 0 || msg_timeout > cap)) {
+                                option |= MACH_SEND_TIMEOUT | MACH_RCV_TIMEOUT;
+                                msg_timeout = cap;
+                            } else if (!(option & MACH_SEND_TIMEOUT) || msg_timeout == 0 || msg_timeout > cap) {
+                                option |= MACH_SEND_TIMEOUT;
+                                msg_timeout = cap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (sc03e_fail_xpc_dest) {
+            static uint32_t sc03e_xpc_drops;
+            if (sc03e_xpc_drops++ < 24)
+                printf("SC03E XPC-DROP pid=%d id=%x -> ipc_kmsg_destroy\n",
+                    proc_selfpid(), (unsigned)kmsg->ikm_header->msgh_id);
+            ipc_kmsg_destroy(kmsg);
+            mr = MACH_MSG_SUCCESS;
+        } else
 #endif
 		mr = ipc_kmsg_send(kmsg, option & MACH_SEND_TIMEOUT, msg_timeout);
 #if BOARD_CONFIG_EXYNOS4210_I9100

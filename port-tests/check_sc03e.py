@@ -126,9 +126,55 @@ def main():
     ])
     check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_power_bus.c", [
         "i9100_sc03e_max77686_read",
+        "fuel == 1U && writing",
         "0x0a0U",
         "0x1a0U",
         "0x2a0U",
+    ])
+    check_text("osfmk/vm/vm_fault.c", [
+        "defined(BOARD_CONFIG_EXYNOS4412_SC03E)",
+        'PE_parse_boot_argn("cs_enforcement_disable"',
+    ])
+    check_text("bsd/kern/kern_proc.c", [
+        "CS_OPS_STATUS",
+        "CS_OPS_CDHASH",
+    ])
+    check_text("bsd/kern/proc_info.c", [
+        "PROC_PIDUNIQIDENTIFIERINFO",
+        "PROC_PIDT_BSDINFOWITHUNIQID",
+    ])
+    check_text("osfmk/kern/ipc_kobject.c", [
+        "ios7lab_read_wire.h",
+    ])
+    check_text("osfmk/ipc/mach_msg.c", [
+        "0x1c2e00U",
+        "0x0fa300U",
+        "0x0007e0U",
+        "0x002400U",
+        "0x0028ffU",
+        "ip_destination",
+        "sc03e_port_held_by_launchd",
+        "sc03e_fail_xpc_dest",
+        "sc03e_dead_launchd_ports",
+        "0x77303074U",
+        "ipc_kmsg_destroy",
+    ])
+    check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LeoDisplay.cpp", [
+        "ios6NoopCommit = true;",
+        "surface == 0 &&",
+        "IOSurfacePlaneInfo",
+        "48U*1024U*1024U",
+    ])
+    check_text("bsd/dev/arm/unix_syscalls.c", [
+        "SC03E nosys->ENOSYS",
+        "code >= NUM_SYSENT",
+    ])
+    check_text("osfmk/arm/trap.c", [
+        "!thread->machine.vfp_enable && instruction != 0xfedeffe7",
+    ])
+    check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMPE.cpp", [
+        "iPhone3,3",
+        "N92AP",
     ])
     run_c_unit_test()
     print("PASS all xnu-SC03E host checks")

@@ -164,6 +164,17 @@ IOService *AppleARMPE::probe(IOService * provider, SInt32 * score)
 
 bool AppleARMPE::getMachineName(char *name, int maxLength)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* iOS 7.1.2 (11D257 / iPhone3,3) MobileGestalt classifies DeviceClass
+     * and ProductType from hw.machine. Native Samsung model strings yield
+     * NULL DeviceClass, crashing locationd/backupd/datamigrator/mediaserverd. */
+    int vmabi = 0;
+    if (PE_parse_boot_argn("ios7lab_vmabi", &vmabi, sizeof(vmabi)) && vmabi == 1) {
+        if (!name || maxLength < 1) return false;
+        strlcpy(name, "iPhone3,3", maxLength);
+        return true;
+    }
+#endif
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     /* Original iOS6 MobileGestalt classifies DeviceClass from hw.machine
      * using iPhone/iPod/iPad prefixes. The Samsung model falls through to
@@ -195,6 +206,17 @@ bool AppleARMPE::getMachineName(char *name, int maxLength)
 
 bool AppleARMPE::getModelName(char *name, int maxLength)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* iOS 7.1.2 (11D257) mediaserverd, SpringBoard, and CommCenter resolve
+     * board plists (e.g. MediaToolbox/N92/RegionalVolumeLimits.plist,
+     * N92AP.plist) from hw.model (HWModelStr). Keep DT compatible native. */
+    int vmabi = 0;
+    if (PE_parse_boot_argn("ios7lab_vmabi", &vmabi, sizeof(vmabi)) && vmabi == 1) {
+        if (!name || maxLength < 1) return false;
+        strlcpy(name, "N92AP", maxLength);
+        return true;
+    }
+#endif
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     /* iOS6 CommCenterClassic asks MobileGestalt for HWModelStr, then parses
      * an uppercase board letter, number and AP suffix. The native Samsung

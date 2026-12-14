@@ -95,6 +95,20 @@ struct proc_bsdshortinfo {
         uint32_t                pbsi_rfu;		/* reserved for future use*/
 };
 
+struct proc_uniqidentifierinfo {
+	uint8_t                 p_uuid[16];		/* UUID of the main executable */
+	uint64_t                p_uniqueid;		/* 64 bit unique identifier for process */
+	uint64_t                p_puniqueid;		/* unique identifier for process's parent */
+	uint64_t                p_reserve2;		/* reserved for future use */
+	uint64_t                p_reserve3;		/* reserved for future use */
+	uint64_t                p_reserve4;		/* reserved for future use */
+};
+
+struct proc_bsdinfowithuniqid {
+	struct proc_bsdinfo             pbsd;
+	struct proc_uniqidentifierinfo  p_uniqidentifier;
+};
+
 
 /* pbi_flags values */
 #define PROC_FLAG_SYSTEM	1	/*  System process */
@@ -647,6 +661,12 @@ struct proc_fileportinfo {
 
 #define PROC_PIDTHREADID64INFO		15
 #define PROC_PIDTHREADID64INFO_SIZE	(sizeof(struct proc_threadinfo))
+
+#define PROC_PIDUNIQIDENTIFIERINFO	17
+#define PROC_PIDUNIQIDENTIFIERINFO_SIZE	(sizeof(struct proc_uniqidentifierinfo))
+
+#define PROC_PIDT_BSDINFOWITHUNIQID	18
+#define PROC_PIDT_BSDINFOWITHUNIQID_SIZE (sizeof(struct proc_bsdinfowithuniqid))
 
 /* Flavors for proc_pidfdinfo */
 

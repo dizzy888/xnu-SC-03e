@@ -477,6 +477,17 @@ proc_pidfileportlist(proc_t p,
 	return (error);
 }
 
+static void
+proc_piduniqidentifierinfo(proc_t p, struct proc_uniqidentifierinfo *p_uniqidinfo)
+{
+	bzero(p_uniqidinfo, sizeof(*p_uniqidinfo));
+	p_uniqidinfo->p_uniqueid = proc_uniqueid(p);
+	proc_getexecutableuuid(p, (unsigned char *)p_uniqidinfo->p_uuid, sizeof(p_uniqidinfo->p_uuid));
+	proc_list_lock();
+	p_uniqidinfo->p_puniqueid = (p->p_pptr != PROC_NULL) ? p->p_pptr->p_uniqueid : 0;
+	proc_list_unlock();
+}
+
 int 
 proc_pidbsdinfo(proc_t p, struct proc_bsdinfo * pbsd, int zombie)
 {
@@ -1015,6 +1026,12 @@ proc_pidinfo(int pid, int flavor, uint64_t arg, user_addr_t buffer, uint32_t  bu
 		case PROC_PIDTHREADID64INFO:
 			size = PROC_PIDTHREADID64INFO_SIZE;
 			break;
+		case PROC_PIDUNIQIDENTIFIERINFO:
+			size = PROC_PIDUNIQIDENTIFIERINFO_SIZE;
+			break;
+		case PROC_PIDT_BSDINFOWITHUNIQID:
+			size = PROC_PIDT_BSDINFOWITHUNIQID_SIZE;
+			break;
 		default:
 			return(EINVAL);
 	}
@@ -1026,7 +1043,7 @@ proc_pidinfo(int pid, int flavor, uint64_t arg, user_addr_t buffer, uint32_t  bu
 		return(EOVERFLOW);
 	}
 
-	if ((flavor != PROC_PIDTBSDINFO) && (flavor != PROC_PIDPATHINFO) && (flavor != PROC_PIDT_SHORTBSDINFO)) {
+	if ((flavor != PROC_PIDTBSDINFO) && (flavor != PROC_PIDPATHINFO) && (flavor != PROC_PIDT_SHORTBSDINFO) && (flavor != PROC_PIDT_BSDINFOWITHUNIQID)) {
 		if ((p = proc_find(pid)) == PROC_NULL) {
 				error = ESRCH;
 				goto out;
@@ -1097,6 +1114,60 @@ proc_pidinfo(int pid, int flavor, uint64_t arg, user_addr_t buffer, uint32_t  bu
 						*retval = sizeof(struct proc_bsdinfo);
 				}
 			}	
+		}
+		break;
+
+		case PROC_PIDT_BSDINFOWITHUNIQID: {
+			struct proc_bsdinfowithuniqid pbsd_uniqid;
+
+			bzero(&pbsd_uniqid, sizeof(pbsd_uniqid));
+			zombie = 0;
+			if (arg)
+				findzomb = 1;
+			p = proc_find(pid);
+			if (p == PROC_NULL) {
+				if (findzomb)
+					p = proc_find_zombref(pid);
+				if (p == NULL) {
+					error = ESRCH;
+					goto out;
+				}
+				zombie = 1;
+			}
+			refheld = 1;
+			if ((error = proc_security_policy(p)) != 0) {
+				if (refheld != 0) {
+					if (zombie != 0)
+						proc_drop_zombref(p);
+					else
+						proc_rele(p);
+				}
+				goto out;
+			}
+			error = proc_pidbsdinfo(p, &pbsd_uniqid.pbsd, zombie);
+			if (error == 0)
+				proc_piduniqidentifierinfo(p, &pbsd_uniqid.p_uniqidentifier);
+			if (refheld != 0) {
+				if (zombie != 0)
+					proc_drop_zombref(p);
+				else
+					proc_rele(p);
+			}
+			if (error == 0) {
+				error = copyout(&pbsd_uniqid, buffer, sizeof(pbsd_uniqid));
+				if (error == 0)
+					*retval = sizeof(pbsd_uniqid);
+			}
+		}
+		break;
+
+		case PROC_PIDUNIQIDENTIFIERINFO: {
+			struct proc_uniqidentifierinfo p_uniqidinfo;
+
+			proc_piduniqidentifierinfo(p, &p_uniqidinfo);
+			error = copyout(&p_uniqidinfo, buffer, sizeof(p_uniqidinfo));
+			if (error == 0)
+				*retval = sizeof(p_uniqidinfo);
 		}
 		break;
 

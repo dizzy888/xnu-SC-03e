@@ -1724,6 +1724,10 @@ csops_audittoken(__unused proc_t p, struct csops_audittoken_args *uap, __unused 
 	switch (uap->ops) {
 		case CS_OPS_PIDPATH:
 		case CS_OPS_ENTITLEMENTS_BLOB:
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+		case CS_OPS_STATUS:
+		case CS_OPS_CDHASH:
+#endif
 			break;
 		default:
 			return(EINVAL);
