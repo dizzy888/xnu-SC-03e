@@ -1468,7 +1468,11 @@ IOReturn IOS7LabFramebufferClient::applyVsyncTimer(bool enabled,uint64_t generat
         /* Wave 35A-1: align VSYNC to absolute periodic deadline to eliminate single-shot drift. */
         uint64_t now=mach_absolute_time();
         AbsoluteTime intervalTime;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        clock_interval_to_absolutetime_interval(66667,NSEC_PER_USEC,&intervalTime);
+#else
         clock_interval_to_absolutetime_interval(16667,NSEC_PER_USEC,&intervalTime);
+#endif
         uint64_t period=__OSAbsoluteTime(intervalTime);
         if(!period)period=1;
         if(vsyncNextDeadline==0 || vsyncNextDeadline+period<=now){
@@ -1628,7 +1632,11 @@ void IOS7LabFramebufferClient::emitVsyncGated(IOTimerEventSource *sender)
     OSAsyncReference64 reference;
     uint64_t now = mach_absolute_time();
     AbsoluteTime intervalTime;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    clock_interval_to_absolutetime_interval(66667, NSEC_PER_USEC, &intervalTime);
+#else
     clock_interval_to_absolutetime_interval(16667, NSEC_PER_USEC, &intervalTime);
+#endif
     uint64_t interval = __OSAbsoluteTime(intervalTime);
     io_user_reference_t values[6] = {
         (uint32_t)now, (uint32_t)(now >> 32),

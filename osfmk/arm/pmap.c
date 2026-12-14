@@ -2371,8 +2371,16 @@ boolean_t pmap_map_bd(vm_offset_t virt, vm_map_offset_t start, vm_map_offset_t e
         vm_offset_t end_va = virt + (vm_size_t)(end - start);
         for (cur_va = virt; cur_va < end_va; cur_va += PAGE_SIZE) {
             pt_entry_t *cpte = pmap_pte(kernel_pmap, cur_va);
-            if (cpte)
+            if (cpte) {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+                if ((flags == VM_WIMG_WTHRU || flags == VM_WIMG_WCOMB) &&
+                    start >= 0x5EC00000U && end <= 0x5F000000U) {
+                    *cpte = (*cpte & ~I9100_L2_CACHE_MASK) | I9100_L2_NORMAL_NC |
+                        (i9100_smp_shareable ? I9100_L2_SHAREABLE : 0U);
+                }
+#endif
                 pte_sync(cpte);
+            }
         }
         arm_tlb_flushID_RANGE(virt, end_va);
     }

@@ -655,9 +655,14 @@ void IOHIDEventService::pollInput(void)
  unsigned down=first || elapsed<inputDuration;
  unsigned x=i9100_input_coordinate(i9100_input_test[3],i9100_input_test[5],elapsed,inputDuration);
  unsigned y=i9100_input_coordinate(i9100_input_test[4],i9100_input_test[6],elapsed,inputDuration);
- LeoHIDPacket source;IOS6TouchPacket wire;
- if(!leo_touch_make_hid_packet(x,y,down,previousDown,now,getRegistryEntryID(),&source) ||
-  !ios6_touch_wire(&source,&wire) || !queue->sane() || !queue->enqueue(&wire,sizeof(wire)))return;
+ LeoHIDPacket source;
+ if(!leo_touch_make_hid_packet(x,y,down,previousDown,now,getRegistryEntryID(),&source) || !queue->sane())return;
+ unsigned bytes=sizeof(source);
+ if(ios6Wire){
+  IOS6TouchPacket wire;
+  if(!ios6_touch_wire(&source,&wire) || !queue->enqueue(&wire,sizeof(wire)))return;
+  bytes=sizeof(wire);
+ }else if(!queue->enqueue(&source,sizeof(source)))return;
  leo_touch_inc(&enqueued);
  if(down)leo_touch_inc(first?&downEvents:&moveEvents);else leo_touch_inc(&upEvents);
  /* CopyEvent and the queue must describe the same accepted contact, as
@@ -666,7 +671,7 @@ void IOHIDEventService::pollInput(void)
  previousDown=down;i9100_input_test[8]++;i9100_input_test[10]=x;i9100_input_test[11]=y;
  OSMemoryBarrier();i9100_input_test[1]=down?3U:4U;
  if(first || !down)IOLog("I9100 INPUT TEST seq=%u %s x=%u y=%u bytes=%u\n",
-  i9100_input_test[2],down?"down":"up",x,y,(unsigned)sizeof(wire));
+  i9100_input_test[2],down?"down":"up",x,y,bytes);
  publishSnapshot();
 }
 /* Caller owns the existing key workloop lock. No GPIO programming pulses. */

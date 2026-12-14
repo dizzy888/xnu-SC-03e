@@ -164,6 +164,18 @@ def main():
         "surface == 0 &&",
         "IOSurfacePlaneInfo",
         "48U*1024U*1024U",
+        "66667",
+    ])
+    check_text("pexpert/arm/pe_exynos4210_i9100.c", [
+        "sc03e_copy_frame_dirty",
+    ])
+    check_text("osfmk/arm/i9100_cache_policy.h", [
+        "0x5EC00000U",
+        "I9100_L2_NORMAL_NC",
+    ])
+    check_text("osfmk/arm/pmap.c", [
+        "0x5EC00000U",
+        "I9100_L2_NORMAL_NC",
     ])
     check_text("bsd/dev/arm/unix_syscalls.c", [
         "SC03E nosys->ENOSYS",

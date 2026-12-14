@@ -42,6 +42,7 @@ extern unsigned int vm_page_free_count,vm_page_free_reserved,vm_page_free_target
 #include <vm/pmap.h>
 extern vm_offset_t io_map_spec(vm_map_offset_t phys_addr, vm_size_t size, unsigned int flags);
 extern void bcopy(const void *src, void *dest, size_t len);
+extern void *kalloc(vm_size_t size);
 extern int snprintf(char *buffer, size_t size, const char *format, ...);
 #include "i9100_process_observation.h"
 #include "../../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mali.h"
@@ -1090,6 +1091,66 @@ int ios7i9100_display_render_size(uint32_t *width,uint32_t *height,uint32_t *row
 #endif
 }
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+static uint8_t *sc03e_fb_shadow;
+static int sc03e_fb_shadow_valid;
+
+static int sc03e_row_diff(const uint8_t *a, const uint8_t *b)
+{
+    const uint64_t *pa = (const uint64_t *)a;
+    const uint64_t *pb = (const uint64_t *)b;
+    for (unsigned i = 0; i < I9100_COPY_ROW_BYTES / 8U; i++) {
+        if (pa[i] != pb[i]) return 1;
+    }
+    return 0;
+}
+
+static int sc03e_copy_frame_dirty(void *dst, const uint8_t *src, uint32_t bytes, uint32_t stride)
+{
+    if (!dst || !src || stride < I9100_COPY_ROW_BYTES ||
+        (uint64_t)stride * (I9100_COPY_HEIGHT - 1U) + I9100_COPY_ROW_BYTES > bytes)
+        return 0;
+    if (!sc03e_fb_shadow)
+        sc03e_fb_shadow = (uint8_t *)kalloc(I9100_COPY_FB_BYTES);
+    if (!sc03e_fb_shadow)
+        return i9100_copy_frame(dst, src, bytes, stride, i9100_frame_copy);
+    if (!sc03e_fb_shadow_valid || i9100_panel_console_enabled || ((uintptr_t)src & 7U) || (stride & 7U)) {
+        if (!i9100_copy_frame(dst, src, bytes, stride, i9100_frame_copy)) return 0;
+        (void)i9100_copy_frame(sc03e_fb_shadow, src, bytes, stride, i9100_frame_copy);
+        sc03e_fb_shadow_valid = 1;
+        return 1;
+    }
+    uint8_t *fb = (uint8_t *)dst;
+    unsigned y = 0;
+    while (y < I9100_COPY_HEIGHT) {
+        if (!sc03e_row_diff(src + (uint64_t)y * stride, sc03e_fb_shadow + (uint64_t)y * I9100_COPY_ROW_BYTES)) {
+            y++;
+            continue;
+        }
+        unsigned start = y++;
+        while (y < I9100_COPY_HEIGHT &&
+               sc03e_row_diff(src + (uint64_t)y * stride, sc03e_fb_shadow + (uint64_t)y * I9100_COPY_ROW_BYTES)) {
+            y++;
+        }
+        unsigned rows = y - start;
+        if (stride == I9100_COPY_ROW_BYTES) {
+            uint32_t off = start * I9100_COPY_ROW_BYTES;
+            uint32_t len = rows * I9100_COPY_ROW_BYTES;
+            i9100_frame_copy(fb + off, src + off, len);
+            i9100_frame_copy(sc03e_fb_shadow + off, src + off, len);
+        } else {
+            for (unsigned r = start; r < y; r++) {
+                uint32_t doff = r * I9100_COPY_ROW_BYTES;
+                const uint8_t *srow = src + (uint64_t)r * stride;
+                i9100_frame_copy(fb + doff, srow, I9100_COPY_ROW_BYTES);
+                i9100_frame_copy(sc03e_fb_shadow + doff, srow, I9100_COPY_ROW_BYTES);
+            }
+        }
+    }
+    return 1;
+}
+#endif
+
 int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
                              uint32_t fmt, uint64_t *seq)
 {
@@ -1103,7 +1164,7 @@ int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
     if(!ios7i9100_display_render_size(&render_width,&render_height,&render_row))return 0;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
     i9100_expand_canvas_invalidate();
-    if(!i9100_copy_frame((void *)(uintptr_t)i9100_pixels,px,bytes,row,i9100_frame_copy))return 0;
+    if(!sc03e_copy_frame_dirty((void *)(uintptr_t)i9100_pixels,px,bytes,row))return 0;
 #else
     if(render_width==720){
         if(i9100_panel_console_enabled) i9100_expand_canvas_invalidate();
