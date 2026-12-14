@@ -29,6 +29,20 @@ static int set_verified(struct i9100_touch_state *s,uint16_t reg,uint8_t value)
 }
 int i9100_touch_init(struct i9100_touch_state *s,const struct i9100_touch_io *io)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_TOUCH_HOST_TEST)
+ /* SC-03E Melfas MMS114/MMS144 (vendor drivers/input/touchscreen/mms_ts.c):
+  * read 4-byte firmware/revision info at 0xF0..0xF3; native 720x1280 portrait. */
+ uint8_t rev[4]={0};int rc;
+ if(!s || !io || !io->read || !io->write || !io->changed)return I9100_TOUCH_ARGUMENT;
+ memset(s,0,sizeof(*s));s->io=*io;s->stage=1;
+ rc=io->read(io->cookie,0xF0U,rev,4U);if(rc)return fail(s,rc);
+ s->id_word=(uint32_t)rev[0]|((uint32_t)rev[1]<<8)|((uint32_t)rev[2]<<16)|((uint32_t)rev[3]<<24);
+ s->message_address=0x10U;s->message_size=8U;
+ s->first_report=1U;s->report_count=10U;
+ s->x_max=719U;s->y_max=1279U;
+ s->ready=1;s->stage=4;s->last_result=0;
+ return 0;
+#else
  uint8_t cfg[22],power[3];unsigned objects,bytes,i,report=1;int rc;
  uint16_t power_size=0,command_size=0;
  if(!s || !io || !io->read || !io->write || !io->changed)return I9100_TOUCH_ARGUMENT;
@@ -96,6 +110,7 @@ int i9100_touch_init(struct i9100_touch_state *s,const struct i9100_touch_io *io
   rc=io->write(io->cookie,(uint16_t)(s->command_address+3),&one,1);if(rc)return fail(s,rc);
  }
  s->ready=1;s->stage=4;s->last_result=0;return 0;
+#endif
 }
 static unsigned contacts(uint32_t mask)
 { unsigned n=0;while(mask){n+=mask&1U;mask>>=1;}return n; }
@@ -150,6 +165,55 @@ int i9100_touch_decode(struct i9100_touch_state *s,const uint8_t *message,uint32
 }
 int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_TOUCH_HOST_TEST)
+ /* SC-03E Melfas MMS114/MMS144 event packet protocol (mms_ts.c):
+  * reg 0x0F = packet size (multiple of 8 bytes, <= 80); reg 0x10 = events. */
+ uint8_t sz=0,buf[80];int rc;unsigned off;
+ if(!s || !out)return I9100_TOUCH_ARGUMENT;
+ if(!s->ready)return I9100_TOUCH_NOT_READY;
+ inc(&s->polls);s->stage=5;
+ rc=s->io.changed(s->io.cookie);
+ if(rc<0)return fail(s,rc);
+ if(!rc)return 0;
+ rc=s->io.read(s->io.cookie,0x0FU,&sz,1U);
+ if(rc)return fail(s,rc);
+ if(!sz || sz>sizeof(buf))return 0;
+ rc=s->io.read(s->io.cookie,0x10U,buf,sz);
+ if(rc)return fail(s,rc);
+ if(buf[0]==0x0FU || buf[0]==0x0EU){inc(&s->other_messages);return 0;}
+ {
+  unsigned step=(sz%8U)==0U?8U:((sz%6U)==0U?6U:0U);
+  int emitted=0;
+  if(!step)return 0;
+  for(off=0;off+step<=sz;off+=step) {
+   const uint8_t *e=buf+off;
+   unsigned id_raw=e[0]&0x0fU;
+   unsigned down=(e[0]&0x80U)?1U:0U;
+   unsigned x=(unsigned)e[2]|(((unsigned)(e[1]&0x0fU))<<8);
+   unsigned y=(unsigned)e[3]|(((unsigned)((e[1]>>4)&0x0fU))<<8);
+   if(id_raw<1U || id_raw>10U)continue;
+   uint32_t bit=1U<<(id_raw-1U);
+   uint32_t prior=s->active_mask;
+   if(!down) {
+    s->active_mask&=~bit;s->last_contacts=(uint8_t)contacts(s->active_mask);
+    if(s->primary==id_raw) {
+     s->primary=0;
+     emitted=emit(s,0,e,step<9U?step:8U,out);
+    }
+   } else {
+    if(x>719U)x=719U;
+    if(y>1279U)y=1279U;
+    s->active_mask|=bit;s->last_contacts=(uint8_t)contacts(s->active_mask);
+    if(!s->primary && !prior)s->primary=(uint8_t)id_raw;
+    if(s->primary==id_raw) {
+     s->last_x=(uint16_t)x;s->last_y=(uint16_t)y;
+     emitted=emit(s,1,e,step<9U?step:8U,out);
+    }
+   }
+  }
+  return emitted;
+ }
+#else
  unsigned n;
  if(!s || !out)return I9100_TOUCH_ARGUMENT;
  if(!s->ready)return I9100_TOUCH_NOT_READY;
@@ -165,5 +229,6 @@ int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
   if(message[0]==0xffU)return 0;
  }
  return 0;
+#endif
 }
 #endif

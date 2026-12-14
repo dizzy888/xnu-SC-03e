@@ -12,7 +12,8 @@ enum fl32_error { FL32_OK=0, FL32_ARGUMENT=-1, FL32_IO=-2,
  FL32_NOT_FOUND=-7, FL32_DUPLICATE=-8, FL32_LIMIT=-9, FL32_HFS=-10 };
 typedef int (*fl32_read512)(void *cookie,uint64_t physical_lba,uint8_t out[512]);
 struct fl32_io { void *cookie; fl32_read512 read512; uint64_t sectors; };
-struct fl32_limits { uint32_t read_budget,directory_clusters; uint64_t expected_file_bytes; };
+#define FL32_ALLOW_CLEAN_JOURNAL 1U
+struct fl32_limits { uint32_t read_budget,directory_clusters; uint64_t expected_file_bytes; uint32_t flags; };
 /* Caller heap-owned, never a large kernel stack allocation. No malloc in parser. */
 struct fl32_work {
  uint8_t fat[2][512],sector[512],primary[512],alternate[512];
@@ -33,7 +34,9 @@ struct fl32_image {
  * IO callback returns0 only for a complete512B read; nonzero is retained in work.
  * On failure image magic/count are zero; partially written extent storage invalid.
  * Exact owned SFN path IOS7/ROOTFS.HFS, fragmented chain, mirrored/active FAT,
- * clean nonjournaled bare HFS+/HFSX primary+alternate geometry validated.
+ * Clean bare HFS+/HFSX primary+alternate geometry validated. Journaled images
+ * require explicit opt-in and a bounded internal journal with a valid checksum
+ * and no pending transactions. This parser never changes volume/journal bytes.
  */
 int fl32_locate(const struct fl32_io *,const struct fl32_limits *,struct fl32_work *,
                struct fl32_extent *,uint32_t extent_capacity,struct fl32_image *);

@@ -44,8 +44,14 @@ extern "C" {
 #define I9100_CHIPID_SIZE               0x00001000U
 #define I9100_SYSRAM_REV10_PA           0x02020000U
 #define I9100_SYSRAM_REV11_PA           0x02025000U
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+/* Exynos 4412 NS SYSRAM (map-exynos4.h): 0x0204F000, CPU1 vector = +0x20 (0x1C + 4*cpu). */
+#define I9100_SYSRAM_NS_PA              0x0204F000U
+#define I9100_SYSRAM_NS_BOOT_OFF        0x00000020U
+#else
 #define I9100_SYSRAM_NS_PA              0x0203F000U
 #define I9100_SYSRAM_NS_BOOT_OFF        0x0000001CU /* 0x0203F01C (Exynos 4210 TZ CPU1 boot addr) */
+#endif
 #define I9100_SYSRAM_SIZE               0x00001000U
 
 /* Exynos 4210 Samsung TrustZone SMC_CMD_CPU1BOOT (-4) */

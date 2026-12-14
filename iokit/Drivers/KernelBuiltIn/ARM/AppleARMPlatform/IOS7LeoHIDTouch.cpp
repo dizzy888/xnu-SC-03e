@@ -488,7 +488,11 @@ bool IOHIDEventService::start(IOService *provider)
   loop=IOWorkLoop::workLoop();timer=IOTimerEventSource::timerEventSource(this,tick);
   if(!loop || !timer || loop->addEventSource(timer)!=kIOReturnSuccess || !publishProperties())return false;
   if(timer->setTimeoutMS(20)!=kIOReturnSuccess)return false;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+  IOLog("SC03E HOME GPX0(1) active-low Consumer 0c/40 native52B queue4096\n");
+#else
   IOLog("I9100 HOME GPX3(5) active-low Consumer 0c/40 native52B queue4096\n");
+#endif
   return true;
  }
  static const uint32_t physical[2]={I9100_TOUCH_GPIO1_PA,I9100_TOUCH_GPIO2_PA};
@@ -511,9 +515,15 @@ bool IOHIDEventService::start(IOService *provider)
   result,touchState.stage,touchState.id_word,(unsigned)((readRegister(this,1,0xc04)>>4)&1U),touchBus.last_error,
   (unsigned)touchState.message_address,(unsigned)touchState.message_size,(unsigned)touchState.touch_address,
   (unsigned)touchState.first_report,(unsigned)(touchState.report_count?touchState.first_report+touchState.report_count-1U:0));
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ IOLog("SC03E TOUCH range=%ux%u orient=%u drop=%u,%u; physical720x1280\n",
+  (unsigned)touchState.x_max,(unsigned)touchState.y_max,(unsigned)touchState.orientation,
+  (unsigned)touchState.x_drop,(unsigned)touchState.y_drop);
+#else
  IOLog("I9100 TOUCH range=%ux%u orient=%u drop=%u,%u; physical480x800\n",
   (unsigned)touchState.x_max,(unsigned)touchState.y_max,(unsigned)touchState.orientation,
   (unsigned)touchState.x_drop,(unsigned)touchState.y_drop);
+#endif
  /* Retain the existing HID publication if hardware probing fails, so boot
   * remains usable for diagnostics. Ready stays false; no input is invented. */
  loop=IOWorkLoop::workLoop();timer=IOTimerEventSource::timerEventSource(this,tick);

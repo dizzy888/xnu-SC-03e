@@ -4,6 +4,28 @@
 
 /* Samsung U1: GPIO2 at 0x11000000, GPX3(5), active low. Preserve GPX3(4)
  * SD card detect and every other mux/pull field during setup and teardown. */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+/* SC-03E (Midas/M3): Home (GPIO_OK_KEY) = GPX0(1) @0x11000C00 bit 1, active low;
+ * Power (GPIO_nPOWER) = GPX2(7) @0x11000C40 bit 7, active low (same as I9100). */
+#define I9100_HOME_CON 0xc00U
+#define I9100_HOME_DAT 0xc04U
+#define I9100_HOME_PULL 0xc08U
+#define I9100_POWER_CON 0xc40U
+#define I9100_POWER_DAT 0xc44U
+#define I9100_POWER_PULL 0xc48U
+static inline uint32_t i9100_power_key_input_con(uint32_t con){return con&~(15U<<28);}
+static inline uint32_t i9100_power_key_input_pull(uint32_t pull){return (pull&~(3U<<14))|(3U<<14);}
+static inline uint32_t i9100_power_key_restore_con(uint32_t con,uint32_t saved){return (con&~(15U<<28))|(saved&(15U<<28));}
+static inline uint32_t i9100_power_key_restore_pull(uint32_t pull,uint32_t saved){return (pull&~(3U<<14))|(saved&(3U<<14));}
+static inline unsigned i9100_power_key_down(uint32_t dat){return (dat&(1U<<7))?0U:1U;}
+static inline uint32_t i9100_home_input_con(uint32_t con) {return con&~(15U<<4);}
+static inline uint32_t i9100_home_input_pull(uint32_t pull) {return (pull&~(3U<<2))|(3U<<2);}
+static inline uint32_t i9100_home_restore_con(uint32_t con,uint32_t saved)
+{return (con&~(15U<<4))|(saved&(15U<<4));}
+static inline uint32_t i9100_home_restore_pull(uint32_t pull,uint32_t saved)
+{return (pull&~(3U<<2))|(saved&(3U<<2));}
+static inline unsigned i9100_home_down(uint32_t dat) {return (dat&(1U<<1))?0U:1U;}
+#else
 #define I9100_HOME_CON 0xc60U
 #define I9100_HOME_DAT 0xc64U
 #define I9100_HOME_PULL 0xc68U
@@ -22,6 +44,7 @@ static inline uint32_t i9100_home_restore_con(uint32_t con,uint32_t saved)
 static inline uint32_t i9100_home_restore_pull(uint32_t pull,uint32_t saved)
 {return (pull&~(3U<<10))|(saved&(3U<<10));}
 static inline unsigned i9100_home_down(uint32_t dat) {return (dat&(1U<<5))?0U:1U;}
+#endif
 
 /* IOHIDFamily-503: 28-byte queue header + 24-byte Keyboard event (type 3).
  * The physical Home switch supplies Consumer Menu, page 0x0c / usage 0x40. */

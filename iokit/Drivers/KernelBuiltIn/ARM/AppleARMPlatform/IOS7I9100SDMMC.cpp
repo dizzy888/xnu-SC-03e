@@ -15,6 +15,9 @@
 #include <libkern/c++/OSUnserialize.h>
 #include <kern/debug.h>
 #include "i9100_sdmmc.h"
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+#include "sc03e_sdhci.h"
+#endif
 #include "IOS7LabStoragePersonalities.h"
 #include "i9100_gpio2_shared.h"
 #include "i9100_sd_por.h"
@@ -38,6 +41,18 @@ class IOS7I9100SDMMC : public IOBlockStorageDevice {
 	IOMemoryDescriptor *mmio;
 	IOMemoryMap *map;
 	volatile UInt8 *regs;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	IOMemoryDescriptor *scMmio[3];
+	IOMemoryMap *scMap[3];
+	volatile UInt8 *scRegs[3];
+	struct sc03e_sd_card scCard;
+	static uint32_t scRead32(void *, unsigned, unsigned);
+	static uint16_t scRead16(void *, unsigned);
+	static void scWrite32(void *, unsigned, unsigned, uint32_t);
+	static void scWrite16(void *, unsigned, uint16_t);
+	static void scWrite8(void *, unsigned, uint8_t);
+	static void scDelayUS(void *, unsigned);
+#endif
 	IOLock *mutex;
 	struct i9100_sd_card card;
 	UInt8 sectorBuf[512] __attribute__((aligned(4)));
@@ -214,9 +229,53 @@ int IOS7I9100SDMMC::probeCardOnce(int *out_sdhc, uint32_t *out_ocr, uint64_t *ou
 	return rc;
 }
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+uint32_t IOS7I9100SDMMC::scRead32(void *o, unsigned area, unsigned off)
+{
+	IOS7I9100SDMMC *s = (IOS7I9100SDMMC *)o;
+	OSSynchronizeIO();
+	UInt32 v = *(volatile UInt32 *)(s->scRegs[area] + off);
+	OSSynchronizeIO();
+	return v;
+}
+uint16_t IOS7I9100SDMMC::scRead16(void *o, unsigned off)
+{
+	IOS7I9100SDMMC *s = (IOS7I9100SDMMC *)o;
+	OSSynchronizeIO();
+	UInt16 v = *(volatile UInt16 *)(s->scRegs[SC03E_SD_HOST] + off);
+	OSSynchronizeIO();
+	return v;
+}
+void IOS7I9100SDMMC::scWrite32(void *o, unsigned area, unsigned off, uint32_t v)
+{
+	IOS7I9100SDMMC *s = (IOS7I9100SDMMC *)o;
+	*(volatile UInt32 *)(s->scRegs[area] + off) = v;
+	OSSynchronizeIO();
+}
+void IOS7I9100SDMMC::scWrite16(void *o, unsigned off, uint16_t v)
+{
+	IOS7I9100SDMMC *s = (IOS7I9100SDMMC *)o;
+	*(volatile UInt16 *)(s->scRegs[SC03E_SD_HOST] + off) = v;
+	OSSynchronizeIO();
+}
+void IOS7I9100SDMMC::scWrite8(void *o, unsigned off, uint8_t v)
+{
+	IOS7I9100SDMMC *s = (IOS7I9100SDMMC *)o;
+	*(volatile UInt8 *)(s->scRegs[SC03E_SD_HOST] + off) = v;
+	OSSynchronizeIO();
+}
+void IOS7I9100SDMMC::scDelayUS(void *, unsigned us) { IODelay(us); }
+#endif
+
 bool IOS7I9100SDMMC::init(OSDictionary *p)
 {
 	mmio = 0; map = 0; regs = 0; mutex = 0; multiBuf = 0; initialized = false;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	bzero(scMmio, sizeof(scMmio)); bzero(scMap, sizeof(scMap)); bzero(scRegs, sizeof(scRegs));
+	bzero(&scCard, sizeof(scCard));
+	struct sc03e_sd_io sio = {this, scRead32, scRead16, scWrite32, scWrite16, scWrite8, scDelayUS};
+	scCard.io = sio;
+#endif
 	resetCardState();
 	return IOBlockStorageDevice::init(p);
 }
@@ -478,6 +537,42 @@ bool IOS7I9100SDMMC::start(IOService *provider)
  if (!IOBlockStorageDevice::start(provider)) return false;
  mutex = IOLockAlloc();
  if (!mutex) return false;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* SC-03E uses external CMU clock division (xusbxti 24 MHz -> DIV_FSYS2)
+  * and host divider bypass (CLKCON=5), proven on real SC-03E silicon. */
+ const UInt32 scBases[3] = {0x12530000U, 0x1003c000U, 0x11000000U};
+ for (unsigned i = 0; i < 3; i++) {
+  scMmio[i] = IOMemoryDescriptor::withPhysicalAddress(scBases[i], 0x1000, kIODirectionInOut);
+  if (!scMmio[i]) return false;
+  scMap[i] = scMmio[i]->map(kIOMapInhibitCache);
+  if (!scMap[i] || !scMap[i]->getAddress()) return false;
+  scRegs[i] = (volatile UInt8 *)scMap[i]->getAddress();
+ }
+ int scrc = sc03e_sd_probe(&scCard);
+ if (scrc != SC03E_SD_OK) {
+  IOLog("sc03e SD: probe failed rc=%d stage=%s cmd=%u sts=%04x err=%04x resp=%08x\n",
+        scrc, scCard.stage ? scCard.stage : "?", scCard.last_command,
+        scCard.status, scCard.error, scCard.response);
+  return false;
+ }
+ card.ready = 1;
+ card.sdhc = 1;
+ card.ocr = scCard.ocr;
+ card.sectors = scCard.sectors;
+ card.bus_width = 1;
+ card.clock_div = 1;
+ initialized = true;
+ multiBuf = (UInt8 *)IOMalloc(kMultiMaxSectors * 512U);
+ i9100_perf_sd_div = 1;
+ IOLog("sc03e SD: ready, sectors=%llu capacity=%llu MB RCA=%08x OCR=%08x multi_buf=%u\n",
+       (unsigned long long)scCard.sectors, (unsigned long long)(scCard.sectors / 2048ULL),
+       scCard.rca, scCard.ocr, multiBuf ? kMultiMaxSectors : 1U);
+ OSObject *scDec = OSUnserializeXML(ios7labStoragePersonalities);
+ OSArray *scDrivers = OSDynamicCast(OSArray, scDec);
+ bool scAdded = scDrivers && gIOCatalogue->addDrivers(scDrivers, false);
+ if (scDec) scDec->release();
+ return scAdded;
+#endif
  mmio = IOMemoryDescriptor::withPhysicalAddress(I9100_SDMMC_PA, I9100_SDMMC_SZ, kIODirectionInOut);
  if (!mmio) return false;
  map = mmio->map(kIOMapInhibitCache);
@@ -520,6 +615,25 @@ bool IOS7I9100SDMMC::start(IOService *provider)
  unsigned cardDetect = 0;
  if (pinsOK) {
   volatile UInt32 *gpio = (volatile UInt32 *)gpioMap->getAddress();
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+  /* SC-03E (Exynos 4412): S-Boot already powers T-Flash 2.8V via MAX77686 LDO21;
+   * NEVER bitbang MAX8997 LDO17 on GPB[6:7]! Configure GPK2 + GPX3[4] CD and probe directly. */
+  cardDetect = (unsigned)((gpio[0xc64 / 4] >> 4) & 1U);
+  gpio[0xc60 / 4] &= ~(0xFU << 16);
+  gpio[0xc68 / 4] &= ~(0x3U << 8);
+  OSSynchronizeIO();
+  if (cardDetect) {
+   IOLog("sc03e SD: card absent (GPX3.4=1)\n");
+   rc = I9100_SD_NODEV;
+  } else if (i9100_sd2_gpio2_setup(gpio) == 0) {
+   int sdhc = 0; uint32_t ocr = 0; uint64_t sec = 0;
+   resetCardState();
+   rc = probeCardOnce(&sdhc, &ocr, &sec);
+   IOLog("sc03e SD: direct probe rc=%d sdhc=%d ocr=%08x sec=%llu cid=%08x.%08x.%08x.%08x\n",
+         rc, sdhc, ocr, (unsigned long long)sec,
+         card.cid[3], card.cid[2], card.cid[1], card.cid[0]);
+  }
+#else
   memset(&i9100_sd_por_diag, 0, sizeof(i9100_sd_por_diag));
   I9100SDPORCtx porCtx;
   memset(&porCtx, 0, sizeof(porCtx));
@@ -558,6 +672,7 @@ bool IOS7I9100SDMMC::start(IOService *provider)
         i9100_sd_por_diag.pass2_rc, i9100_sd_por_diag.pass2_sdhc, i9100_sd_por_diag.pass2_ocr,
         ((unsigned long long)i9100_sd_por_diag.pass2_sectors_hi << 32) | i9100_sd_por_diag.pass2_sectors_lo,
         card.cid[3], card.cid[2], card.cid[1], card.cid[0]);
+#endif
  }
  if (gpioMap) gpioMap->release();
  gpioDesc->release();
@@ -585,15 +700,27 @@ void IOS7I9100SDMMC::free()
 {
 	if (multiBuf) IOFree(multiBuf, kMultiMaxSectors * 512U);
 	if (mutex) IOLockFree(mutex);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	for (unsigned i = 0; i < 3; i++) {
+		if (scMap[i]) scMap[i]->release();
+		if (scMmio[i]) scMmio[i]->release();
+	}
+#endif
 	if (map) map->release();
 	if (mmio) mmio->release();
 	IOBlockStorageDevice::free();
 }
 
 char *IOS7I9100SDMMC::getVendorString() { static char t[] = "Samsung"; return t; }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+char *IOS7I9100SDMMC::getProductString() { static char t[] = "SC-03E SDHCI MicroSD"; return t; }
+char *IOS7I9100SDMMC::getRevisionString() { static char t[] = "PIO RO"; return t; }
+char *IOS7I9100SDMMC::getAdditionalDeviceInfoString() { static char t[] = "Exynos 4412 SDHCI2"; return t; }
+#else
 char *IOS7I9100SDMMC::getProductString() { static char t[] = "i9100 SDHCI MicroSD"; return t; }
 char *IOS7I9100SDMMC::getRevisionString() { static char t[] = "PIO"; return t; }
 char *IOS7I9100SDMMC::getAdditionalDeviceInfoString() { static char t[] = "Exynos 4210 SDHCI2"; return t; }
+#endif
 
 IOReturn IOS7I9100SDMMC::reportBlockSize(UInt64 *v)
 {
@@ -684,12 +811,19 @@ IOReturn IOS7I9100SDMMC::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
   uint32_t chunk = (rem > maxChunk) ? maxChunk : (uint32_t)rem;
   UInt8 *dst = (chunk > 1U) ? multiBuf : sectorBuf;
   uint32_t chunkBytes = chunk * 512U;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+  int sdrc = sc03e_sd_read(&scCard, curBlock, dst, chunk);
+  if (sdrc != SC03E_SD_OK) {
+   result = kIOReturnIOError; break;
+  }
+#else
   int sdrc = (chunk > 1U)
       ? i9100_sd_read_multi(&card, curBlock, dst, chunk)
       : i9100_sd_read512(&card, curBlock, dst);
   if (sdrc != I9100_SD_OK) {
    result = kIOReturnIOError; break;
   }
+#endif
   if (buffer->writeBytes(completed, dst, chunkBytes) != chunkBytes) {
    result = kIOReturnUnderrun; break;
   }

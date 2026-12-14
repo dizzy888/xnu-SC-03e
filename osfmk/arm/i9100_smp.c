@@ -1056,6 +1056,9 @@ void i9100_smp_stage2_wake_cpu1(void)
 		if (ns_va) {
 			ns_before = smp_r32(ns_va, I9100_SYSRAM_NS_BOOT_OFF);
 			smp_w32(ns_va, 0U, tramp_pa);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+			smp_w32(ns_va, 0x1CU, tramp_pa);
+#endif
 			smp_w32(ns_va, I9100_SYSRAM_NS_BOOT_OFF, tramp_pa);
 			smp_dsb();
 			ns_rb = smp_r32(ns_va, I9100_SYSRAM_NS_BOOT_OFF);
@@ -1092,6 +1095,9 @@ void i9100_smp_stage2_wake_cpu1(void)
 			}
 			if (ns_va) {
 				smp_w32(ns_va, 0U, tramp_pa);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+				smp_w32(ns_va, 0x1CU, tramp_pa);
+#endif
 				smp_w32(ns_va, I9100_SYSRAM_NS_BOOT_OFF, tramp_pa);
 				smp_dsb();
 				i9100_smp_diag.ns_sysram_readback = smp_r32(ns_va, I9100_SYSRAM_NS_BOOT_OFF);
@@ -1104,15 +1110,16 @@ void i9100_smp_stage2_wake_cpu1(void)
 			                I9100_SMP_CPU1_MAILBOX_OFF + sizeof(*mbox));
 			smp_dsb();
 
-			/*
-			 * Wave 44A: Guard SMC_CMD_CPU1BOOT against unmapped MVBAR+0x08.
-			 * In Secure SVC mode with SBL's physical MVBAR (e.g. 0x74066b40),
-			 * executing `smc #0` under XNU's MMU fetches MVBAR+0x08 (0x74066b48)
-			 * and synchronously takes a Section Translation Prefetch Abort
-			 * (PC=IFAR=0x74066b48, IFSR=0x5) while LR_svc still holds the prior
-			 * bl smp_clean_range return address. Verify MVBAR+0x08 translation
-			 * via ATS1CPR before invoking `smc #0`.
-			 */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_SMP_HOST_TEST)
+			/* Exynos 4412 runs in Non-Secure SVC under Samsung TrustZone:
+			 * reading MVBAR traps as UNDEF in NS mode. Invoke SMC_CMD_CPU1BOOT directly. */
+			(void)mvbar;
+			smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_ENTER, I9100_SMC_CMD_CPU1BOOT);
+			i9100_smp_diag.smc_attempted = 1U;
+			smc_ret = smp_exynos_smc(I9100_SMC_CMD_CPU1BOOT, 1U, 0U, 0U);
+			i9100_smp_diag.smc_ret = smc_ret;
+			smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_EXIT, smc_ret);
+#else
 			mvbar = smp_read_mvbar();
 			if (smp_va_is_mapped((uintptr_t)(mvbar + 0x08U))) {
 				smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_ENTER, I9100_SMC_CMD_CPU1BOOT);
@@ -1125,6 +1132,7 @@ void i9100_smp_stage2_wake_cpu1(void)
 				i9100_smp_diag.smc_ret = I9100_SMC_RET_UNMAPPED_MVBAR;
 				smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_SKIP, mvbar);
 			}
+#endif
 
 			smp_signal_cpu1(gic_base);
 			awake = smp_poll_cpu1_mailbox(mbox, mbox_pa, mct_base, &c_smc_polls);

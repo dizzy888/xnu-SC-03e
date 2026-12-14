@@ -47,6 +47,7 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LeoHFSFile.cpp optional iok
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/leo_sdcc.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/fat_locator.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/leo_cow.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/sc03e_hfs_grow.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/leo_log_format.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/leo_log_locator.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/leo_touch_transport.c standard
@@ -58,6 +59,7 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/j1_sdmmc.c standard
 # i9100 Exynos4210 SDMMC (SDHCI PIO) block device
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7I9100SDMMC.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_sdmmc.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/sc03e_sdhci.c standard
 
 # GT-I9100 Atmel mXT224/mXT224E physical touch
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_touch.c standard

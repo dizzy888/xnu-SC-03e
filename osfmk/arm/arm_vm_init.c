@@ -338,10 +338,14 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
 #if BOARD_CONFIG_EXYNOS4210_I9100
     i9100_ram_start = gPhysBase;
     i9100_ram_bytes = gMemSize;
-    /* The two early identity sections must have the same type as every
+    /* The early identity sections must have the same type as every
      * later direct/IOKit alias. Capture PA before PE changes v_baseAddr. */
     i9100_scanout_start = args->Video.v_baseAddr & ~0xfffffU;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    i9100_scanout_end = i9100_scanout_start + 0x400000U;
+#else
     i9100_scanout_end = i9100_scanout_start + 0x200000U;
+#endif
 #endif
 
     /*
@@ -367,17 +371,25 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
     }
 #endif
 #ifdef BOARD_CONFIG_EXYNOS4210_I9100
-    /* i9100 Exynos4210: identity map UART (0x138), GIC (0x104), MCT (0x100), and FB */
+    /* i9100/SC-03E: identity map UART (0x138), GIC (0x104), MCT (0x100), and FB */
     {
         volatile unsigned int *l1 =
             (volatile unsigned int *)phys_to_virt(cpu_ttb);
         int idx;
         const unsigned int devs[] = { 0x138, 0x104, 0x100 };
         unsigned int fb_sec = (args->Video.v_baseAddr) >> 20;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        const int fb_secs = 4; /* 720x1280x32 = 3.52 MiB (0x5EC00000..0x5F000000) */
+#else
+        const int fb_secs = 2;
+#endif
 
-        for (idx = 0; idx < 2; idx++)
+        for (idx = 0; idx < fb_secs; idx++)
             l1[fb_sec + idx] = ((args->Video.v_baseAddr + idx * 0x100000u) & ~0xFFFFFu)
                               | I9100_L1_NORMAL_NC | 0x402;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        l1[0x5F0] = 0x5F000000u | I9100_L1_NORMAL_NC | 0x402;
+#endif
         for (idx = 0; idx < 3; idx++)
             l1[devs[idx]] = (devs[idx] << 20) | 0xC02;
     }

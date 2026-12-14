@@ -29,7 +29,7 @@
 #include <pexpert/pexpert.h>
 #include <pexpert/device_tree.h>
 #if BOARD_CONFIG_EXYNOS4210_I9100
-#include <pexpert/arm/i9100_bootargs_cache.h>
+#include "../arm/i9100_bootargs_cache.h"
 #endif
 
 static boolean_t isargsep( char c);

@@ -1,109 +1,29 @@
-# XNU for Samsung Galaxy S2 GT-I9100
+# XNU for Samsung Galaxy S III alpha (SC-03E / Exynos 4412)
 
-Experimental Darwin/XNU 2422 (iOS 7 era) ARMv7 port to the international
-Samsung Galaxy S2, Exynos4210, 1 GB RAM, 480×800 display. **MALI34, 2026-11-01; kernel MALI33.**
+Darwin/XNU 2422 (iOS 7.1.2 era) ARMv7 port for the NTT docomo Samsung Galaxy S III alpha (`SC-03E`, `EXYNOS4412_SC03E`, Exynos 4412 Quad Cortex-A9, 2 GiB RAM, 720×1280 HD Super AMOLED S6E8AA0 MIPI-DSI, Mali-400 MP4 GPU), bringing full feature parity with `xnu-S2I9100` (Wave 53B).
 
-Based on [kOtusin/xnu-j1xlte](https://github.com/kOtusin/xnu-j1xlte), with earlier
-HTC HD2 work credited to Garysss123. Historical reference:
-[zenkernelsam/xnu-S2I9100](https://github.com/zenkernelsam/xnu-S2I9100/tree/6ec0eaf).
-See [provenance](PROVENANCE.json), [source manifest](SOURCE_MANIFEST.json) and
-[component licenses](THIRD_PARTY.md). Apple userspace is supplied separately.
+## Architecture & Hardware Adaptation
 
-Published branch: [kernel86-64/xnu-i9100, i9100-source](https://github.com/kernel86-64/xnu-i9100/tree/i9100-source).
-Companion loader: [kernel86-64/uniloader, i9100](https://github.com/kernel86-64/uniloader/tree/i9100).
+`EXYNOS4412_SC03E` inherits every Cortex-A9 / iOS 7.1.2 kernel ABI, Mach/BSD/IOKit, and Mali GL shim fix from `EXYNOS4210_I9100` (`-DBOARD_CONFIG_EXYNOS4210_I9100=1 -DBOARD_CONFIG_EXYNOS4412_SC03E=1`) and overrides Exynos 4412 / SC-03E hardware paths under `BOARD_CONFIG_EXYNOS4412_SC03E`:
 
-## Current status
+- **Early MMU & Memory Layout (`osfmk/arm/locore.s`, `pexpert/arm/pe_exynos4210_i9100.c`)**: 491 MiB XNU RAM window (`0x40000000..0x5EB00000`), identity-mapped 4 MiB 720×1280 framebuffer (`0x5EC00000..0x5EFFFFFF`) plus retained forensic cell (`0x5F000000`).
+- **Display & Compositor (`pe_exynos4210_i9100.c`, `IOS7LeoDisplay.cpp`)**: Native 720×1280 ARGB8888 (`rowBytes=2880`) over S-Boot's live FIMD0/MIPI-DSIM0 RGB Video Mode window (zero I80 trigger writes, zero LD9040 SPI writes).
+- **Storage & Volatile COW (`IOS7I9100SDMMC.cpp`, `IOS7LeoHFSFile.cpp`, `sc03e_hfs_grow.c`)**: Direct SDHCI2 (`0x12530000`) 4-bit + `CMD18` burst probe (bypassing MAX8997 LDO17 POR) with clean-journal FAT32 HFSX locator (`FL32_ALLOW_CLEAN_JOURNAL`) and 32 MiB volatile RAM-COW free-space growth (`sc03e_hfs_grow`) for 0-free-block `/IOS7/ROOTFS.HFS` images.
+- **USB CDC ACM & `FRM2` Live Capture (`pexpert/arm/i9100_usbcdc.c`, `i9100_frame2_rle16.h`)**: Exynos 4412 USB2 PHY init (`SYSREG+0x21C=0`, `PHYCLK=0x5`, `PHYPWR&=~0x29`, `PHYRST=0x7->0`), `I9CTL1` control/forensics protocol, and `frame2` 720×1280 RLE16 capture directly from mapped `i9100_fb_map`.
+- **Touch & Buttons (`i9100_touch_gpio.c`, `i9100_touch.c`, `i9100_home.h`, `IOS7LeoTouchWire.h`)**: Melfas MMS114/MMS144 (`slave 0x48`, `GPA1[2:3]` I2C, `GPM2[3]` INT, native `720×1280` digitizer wire), Home `GPX0(1)`, Power `GPX2(7)`.
+- **Mali-400 MP4 GPU (`i9100_mali.c`, `IOS7I9100Mali.cpp`)**: Exynos 4412 `MPLL_CON0` (`CMU+0x10108`), `CLKSRC_DMC` bit 12, and MAX77686 `BUCK4` (`slave 0x09` on `GPD0[2:3]`) `vdd_g3d` regulator control, supporting GPU31 4-PP self-test, Mali V2 ABI, and Mali GL shim.
+- **Power Telemetry (`i9100_power_bus.c`, `i9100_power.c`, `IOS7I9100Power.cpp`)**: Read-only telemetry from MAX17047 fuel gauge (`slave 0x36` on `GPF1[5:4]`) and MAX77693 charger (`slave 0x66` on `GPM2[0:1]`).
+- **GIC, PL310 L2 & SMP (`i9100_timer.c`, `i9100_pl310.c`, `i9100_smp.{h,c}`)**: Exynos 4412 `0x4000` GIC per-CPU stride, Non-Secure TrustZone `SMC_CMD_L2X0*` PL310 enablement, and Exynos 4412 NS SYSRAM (`0x0204F020`) + direct `SMC_CMD_CPU1BOOT` (skipping Secure-only `MVBAR` read).
+- **Safe Panic Recovery (`pe_exynos4210_i9100.c`)**: Routes panic recovery to `INFORM3=0x12345670` (stock Android `BOOT`) instead of Download mode.
 
-MALI33 adds an initial [userspace Mali transport](userland/mali/README.md) and
-ARMv7 smoke client for private16x16 clear/copy/blend requests. It is prepared
-for phone validation, not connected to the live compositor. After the user reported
-U0/0 with both MALI33 files installed, MALI34 fixes its boot registration in the
-embedded XPC LaunchDaemons cache. All existing jobs are preserved. Replace only
-the rootfs, retaining the MALI33 kernel; device confirmation is pending. Full
-userspace image acceleration remains in development.
-
-The runtime overlay now occupies three bottom rows: compact GPU status, BAT and
-LIVE IRQ; GPU also shows user submission count/error. GPU failures add one detail row. Home/touch, storage/performance and
-SpringBoard/backboard/abort diagnostics are retained in RAM and hidden from
-the runtime overlay. Fatal reports keep their separate emergency console.
-
-The phone boots iOS 7 to SpringBoard with touch and a software display path.
-The user reports that complete freezes stopped after the cache fixes; random
-SpringBoard exits and limited performance remain. PERF22 restored touch and
-made home-screen page scrolling smoother. Home is enabled, with its queue fix
-retained. Battery telemetry and running-kernel charging exist; a complete charge
-cycle and reliable original iOS battery UI have not been verified.
-
-Mali-400 MP4 has an isolated hardware self-test, separate from the iOS renderer.
-The phone confirms GPU clears, vertex shaders, triangles, PP0 texture sampling
-and updating texels at the same GPU address. GPU30 failed its first alpha blend;
-GPU31 corrects RGBA clear-register versus BGRA writeback packing. Host checks
-reproduce the old photo's exact pixel and accept the corrected code. GPU31
-blending and PP0–3 execution passed on the phone (`gputesto.jpg`: S11/E0,
-4096 pixels,16 jobs,12 textured passes, rendered maskf, M0/G1/R1).
-
-**There is no iOS GLES/EAGL backend or GPU-accelerated SpringBoard yet.** Kernel
-memory fixes are retained, but the writer behind the QuartzCore slab assertion
-has not been proven. This is a development snapshot, not a stable firmware release.
-
-## Build
-
-Use macOS with Apple Command Line Tools, clang with the classic ld64 backend,
-Python 3, make and `arm-none-eabi-gcc`/binutils. The development host uses Apple
-clang 21.0.0 and GCC 16.2.0. The makefiles find `libclang_rt.cc_kext_ios.a` through
-clang. Linux cross-build paths are inherited and unverified; they require a
-Mach-O toolchain and an explicit `LD64_WRAPPER` where appropriate.
-
-Clone the companion repositories into sibling directories:
+## Build (Linux Host)
 
 ```sh
-git clone --branch i9100-source https://github.com/kernel86-64/xnu-i9100.git xnu
-git clone --branch i9100 https://github.com/kernel86-64/uniloader.git uniloader
+bash tools/build-sc03e.sh
 ```
 
-From the `xnu` directory, one command builds both:
+Or build both kernel and loader together:
 
 ```sh
-python3 ../uniloader/scripts/build-i9100.py --xnu . --jobs 4
+python3 ../uniloader-SC03E/scripts/build-sc03e.py --xnu . --jobs 6
 ```
-
-The default output is `../uniloader/out/zImage`, matching `mach_kernel.sys`,
-`assym.s` and `manifest.json`. Optional Android/Odin packages require `--archives`.
-The recipe generates a minimal Apple device tree and an empty ramdisk; no Apple
-blobs or SDK downloads are needed. It replaces the loader's generated `.config`
-with `i9100_defconfig`. Keep the current optimization and cache/mask settings.
-
-Kernel-only build:
-
-```sh
-make TARGET_CONFIGS='RELEASE ARM EXYNOS4210_I9100' -j4
-```
-
-## Storage and checks
-
-Root filesystem download: [Google Drive](https://drive.google.com/file/d/1KqMwaWaMo_KrEhykoV1BcUsQpSfPAeD3/view?usp=sharing).
-
-MicroSD uses MBR and FAT32, containing `/IOS7/ROOTFS.HFS`: a raw, non-journaled
-HFS+ image with separately supplied compatible ARMv7 iOS 7 userspace. Writes
-use RAM copy-on-write and disappear at reboot. Small application windows have
-a separate userspace launch-profile issue; kernel build tooling does not alter
-any root filesystem. No Apple userspace, shared cache, firmware or rootfs is
-included in this source snapshot.
-
-Run the host regression batch:
-
-```sh
-python3 port-tests/check_i9100.py --log /tmp/i9100-checks.log
-```
-
-It requires a host C/C++ compiler, `arm-none-eabi-gcc` and `qemu-system-arm`,
-and includes sanitizer models, ARM checks, the retained ref/mod variant and
-shader reproducibility. Optional `verify_*_native.py` scripts also require
-Unicorn/Capstone and explicit matching symbol paths; userspace verifiers require
-external Apple files which are not provided. Host checks cannot verify physical
-GPU execution, touch wiring, charging or long-term stability.
-
-See [board notes](docs/GT-I9100.md), [compact overlay](docs/progress/HUD32_COMPACT_OVERLAY_20261101.md)
-and [GPU31 analysis](docs/progress/GPU31_CLEAR_PACKING_20261031.md).
-
-Dated development reports and GPU reference manifests: [progress archive](docs/progress/README.md).

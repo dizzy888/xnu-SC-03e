@@ -99,6 +99,12 @@ static void i9100_boost_irq_restore(void *, uint32_t prev) { (void)ml_set_interr
 
 extern "C" int i9100_cpu_boost_1200mhz(struct i9100_power_hw *power_hw)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* Exynos 4412 S-Boot already clocks Cortex-A9 at 800-1000+ MHz via MAX77686;
+  * never send MAX8997 BUCK1 commands to MAX77693. */
+ (void)power_hw;
+ return 0;
+#else
  unsigned enable = 0U;
  if (!PE_parse_boot_argn("i9100cpu1200", &enable, sizeof(enable)) || enable == 0U) {
   i9100_cpu_hw_diag.boost_enabled = 0U;
@@ -138,6 +144,7 @@ extern "C" int i9100_cpu_boost_1200mhz(struct i9100_power_hw *power_hw)
   i9100_cpu_hw_diag.apll_after, i9100_cpu_hw_diag.div0_after,
   i9100_cpu_hw_diag.div1_after, i9100_cpu_hw_diag.armclk_after_mhz);
  return rc;
+#endif
 }
 static void i9100_power_cdc_report(void)
 {
@@ -253,7 +260,11 @@ bool IOS7I9100Power::start(IOService *provider)
  boot_args *args=(boot_args *)PE_state.bootArgs;
  if(!args || args->machineType!=0xdc4U)return false;
  /* Exynos4210 ADC is 0x13910000, NOT Exynos4412's 0x126c0000. */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ const uint32_t address[4]={0x11400000U,0x11000000U,0x10030000U,0x126c0000U};
+#else
  const uint32_t address[4]={0x11400000U,0x11000000U,0x10030000U,0x13910000U};
+#endif
  for(unsigned n=0;n<4;n++){
   device[n]=IOMemoryDescriptor::withPhysicalAddress(address[n],n==2?0x10000U:4096U,kIODirectionInOut);
   mapping[n]=device[n]?device[n]->map(kIOMapInhibitCache):0;
@@ -272,8 +283,38 @@ bool IOS7I9100Power::start(IOService *provider)
  io.sub_read=i9100_power_sub_read;io.sub_enable=i9100_power_sub_enable;io.now_ns=now;
  int result=i9100_power_init(&battery,&io,revision);
  i9100_power_reason=result;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* Route MAX77693 MUIC D+/D- analog switch to AP_USB (CTRL1=0x09, CTRL2 CPEn=1/LOWPWD=0)
+  * so Exynos 4412 DWC2 OTG reaches the host USB port even after non-Download boot. */
+ {
+  uint8_t c1=0,c2=0,c1a=0,c2a=0;
+  int r1=i9100_power_muic_read(&hw,0x0c,&c1);
+  int r2=i9100_power_muic_read(&hw,0x0d,&c2);
+  if(r1) (void)i9100_power_muic_write(&hw,0x0c,(uint8_t)((c1 & ~0x3fU) | 0x09U));
+  if(r2) (void)i9100_power_muic_write(&hw,0x0d,(uint8_t)((c2 & ~0x05U) | 0x04U));
+  (void)i9100_power_muic_read(&hw,0x0c,&c1a);
+  (void)i9100_power_muic_read(&hw,0x0d,&c2a);
+  IOLog("SC03E MUIC AP_USB: CTRL1 %02x->%02x CTRL2 %02x->%02x (ok=%d/%d)\n",c1,c1a,c2,c2a,r1,r2);
+ }
+ /* Power up Melfas touchscreen rails via MAX77686 LDO23 (3.3V "touch", 0x56) and
+  * LDO24 (1.8V "touch_1.8v", 0x57) before IOS7LeoHIDTouch probes 0x48 on GPA1[2:3]. */
+ {
+  uint8_t l23=0,l24=0,l23a=0,l24a=0;
+  int ok23=i9100_sc03e_max77686_read(&hw,0x56,&l23);
+  int ok24=i9100_sc03e_max77686_read(&hw,0x57,&l24);
+  if(ok23) (void)i9100_sc03e_max77686_write(&hw,0x56,0xf2U); /* 3.3V ON */
+  if(ok24) (void)i9100_sc03e_max77686_write(&hw,0x57,0xd4U); /* 1.8V ON */
+  (void)i9100_sc03e_max77686_read(&hw,0x56,&l23a);
+  (void)i9100_sc03e_max77686_read(&hw,0x57,&l24a);
+  if(ok23 || ok24) IODelay(80000);
+  IOLog("SC03E TSP LDO: LDO23 %02x->%02x LDO24 %02x->%02x (ok=%d/%d)\n",l23,l23a,l24,l24a,ok23,ok24);
+ }
+ IOLog("I9100 POWER rev=%u controller=MAX77693+MAX17047 init=%d (SC-03E read-only telemetry)\n",
+  revision,result);
+#else
  IOLog("I9100 POWER rev=%u controller=%s init=%d (USB rate, thermal ADC%u)\n",
   revision,battery.use_sub?"MAX8922":"MAX8997",result,battery.use_sub?7:6);
+#endif
  if(result)return false;
  (void)i9100_cpu_boost_1200mhz(&hw);
  /* Preserve the same insertion's protected elapsed period across a supervised
@@ -305,8 +346,13 @@ bool IOS7I9100Power::start(IOService *provider)
  if(!loop || !timer || loop->addEventSource(timer)!=kIOReturnSuccess)return false;
  setName("IOS7I9100Battery");setProperty("Built-In",true);
  setProperty("BatteryHardwareRevision",revision,32);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ setProperty("ChargerController","MAX77693");
+ setProperty("FuelGauge","MAX17047");setProperty("ChargingPolicy","Hardware-autonomous MAX77693; read-only telemetry");
+#else
  setProperty("ChargerController",battery.use_sub?"MAX8922":"MAX8997");
  setProperty("FuelGauge","MAX17042");setProperty("ChargingPolicy","USB rate; 4.2V; thermistor and voltage checks");
+#endif
  setMaxCapacity(100);setTimeRemaining(-1);
  sample();
  if(timer->setTimeoutMS(5000)!=kIOReturnSuccess){

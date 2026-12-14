@@ -5,6 +5,22 @@
 #include "i9100_touch.h"
 #include <string.h>
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100) || defined(I9100_TOUCH_HOST_TEST)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+/* SC-03E Melfas MMS114/MMS144: GPA1[2]=SDA, GPA1[3]=SCL (same as U1),
+ * GPM2[3] (GPIO2 + 0x2A0 bit 3) = active-low INT, I2C slave 0x48, 8-bit reg. */
+#define A_CON 0x20U
+#define A_DAT 0x24U
+#define A_PUD 0x28U
+#define L_CON 0xc0U
+#define L_DAT 0xc4U
+#define L_PUD 0xc8U
+#define X_CON 0x2a0U
+#define X_DAT 0x2a4U
+#define X_PUD 0x2a8U
+#define SDA 2U
+#define SCL 3U
+#define ADDRESS 0x48U
+#else
 #define A_CON 0x20U
 #define A_DAT 0x24U
 #define A_PUD 0x28U
@@ -17,6 +33,7 @@
 #define SDA 2U
 #define SCL 3U
 #define ADDRESS 0x4aU
+#endif
 static uint32_t rd(struct i9100_touch_bus *b,unsigned region,unsigned reg)
 { return b->io.read(b->io.cookie,region,reg); }
 static void wr(struct i9100_touch_bus *b,unsigned region,unsigned reg,uint32_t value)
@@ -124,7 +141,9 @@ int i9100_touch_bus_read(void *cookie,uint16_t reg,uint8_t *out,uint32_t bytes)
   rc=start(b);
   if(!rc){b->last_phase=2;rc=send(b,ADDRESS<<1);}
   if(!rc){b->last_phase=3;rc=send(b,(uint8_t)reg);}
+#if !defined(BOARD_CONFIG_EXYNOS4412_SC03E)
   if(!rc){b->last_phase=4;rc=send(b,(uint8_t)(reg>>8));}
+#endif
   if(!rc){b->last_phase=5;rc=start(b);}
   if(!rc){b->last_phase=6;rc=send(b,(ADDRESS<<1)|1U);}
   if(!rc)b->last_phase=7;
@@ -143,7 +162,9 @@ int i9100_touch_bus_write(void *cookie,uint16_t reg,const uint8_t *data,uint32_t
  guarded=begin_transfer(b,reg,bytes);rc=start(b);
  if(!rc){b->last_phase=2;rc=send(b,ADDRESS<<1);}
  if(!rc){b->last_phase=3;rc=send(b,(uint8_t)reg);}
+#if !defined(BOARD_CONFIG_EXYNOS4412_SC03E)
  if(!rc){b->last_phase=4;rc=send(b,(uint8_t)(reg>>8));}
+#endif
  if(!rc)b->last_phase=7;
  for(i=0;i<bytes && !rc;i++)rc=send(b,data[i]);
  return finish(b,rc,guarded);
@@ -153,7 +174,11 @@ int i9100_touch_bus_changed(void *cookie)
 {
  struct i9100_touch_bus *b=cookie;
  if(!b || !b->configured)return I9100_TOUCH_NOT_READY;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ return !(rd(b,1,X_DAT)&(1U<<3));
+#else
  return !(rd(b,1,X_DAT)&(1U<<4));
+#endif
 }
 int i9100_touch_bus_init(struct i9100_touch_bus *b,const struct i9100_touch_gpio_io *io)
 {
@@ -163,6 +188,14 @@ int i9100_touch_bus_init(struct i9100_touch_bus *b,const struct i9100_touch_gpio
  for(i=0;i<3;i++){b->saved_a[i]=rd(b,0,A_CON+i*4);b->saved_l[i]=rd(b,1,L_CON+i*4);}
  b->saved_x[0]=rd(b,1,X_CON);b->saved_x[1]=rd(b,1,X_PUD);
  b->configured=1;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* SC-03E: S-Boot already powers TSP; configure GPM2[3] as input + GPA1[2:3] open-drain. */
+ update(b,1,X_CON,15U<<12,0);
+ update(b,1,X_PUD,3U<<6,0);
+ release_line(b,SDA);release_line(b,SCL);
+ update(b,0,A_PUD,15U<<4,15U<<4);
+ pause_us(b,10000);
+#else
  /* Only the dedicated TSP power enable is driven high. */
  update(b,1,L_DAT,1U<<3,1U<<3);
  update(b,1,L_CON,15U<<12,1U<<12);
@@ -173,6 +206,7 @@ int i9100_touch_bus_init(struct i9100_touch_bus *b,const struct i9100_touch_gpio
  update(b,0,A_PUD,15U<<4,15U<<4);
  /* Samsung U1 uses 70ms rail settle + 40ms controller startup. */
  pause_us(b,70000);pause_us(b,40000);
+#endif
  b->last_error=recover(b);
  return b->last_error;
 }
@@ -183,11 +217,16 @@ void i9100_touch_bus_fini(struct i9100_touch_bus *b)
  update(b,0,A_DAT,12U,b->saved_a[1]);
  update(b,0,A_PUD,15U<<4,b->saved_a[2]);
  update(b,0,A_CON,255U<<8,b->saved_a[0]);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ update(b,1,X_PUD,3U<<6,b->saved_x[1]);
+ update(b,1,X_CON,15U<<12,b->saved_x[0]);
+#else
  update(b,1,X_PUD,3U<<8,b->saved_x[1]);
  update(b,1,X_CON,15U<<16,b->saved_x[0]);
  update(b,1,L_DAT,1U<<3,b->saved_l[1]);
  update(b,1,L_PUD,3U<<6,b->saved_l[2]);
  update(b,1,L_CON,15U<<12,b->saved_l[0]);
+#endif
  b->configured=0;
 }
 #endif

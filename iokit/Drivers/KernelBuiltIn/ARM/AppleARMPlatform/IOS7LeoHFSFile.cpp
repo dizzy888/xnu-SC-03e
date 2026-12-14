@@ -11,6 +11,9 @@
 #include <kern/debug.h>
 #include "fat_locator.h"
 #include "leo_cow.h"
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+#include "sc03e_hfs_grow.h"
+#endif
 #include "leo_read_cache.h"
 #include <mach/vm_param.h>
 /* Exact counter declarations from osfmk/vm/vm_page.h, lines 411/429/443.
@@ -85,7 +88,7 @@ class IOS7LeoHFSFile : public IOBlockStorageDevice {
  IOMedia *raw;IOBufferMemoryDescriptor *bounce,*multiBounce;IOLock *mutex;
  static const UInt32 kMultiBounceSectors = 64U;
  fl32_work *work;fl32_extent *extents;fl32_image image;
- UInt64 rawSectors;
+ UInt64 rawSectors,mediaSectors;
  bool rawOpened,initialized,faulted,cowReady;
  leo_cow cow;UInt8 *cowArena;leo_cow_entry *cowEntries;uint32_t *cowPending;
  UInt32 cowArenaBytes,cowEntryBytes,cowPendingBytes;
@@ -104,7 +107,7 @@ public:
  virtual void free();
  bool recognized()const{return initialized&&!faulted&&image.magic==FL32_IMAGE_MAGIC;}
  bool writable()const{return cowReady&&!faulted;}
- UInt64 fileBytes()const{return image.file_bytes;}
+ UInt64 fileBytes()const{return mediaSectors?mediaSectors*512ULL:image.file_bytes;}
  virtual IOReturn doAsyncReadWrite(IOMemoryDescriptor *,UInt64,UInt64,IOStorageAttributes *,IOStorageCompletion *);
  virtual IOReturn doEjectMedia(){return kIOReturnUnsupported;}
  virtual IOReturn doFormatMedia(UInt64){return kIOReturnNotWritable;}
@@ -171,7 +174,9 @@ int IOS7LeoHFSFile::read512(void *cookie,uint64_t lba,uint8_t out[512])
 {return (int)((IOS7LeoHFSFile *)cookie)->readPhysical(lba,out);}
 int IOS7LeoHFSFile::readCowBase(void *cookie,uint64_t logical,uint8_t out[512])
 {
- return (int)((IOS7LeoHFSFile *)cookie)->readImage(logical,out);
+ IOS7LeoHFSFile *self=(IOS7LeoHFSFile *)cookie;
+ if(logical>=self->image.image_sectors){bzero(out,512);return (int)kIOReturnSuccess;}
+ return (int)self->readImage(logical,out);
 }
 int IOS7LeoHFSFile::readImageBase(void *cookie,uint64_t logical,uint8_t out[512])
 {
@@ -279,13 +284,30 @@ bool IOS7LeoHFSFile::start(IOService *provider)
  work=(fl32_work *)IOMalloc(sizeof(*work));extents=(fl32_extent *)IOMalloc(sizeof(*extents)*LEO_EXTENT_CAP);
  if(!mutex||!bounce||!work||!extents){phase(StorageFailed,0,kIOReturnNoMemory);return false;}
  fl32_io io={this,read512,rawSectors};
- fl32_limits limits={131072U,128U,0ULL};
+ fl32_limits limits={131072U,128U,0ULL,0U};
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ limits.flags=FL32_ALLOW_CLEAN_JOURNAL;
+#endif
  phase(LocatingFile);int result=fl32_locate(&io,&limits,work,extents,LEO_EXTENT_CAP,&image);
  if(result!=FL32_OK){phase(StorageFailed,result,(IOReturn)work->backend_error);ios7leo_root_file_status();return false;}
  if(image.magic!=FL32_IMAGE_MAGIC||(limits.expected_file_bytes&&image.file_bytes!=limits.expected_file_bytes)||
     !image.extent_count||image.extent_count>LEO_EXTENT_CAP){phase(StorageFailed,FL32_RANGE);return false;}
- initialized=true;
+ mediaSectors=image.image_sectors;initialized=true;
  if(!initializeCow()){phase(StorageFailed,0,kIOReturnNoMemory);ios7leo_root_file_status();return false;}
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ {
+  sc03e_hfs_growth growth;
+  int gr=sc03e_hfs_grow(&cow,image.image_sectors,4096U,&growth);
+  if(gr==SC03E_HFS_GROW_OK){
+   mediaSectors=growth.virtual_sectors;cowStatus(kIOReturnSuccess,false,false);
+   IOLog("SC03E HFSGROW source=%u virtual=%u free=%u block=%u patches=%u VOLATILE=1 BASE_SD_RO=1\n",
+    growth.source_blocks,growth.virtual_blocks,growth.free_blocks,growth.block_bytes,growth.metadata_sectors);
+  }else{
+   IOLog("SC03E HFSGROW skipped/failed result=%d; retaining base size %llu sectors\n",
+    gr,(unsigned long long)image.image_sectors);
+  }
+ }
+#endif
  initializeReadCache();
  saved=IOSimpleLockLockDisableInterrupt(statusLock);rootStatus.file_validated=1;rootStatus.file_bytes=image.file_bytes;
  IOSimpleLockUnlockEnableInterrupt(statusLock,saved);phase(ValidatedHFS);
@@ -317,8 +339,8 @@ static IOReturn cowResult(leo_cow *cow,int result)
 IOReturn IOS7LeoHFSFile::doAsyncReadWrite(IOMemoryDescriptor *buffer,UInt64 block,UInt64 count,
  IOStorageAttributes *attributes,IOStorageCompletion *completion)
 {
- if(!buffer||!completion||!completion->action||!initialized||!cowReady||!count||block>=image.image_sectors||
-    count>image.image_sectors-block||count>UINT64_MAX/512U||count*512U!=buffer->getLength())return kIOReturnBadArgument;
+ if(!buffer||!completion||!completion->action||!initialized||!cowReady||!count||block>=mediaSectors||
+    count>mediaSectors-block||count>UINT64_MAX/512U||count*512U!=buffer->getLength())return kIOReturnBadArgument;
  IODirection direction=buffer->getDirection();if(direction!=kIODirectionIn&&direction!=kIODirectionOut)return kIOReturnBadArgument;
  if(attributes&&(attributes->options||attributes->reserved0032||attributes->reserved0064))return kIOReturnUnsupported;
  IOStorageCompletion saved=*completion;UInt64 completed=0;IOReturn result=kIOReturnSuccess;UInt8 bytes[512];bool wrote=false,backendFailed=false;
@@ -328,8 +350,10 @@ IOReturn IOS7LeoHFSFile::doAsyncReadWrite(IOMemoryDescriptor *buffer,UInt64 bloc
   if(direction==kIODirectionIn){
    UInt64 logical=block+index;
    UInt64 rem=count-index;
-   if(rem>1U && multiBounce && !leo_cow_has_sector(&cow,logical)){
-    UInt32 maxRun=rem>kMultiBounceSectors?kMultiBounceSectors:(UInt32)rem;
+   if(rem>1U && multiBounce && logical<image.image_sectors && !leo_cow_has_sector(&cow,logical)){
+    UInt64 baseRem=image.image_sectors-logical;
+    UInt64 burstLimit=rem<baseRem?rem:baseRem;
+    UInt32 maxRun=burstLimit>kMultiBounceSectors?kMultiBounceSectors:(UInt32)burstLimit;
     UInt32 cowFree=0;
     while(cowFree<maxRun && !leo_cow_has_sector(&cow,logical+cowFree)){
      UInt32 pageRem=8U-(UInt32)((logical+cowFree)&7U);
@@ -384,7 +408,7 @@ char *IOS7LeoHFSFile::getProductString(){static char t[]="Leo SD HFS file";retur
 char *IOS7LeoHFSFile::getRevisionString(){static char t[]="Volatile COW";return t;}
 char *IOS7LeoHFSFile::getAdditionalDeviceInfoString(){static char t[]=LEO_ROOT_FILE;return t;}
 IOReturn IOS7LeoHFSFile::reportBlockSize(UInt64 *v){if(!v)return kIOReturnBadArgument;*v=512;return kIOReturnSuccess;}
-IOReturn IOS7LeoHFSFile::reportMaxValidBlock(UInt64 *v){if(!v||!initialized)return kIOReturnNotReady;*v=image.image_sectors-1;return kIOReturnSuccess;}
+IOReturn IOS7LeoHFSFile::reportMaxValidBlock(UInt64 *v){if(!v||!initialized)return kIOReturnNotReady;*v=mediaSectors-1;return kIOReturnSuccess;}
 IOReturn IOS7LeoHFSFile::reportEjectability(bool *v){if(!v)return kIOReturnBadArgument;*v=false;return kIOReturnSuccess;}
 IOReturn IOS7LeoHFSFile::reportLockability(bool *v){if(!v)return kIOReturnBadArgument;*v=false;return kIOReturnSuccess;}
 IOReturn IOS7LeoHFSFile::reportRemovability(bool *v){if(!v)return kIOReturnBadArgument;*v=false;return kIOReturnSuccess;}

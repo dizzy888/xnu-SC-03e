@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# SETUP host tools (config/md/decomment/...) on Linux: filter out Darwin and
+# clang-only warning flags, then invoke the host GCC (which has libc/crt/libgcc).
+args=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -isysroot|-arch|-target|-framework) shift 2;;
+        -mmacosx-version-min=*|-mios-version-min=*|-miphoneos-version-min=*|-target=*|-F*) shift;;
+        -Wno-error=incompatible-function-pointer-types|-Wno-error=deprecated-non-prototype) shift;;
+        *) args+=("$1"); shift;;
+    esac
+done
+link=1
+for a in "${args[@]}"; do
+    case "$a" in -c|-E|-S|-M|-fsyntax-only) link=0;; esac
+done
+if [ $link = 1 ]; then
+    args=(-fuse-ld=bfd "${args[@]}")
+else
+    args=(-std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration -Wno-incompatible-pointer-types "${args[@]}")
+fi
+exec "${HOST_REAL_CC:-cc}" "${args[@]}"

@@ -123,9 +123,21 @@ uint32_t IOS7I9100Mali::busRead(void *c,unsigned r,unsigned o)
 void IOS7I9100Mali::busWrite(void *c,unsigned r,unsigned o,uint32_t v)
 {if(r==0)write(c,3,o,v);}
 int IOS7I9100Mali::pmicRead(void *c,unsigned r,uint8_t *v)
-{return i9100_power_pmic_read(&((IOS7I9100Mali *)c)->pmic,r,v);}
+{
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ return i9100_sc03e_max77686_read(&((IOS7I9100Mali *)c)->pmic,r,v);
+#else
+ return i9100_power_pmic_read(&((IOS7I9100Mali *)c)->pmic,r,v);
+#endif
+}
 int IOS7I9100Mali::pmicWrite(void *c,unsigned r,uint8_t v)
-{return i9100_power_pmic_write(&((IOS7I9100Mali *)c)->pmic,r,v);}
+{
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ return i9100_sc03e_max77686_write(&((IOS7I9100Mali *)c)->pmic,r,v);
+#else
+ return i9100_power_pmic_write(&((IOS7I9100Mali *)c)->pmic,r,v);
+#endif
+}
 void IOS7I9100Mali::delay(void *,unsigned us){IODelay(us);}
 void IOS7I9100Mali::barrier(void *){__asm__ volatile("dsb sy" ::: "memory");}
 /* Same UP exclusion as the existing MAX8997 driver: GPIO transactions cannot

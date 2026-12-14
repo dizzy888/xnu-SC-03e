@@ -5,8 +5,13 @@
 
 #define I9100_FRM2_HEADER_BYTES 20U
 #define I9100_FRM2_FLAG_RLE16   0x0001U
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+#define I9100_FRM2_FB_W         720U
+#define I9100_FRM2_FB_H         1280U
+#else
 #define I9100_FRM2_FB_W         480U
 #define I9100_FRM2_FB_H         800U
+#endif
 
 static inline uint16_t
 i9100_bgrx32_to_rgb565le(uint32_t p)

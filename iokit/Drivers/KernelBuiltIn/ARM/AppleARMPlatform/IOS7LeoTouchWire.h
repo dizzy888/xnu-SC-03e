@@ -30,7 +30,11 @@ typedef char LeoHIDCount24[(__builtin_offsetof(LeoHIDHeader,eventCount)==24)?1:-
 static bool leo_touch_make_hid_packet(uint32_t x,uint32_t y,uint32_t down,
  bool previousDown,uint64_t timestamp,uint64_t sender,LeoHIDPacket *packet)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(!packet || x>=720U || y>=1280U || down>1U || !timestamp || !sender)return false;
+#else
  if(!packet || x>=480U || y>=800U || down>1U || !timestamp || !sender)return false;
+#endif
  if(!down && !previousDown)return false;
  uint32_t options=1U|16U|0x80000U|(down?0x30000U:0U);
  uint32_t mask=4U|(down!=(unsigned)previousDown?3U:0U);
@@ -42,7 +46,11 @@ static bool leo_touch_make_hid_packet(uint32_t x,uint32_t y,uint32_t down,
   * ARM toolchain emit unresolved scoped memcpy symbols. Wire ABI is unchanged. */
  packet->hand.size=sizeof(LeoHIDDigitizer);packet->hand.type=11;
  packet->hand.options=options|2U;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ packet->hand.x=(int32_t)(x*65536U/719U);packet->hand.y=(int32_t)(y*65536U/1279U);
+#else
  packet->hand.x=(int32_t)(x*65536U/479U);packet->hand.y=(int32_t)(y*65536U/799U);
+#endif
  packet->hand.transducerType=3;packet->hand.eventMask=packet->hand.childEventMask=mask;
  packet->finger.size=sizeof(LeoHIDDigitizer);packet->finger.type=11;
  packet->finger.options=options;packet->finger.depth=1;

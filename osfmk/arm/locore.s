@@ -142,7 +142,40 @@ mmu_reinitialize:
     mov     r7, r7, lsl#20
     orr     r8, r7, r6
     str     r8, [r5]
-#ifdef BOARD_CONFIG_EXYNOS4210_I9100
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* SC-03E: identity-map 720x1280 FB (0x5EC00000..0x5EF84000, 4 MiB)
+     * plus retained forensic/panic cell at 0x5F000000. */
+    LoadConstantToReg(0x5EC00000, r7)
+    mov     r7, r7, lsr#20
+    add     r5, r4, r7, lsl#2
+    mov     r7, r7, lsl#20
+    orr     r8, r7, r6
+    str     r8, [r5]
+    LoadConstantToReg(0x5ED00000, r7)
+    mov     r7, r7, lsr#20
+    add     r5, r4, r7, lsl#2
+    mov     r7, r7, lsl#20
+    orr     r8, r7, r6
+    str     r8, [r5]
+    LoadConstantToReg(0x5EE00000, r7)
+    mov     r7, r7, lsr#20
+    add     r5, r4, r7, lsl#2
+    mov     r7, r7, lsl#20
+    orr     r8, r7, r6
+    str     r8, [r5]
+    LoadConstantToReg(0x5EF00000, r7)
+    mov     r7, r7, lsr#20
+    add     r5, r4, r7, lsl#2
+    mov     r7, r7, lsl#20
+    orr     r8, r7, r6
+    str     r8, [r5]
+    LoadConstantToReg(0x5F000000, r7)
+    mov     r7, r7, lsr#20
+    add     r5, r4, r7, lsl#2
+    mov     r7, r7, lsl#20
+    orr     r8, r7, r6
+    str     r8, [r5]
+#elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
     LoadConstantToReg(0x43E00000, r7)
     mov     r7, r7, lsr#20
     add     r5, r4, r7, lsl#2
@@ -282,7 +315,7 @@ mmu_initialized:
      */
     mov     r7, #0
 
-#if __ARM_PROCESSOR_CLASS_CORTEX_A9__
+#if __ARM_PROCESSOR_CLASS_CORTEX_A9__ && !defined(BOARD_CONFIG_EXYNOS4412_SC03E)
     /* Enable automatic-clock gating. */
     mrc     p15, 0, r4, c15, c0, 0
     orr     r4, r4, #1

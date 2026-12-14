@@ -26,6 +26,7 @@ extern unsigned i9ctl_fault_log_dump(char *buf, unsigned cap);
 extern unsigned i9ctl_stackshot_dump(char *buf, unsigned cap, const char *want);
 extern unsigned i9ctl_ipc_wait_dump(char *buf, unsigned cap, const char *want);
 extern unsigned int i9100_fb_physical;
+extern vm_offset_t i9100_fb_map;
 extern unsigned i9100_hid_swipe(unsigned x0,unsigned y0,unsigned x1,unsigned y1,unsigned ms);
 extern unsigned i9100_hid_home(unsigned ms);
 extern unsigned i9100_hid_power(unsigned ms);
@@ -44,11 +45,15 @@ static void i9100_usb_control_start(void);
 #define I9100_DWC2_PA	0x12480000U
 #define I9100_PHY_PA	0x125B0000U
 #define I9100_PMU_PA	0x10020000U
+#define I9100_SYSREG_PA	0x10010000U
 #define I9100_PMU_USBPHY	0x704U
 
 static vm_offset_t i9100_usb_map;
 static vm_offset_t i9100_phy_map;
 static vm_offset_t i9100_pmu_map;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+static vm_offset_t i9100_sysreg_map;
+#endif
 #ifndef I9100_USB_SIM
 decl_simple_lock_data(static, i9100_usb_lock)
 static volatile int i9100_usb_lock_ready;
@@ -522,6 +527,26 @@ static void uctl_command(void)
 				} else {
 #ifdef I9100_USB_SIM
 					answer = "ERR no-fb";
+#elif defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+					/* SC-03E FB @0x5EC00000 lives above XNU memSize (0x1EB00000);
+					 * read directly from its mapped kernel VA i9100_fb_map. */
+					if (!i9100_fb_map) {
+						answer = "ERR no-fb";
+					} else {
+						unsigned int rows = 0U;
+						unsigned int total = i9100_frame2_encode_band(
+							(const uint32_t *)i9100_fb_map,
+							I9100_FRM2_FB_W, I9100_FRM2_FB_H,
+							scale, y0, uctl_data, sizeof(uctl_data), &rows);
+						static char hdr[26];
+						uctl_doff = 0; uctl_dlen = total;
+						memcpy(hdr, "OK DATA ", 8);
+						uctl_hex8(hdr + 8, 0);
+						hdr[16] = ' ';
+						uctl_hex8(hdr + 17, total);
+						hdr[25] = '\0';
+						answer = hdr;
+					}
 #else
 					unsigned int fb_bytes = I9100_FRM2_FB_W * I9100_FRM2_FB_H * 4U;
 					if (!i9100_fb_physical || i9100_fb_physical < i9100_ram_start ||
@@ -778,6 +803,16 @@ static unsigned char usb_cfg_desc[] = {
 	7, 5, 0x01, 2, 0, 2, 0 };
 /* shared with the reset-poll keepalive above; initialised at devinit */
 static const unsigned char usb_str0[] = { 4, 3, 9, 4 };
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+static const unsigned char usb_str1[] = {
+	34, 3, 'S',0,'C',0,'-',0,'0',0,'3',0,'E',0,' ',0,'u',0,'n',0,'i',0,
+	'L',0,'o',0,'a',0,'d',0,'e',0,'r',0 };
+static const unsigned char usb_str2[] = {
+	24, 3, 'X',0,'N',0,'U',0,' ',0,'C',0,'D',0,'C',0,' ',0,'L',0,
+	'O',0,'G',0 };
+static const unsigned char usb_str3[] = {
+	20, 3, 'S',0,'C',0,'0',0,'3',0,'E',0,'-',0,'O',0,'S',0,'7',0 };
+#else
 static const unsigned char usb_str1[] = {
 	32, 3, 'i',0,'9',0,'1',0,'0',0,'0',0,' ',0,'u',0,'n',0,'i',0,
 	'L',0,'o',0,'a',0,'d',0,'e',0,'r',0 };
@@ -787,6 +822,7 @@ static const unsigned char usb_str2[] = {
 static const unsigned char usb_str3[] = {
 	24, 3, 'S',0,'2',0,'I',0,'9',0,'1',0,'0',0,'0',0,'-',0,
 	'O',0,'S',0,'6',0 };
+#endif
 static const unsigned char usb_qual_desc[] = {
 	10, 6, 0, 2, 2, 0, 0, 64, 1, 0 };
 
@@ -916,6 +952,22 @@ static void i9100_usb_pmu_set(unsigned int off, unsigned int bits)
 
 static void i9100_usb_hardinit(void)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	/* Exynos 4412 USB2 PHY (setup-usb-phy.c exynos_usb_dev_phy20_init +
+	 * regs-usb-phy-4212.h): enable USB_PHY_CONTROL, 24 MHz XusbXTI,
+	 * power up PHY0 + shared PHY1 common block, pulse resets, then select
+	 * the OTG device mux (SYSREG+0x21C = 0). */
+	i9100_usb_pmu_set(I9100_PMU_USBPHY, 1);
+	UPHYREG(4) = 0x5U;                         /* CLKSEL_24M, COMMON_ON_N=0 */
+	UPHYREG(0) &= ~(0x29U | (0x7U << 6));      /* PHY0 + PHY1_STD normal */
+	UPHYREG(8) |= 0x7U;                        /* PHY0_SWRST_MASK */
+	i9100_usb_spin(200);
+	UPHYREG(8) &= ~0x7U;
+	i9100_usb_spin(200);
+	if (i9100_sysreg_map)
+		*(volatile unsigned int *)(i9100_sysreg_map + 0x21CU) = 0U;
+	i9100_usb_spin(1000);
+#else
 	i9100_usb_pmu_set(I9100_PMU_USBPHY, 1);
 	UPHYREG(0) = 0x1f80;
 	UPHYREG(4) = 3;
@@ -924,12 +976,18 @@ static void i9100_usb_hardinit(void)
 	UPHYREG(8) = 0;
 	i9100_usb_spin(20000);
 	UPHYREG(0x24) = 0x001819bb;
+#endif
 
 	UWAIT(&UGRSTCTL, UGRST_AHBIDLE, UGRST_AHBIDLE);
 	UGRSTCTL = UGRST_CSFT;
 	UWAIT(&UGRSTCTL, UGRST_CSFT, 0);
 	UGAHBCFG = 1;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	/* Exynos 4412 uses 8-bit UTMI+ (TRDT=9, PHYIF=0) per vendor s3c_udc_otg.c! */
+	UGUSBCFG = (1u << 30) | (1u << 14) | (0x9u << 10) | (0u << 3) | 0x7u;
+#else
 	UGUSBCFG = (1 << 30) | 0x540f;
+#endif
 	i9100_usb_devinit();
 	UDCTL |= UDCTL_SFTDIS;
 	i9100_usb_spin(10000);
@@ -1427,6 +1485,9 @@ void i9100_usbcdc_setmap(void)
 	}
 	i9100_phy_map = ml_io_map(I9100_PHY_PA, 0x1000);
 	i9100_pmu_map = ml_io_map(I9100_PMU_PA, 0x4000);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	i9100_sysreg_map = ml_io_map(I9100_SYSREG_PA, 0x1000);
+#endif
 	i9100_usbcdc_init();
 	{
 		static const char msg[] = "\n[i9100-usbcdc] kernel CDC up, mode ";

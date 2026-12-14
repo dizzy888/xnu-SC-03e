@@ -83,9 +83,25 @@ static int transfer(struct i9100_power_hw *hw,unsigned fuel,unsigned slave,unsig
     (fuel && writing) || slave>127)return 0;
  I9_POWER_READY(hw,return 0);
  struct i9100_power_bus_ticket shared={0};
- if(!i9100_power_bus_enter(fuel,&shared))return 0;
+ if(!i9100_power_bus_enter(fuel==1U?1U:0U,&shared))return 0;
  if(!i9100_power_bus_filter(&shared,slave,reg,data,count,writing)){(void)i9100_power_bus_leave(&shared);return 0;}
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* SC-03E I2C buses:
+  *   fuel==0: MAX77693 charger/MUIC on GPM2[0]=SDA, GPM2[1]=SCL (GPIO2 + 0x2A0)
+  *   fuel==1: MAX17047 fuel gauge on GPF1[5]=SDA, GPF1[4]=SCL (GPIO1 + 0x1A0)
+  *   fuel==2: MAX77686 PMIC (vdd_g3d BUCK4) on GPD0[2]=SDA, GPD0[3]=SCL (GPIO1 + 0xA0)
+  */
+ struct bus b;
+ if (fuel == 2U) {
+  b = (struct bus){hw, 0U, 0x0a0U, 2U, 3U, 0, 0, 0};
+ } else if (fuel == 1U) {
+  b = (struct bus){hw, 0U, 0x1a0U, 5U, 4U, 0, 0, 0};
+ } else {
+  b = (struct bus){hw, 1U, 0x2a0U, 0U, 1U, 0, 0, 0};
+ }
+#else
  struct bus b={hw,fuel?1U:0U,fuel?0x1a0U:0x40U,fuel?0U:6U,fuel?1U:7U,0,0,0};
+#endif
  hw->enter(hw->cookie);
  b.con=rd(&b,0);b.dat=rd(&b,4);b.pull=rd(&b,8);
  uint32_t pins=(1U<<b.sda)|(1U<<b.scl);
@@ -115,6 +131,12 @@ int i9100_power_pmic_read(void *hw,unsigned reg,uint8_t *value)
 {uint8_t data=0;if(!value || !transfer(hw,0,0x66,reg,&data,1,0))return 0;*value=data;return 1;}
 int i9100_power_pmic_write(void *hw,unsigned reg,uint8_t value)
 {return transfer(hw,0,0x66,reg,&value,1,1);}
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+int i9100_sc03e_max77686_read(void *hw,unsigned reg,uint8_t *value)
+{uint8_t data=0;if(!value || !transfer(hw,2,0x09,reg,&data,1,0))return 0;*value=data;return 1;}
+int i9100_sc03e_max77686_write(void *hw,unsigned reg,uint8_t value)
+{return transfer(hw,2,0x09,reg,&value,1,1);}
+#endif
 int i9100_power_haptic_config_read(void *hw,uint8_t *value)
 {uint8_t data=0;if(!value||!transfer(hw,0,0x48,2,&data,1,0))return 0;*value=data;return 1;}
 int i9100_power_haptic_config_write(void *hw,uint8_t value)

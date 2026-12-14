@@ -56,6 +56,10 @@ struct i9100_power_hw {
 };
 int i9100_power_pmic_read(void *,unsigned,uint8_t *);
 int i9100_power_pmic_write(void *,unsigned,uint8_t);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+int i9100_sc03e_max77686_read(void *,unsigned,uint8_t *);
+int i9100_sc03e_max77686_write(void *,unsigned,uint8_t);
+#endif
 int i9100_power_muic_read(void *,unsigned,uint8_t *);
 int i9100_power_muic_write(void *,unsigned,uint8_t);
 int i9100_power_fuel_read(void *,unsigned,uint16_t *);

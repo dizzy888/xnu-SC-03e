@@ -21,9 +21,16 @@
  * CPU interface: +0x8000 * cpu (CPU0=0x10480000, CPU1=0x10488000)
  * Distributor SGI/PPI: +0x4000 * cpu (CPU0=0x10490000, CPU1=0x10494000)
  * Map at least 64 KiB (0x10000) for both regions so CPU1 aliases stay mapped. */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+/* Exynos 4412 GIC per-CPU bank stride is 0x4000 for BOTH GICC and GICD. */
+#define I9100_GIC_IO_BYTES 0x10000U
+#define I9100_GIC_CPU_PERCPU_OFFSET 0x4000U
+#define I9100_GIC_DIST_PERCPU_OFFSET 0x4000U
+#else
 #define I9100_GIC_IO_BYTES 0x10000U
 #define I9100_GIC_CPU_PERCPU_OFFSET 0x8000U
 #define I9100_GIC_DIST_PERCPU_OFFSET 0x4000U
+#endif
 
 /* MCT global block registers. */
 #define I9100_MCT_G_CTL 0x010U
@@ -132,12 +139,20 @@ static inline uint32_t i9100_gic_cpu_id(void)
 
 static inline vm_offset_t i9100_gic_cpu_base(uint32_t cpu)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    return i9100_gic_cpu + ((vm_offset_t)(cpu & 3U) * I9100_GIC_CPU_PERCPU_OFFSET);
+#else
     return i9100_gic_cpu + ((vm_offset_t)(cpu & 1U) * I9100_GIC_CPU_PERCPU_OFFSET);
+#endif
 }
 
 static inline vm_offset_t i9100_gic_dist_percpu_base(uint32_t cpu)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    return i9100_gic_dist + ((vm_offset_t)(cpu & 3U) * I9100_GIC_DIST_PERCPU_OFFSET);
+#else
     return i9100_gic_dist + ((vm_offset_t)(cpu & 1U) * I9100_GIC_DIST_PERCPU_OFFSET);
+#endif
 }
 
 /* MCT register write with the WSTAT handshake. */

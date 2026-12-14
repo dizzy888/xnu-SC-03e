@@ -47,8 +47,13 @@
 #define __ARM_PROCESSOR_CLASS_CORTEX_A8__ 1
 #endif
 
+/* SC-03E Exynos4412 Cortex-A9 boots in Non-Secure SVC under TrustZone where
+ * Cortex-A9 Power Control Register (CP15 c15, c0, 0) is Secure-only and
+ * UNDEF-traps; select the ARMv7-A A8-compatible path (matching xnu_buckup). */
+#ifdef BOARD_CONFIG_EXYNOS4412_SC03E
+#define __ARM_PROCESSOR_CLASS_CORTEX_A8__ 1
+#elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
 /* i9100 Exynos4210 Cortex-A9: ARMv7-A */
-#ifdef BOARD_CONFIG_EXYNOS4210_I9100
 #define __ARM_PROCESSOR_CLASS_CORTEX_A9__ 1
 #endif
 

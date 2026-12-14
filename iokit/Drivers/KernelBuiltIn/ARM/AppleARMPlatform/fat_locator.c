@@ -1,7 +1,5 @@
 #include "fat_locator.h"
 #include <string.h>
-/* Sector contents are validated, never shifted, clamped or fabricated. */
-extern int printf(const char *, ...);
 #define EOC 0x0ffffff8U
 #define LAST_DATA 0x0fffffefU
 struct volume { uint64_t part,total,data,fat[2]; uint32_t clusters,root,spf; unsigned spc,nfats,active,mirror; };
@@ -9,12 +7,14 @@ static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|((uint16_t)p[1]<<8
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 static uint32_t be32(const uint8_t *p){return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];}
 static uint16_t be16(const uint8_t *p){return (uint16_t)(((uint16_t)p[0]<<8)|p[1]);}
+static uint64_t be64(const uint8_t *p){return ((uint64_t)be32(p)<<32)|be32(p+4);}
+static uint64_t le64(const uint8_t *p){return ((uint64_t)le32(p+4)<<32)|le32(p);}
 static int power2(uint32_t n){return n && !(n&(n-1));}
 static int read_sector(const struct fl32_io *io,const struct fl32_limits *lim,struct fl32_work *w,uint64_t lba,uint8_t *dst){
  if(lba>=io->sectors)return FL32_RANGE;
  if(w->reads>=lim->read_budget)return FL32_LIMIT;
  w->reads++;int r=io->read512(io->cookie,lba,dst);
- if(r){w->backend_error=r;printf("fl32: read failed lba=%llu backend=%d\n",(unsigned long long)lba,r);return FL32_IO;}return FL32_OK;
+ if(r){w->backend_error=r;return FL32_IO;}return FL32_OK;
 }
 static int data_cluster(const struct volume *v,uint32_t c){return c>=2 && c<=LAST_DATA && (uint64_t)c<v->clusters+2ULL;}
 static int cluster_lba(const struct volume *v,uint32_t c,uint64_t *lba){
@@ -25,7 +25,7 @@ static int cluster_lba(const struct volume *v,uint32_t c,uint64_t *lba){
 }
 static int volume_read(const struct fl32_io *io,const struct fl32_limits *lim,struct fl32_work *w,struct volume *v){
  int r=read_sector(io,lim,w,0,w->sector);if(r)return r;
- if(w->sector[510]!=0x55 || w->sector[511]!=0xaa){printf("fl32: invalid raw MBR signature %02x %02x\n",w->sector[510],w->sector[511]);return FL32_FORMAT;}
+ if(w->sector[510]!=0x55 || w->sector[511]!=0xaa)return FL32_FORMAT;
  uint64_t starts[4],ends[4];unsigned used=0,found=0;uint64_t chosen_start=0,chosen_size=0;
  for(unsigned i=0;i<4;i++){
   const uint8_t *e=w->sector+446+16*i;uint32_t start=le32(e+8),size=le32(e+12);
@@ -48,7 +48,6 @@ static int volume_read(const struct fl32_io *io,const struct fl32_limits *lim,st
  v->part=chosen_start;v->total=total;v->data=chosen_start+meta;v->spf=spf;v->spc=spc;v->nfats=nf;v->mirror=!(flags&0x80U);v->active=v->mirror?0U:(flags&15U);v->clusters=(uint32_t)clusters;v->root=root;
  if(v->active>=nf || !data_cluster(v,root))return FL32_FORMAT;
  for(unsigned i=0;i<nf;i++)v->fat[i]=chosen_start+reserved+(uint64_t)i*spf;
- printf("fl32: strict FAT32 part=%llu data=%llu spc=%u root=%u clusters=%u\n",(unsigned long long)v->part,(unsigned long long)v->data,v->spc,v->root,v->clusters);
  return FL32_OK;
 }
 static int fat_one(const struct fl32_io *io,const struct fl32_limits *lim,struct fl32_work *w,const struct volume *v,unsigned f,uint32_t c,uint32_t *next){
@@ -88,7 +87,6 @@ static int find_name(const struct fl32_io *io,const struct fl32_limits *lim,stru
   if(next>=EOC)break;
   c=next;
  }
- printf("fl32: '%.11s' matches=%u cluster=%u size=%u\n",name,matches,matches?*entry_cluster:0,matches?*entry_size:0);
  return matches==1?FL32_OK:FL32_NOT_FOUND;
 }
 static int image_chain(const struct fl32_io *io,const struct fl32_limits *lim,struct fl32_work *w,const struct volume *v,uint32_t first,uint32_t bytes,unsigned dirs,struct fl32_extent *ext,uint32_t capacity,uint32_t *count){
@@ -123,14 +121,46 @@ static int translate_raw(const struct fl32_image *im,const struct fl32_extent *e
  }
  return FL32_RANGE;
 }
-static int hfs_header(const uint8_t *h,uint64_t file_bytes,uint32_t *block,uint32_t *total){
+static int hfs_header(const uint8_t *h,uint64_t file_bytes,uint32_t flags,uint32_t *block,uint32_t *total){
  uint16_t sig=be16(h),ver=be16(h+2);uint32_t attrs=be32(h+4),size=be32(h+40),blocks=be32(h+44),free=be32(h+48);
- if(!((sig==0x482b && ver==4) || (sig==0x4858 && ver==5)) || !power2(size) || size<512 || size>65536 || !blocks || free>blocks || (uint64_t)size*blocks!=file_bytes || !(attrs&0x100U) || (attrs&0x6000U) || be32(h+12))return FL32_HFS;
+ if(!((sig==0x482b && ver==4) || (sig==0x4858 && ver==5)) || !power2(size) || size<512 || size>65536 || !blocks || free>blocks || (uint64_t)size*blocks!=file_bytes || !(attrs&0x100U) || (attrs&0x4000U))return FL32_HFS;
+ if(attrs&0x2000U){
+  uint32_t jib=be32(h+12);
+  if(!(flags&FL32_ALLOW_CLEAN_JOURNAL) || !jib || jib>=blocks || (uint64_t)jib*size<1536 || (uint64_t)(jib+1)*size>file_bytes-1024)return FL32_HFS;
+ }else if(be32(h+12))return FL32_HFS;
  *block=size;*total=blocks;return FL32_OK;
+}
+static int image_read(const struct fl32_io *io,const struct fl32_limits *lim,struct fl32_work *w,const struct fl32_image *im,const struct fl32_extent *ex,uint32_t cap,uint64_t offset){
+ uint64_t physical;uint32_t run;
+ if(offset&511U)return FL32_HFS;
+ int r=translate_raw(im,ex,cap,offset/512U,&physical,&run);if(r)return r;
+ return read_sector(io,lim,w,physical,w->sector);
+}
+static int clean_journal(const struct fl32_io *io,const struct fl32_limits *lim,struct fl32_work *w,const struct fl32_image *im,const struct fl32_extent *ex,uint32_t cap,uint32_t block){
+ uint64_t jib=(uint64_t)be32(w->primary+12)*block;
+ int r=image_read(io,lim,w,im,ex,cap,jib);if(r)return r;
+ /* Only an existing internal journal is supported; no external device or
+  * need-init fallback. JIB fields are big endian even for a LE journal. */
+ if(be32(w->sector)!=1U)return FL32_HFS;
+ uint64_t offset=be64(w->sector+36),size=be64(w->sector+44);
+ if(offset<1536 || offset%block || size<256U*1024U || size>1024ULL*1024U*1024U || size%block || offset>=im->file_bytes-1024 || size>im->file_bytes-1024-offset || (offset<jib+block && jib<offset+size))return FL32_HFS;
+ r=image_read(io,lim,w,im,ex,cap,offset);if(r)return r;
+ const uint8_t *h=w->sector;unsigned little=le32(h)==0x4a4e4c78U;
+ uint32_t (*get32)(const uint8_t *)=little?le32:be32;
+ uint64_t (*get64)(const uint8_t *)=little?le64:be64;
+ if(get32(h)!=0x4a4e4c78U || get32(h+4)!=0x12345678U)return FL32_HFS;
+ /* vfs_journal.c checksums the original 44 bytes with checksum zeroed. */
+ uint32_t checksum=0;
+ for(unsigned i=0;i<44;i++){uint8_t byte=(i>=36 && i<40)?0:h[i];checksum=(checksum<<8)^(checksum+byte);}
+ if(get32(h+36)!=~checksum)return FL32_HFS;
+ uint64_t start=get64(h+8),end=get64(h+16);
+ uint32_t header=get32(h+40),blhdr=get32(h+32);
+ if(get64(h+24)!=size || !power2(header) || header<512 || header>65536 || header>size || blhdr<512 || blhdr%512 || blhdr>size-header || start!=end || start<header || start>size || start%512)return FL32_HFS;
+ return FL32_OK;
 }
 int fl32_locate(const struct fl32_io *io,const struct fl32_limits *lim,struct fl32_work *w,struct fl32_extent *ext,uint32_t cap,struct fl32_image *out){
  if(out)memset(out,0,sizeof(*out));
- if(!io || !lim || !w || !ext || !out || !io->read512 || !io->sectors || !lim->read_budget || !cap || !lim->directory_clusters || lim->directory_clusters>FL32_DIRECTORY_CAP)return FL32_ARGUMENT;
+ if(!io || !lim || !w || !ext || !out || !io->read512 || !io->sectors || !lim->read_budget || !cap || !lim->directory_clusters || lim->directory_clusters>FL32_DIRECTORY_CAP || (lim->flags&~FL32_ALLOW_CLEAN_JOURNAL))return FL32_ARGUMENT;
  memset(w,0,sizeof(*w));w->fat_lba[0]=w->fat_lba[1]=UINT64_MAX;
  struct volume v;memset(&v,0,sizeof(v));int r=volume_read(io,lim,w,&v);if(r)return r;
  static const uint8_t dirname[11]={'I','O','S','7',' ',' ',' ',' ',' ',' ',' '};
@@ -143,8 +173,10 @@ int fl32_locate(const struct fl32_io *io,const struct fl32_limits *lim,struct fl
  r=image_chain(io,lim,w,&v,first,size,dirs,ext,cap,&image.extent_count);if(r)return r;
  uint64_t p;uint32_t run;r=translate_raw(&image,ext,cap,2,&p,&run);if(r)return r;r=read_sector(io,lim,w,p,w->primary);if(r)return r;
  r=translate_raw(&image,ext,cap,image.image_sectors-2,&p,&run);if(r)return r;r=read_sector(io,lim,w,p,w->alternate);if(r)return r;
- uint32_t b,t,ab,at;r=hfs_header(w->primary,image.file_bytes,&b,&t);if(r)return r;r=hfs_header(w->alternate,image.file_bytes,&ab,&at);if(r)return r;
+ uint32_t b,t,ab,at;r=hfs_header(w->primary,image.file_bytes,lim->flags,&b,&t);if(r)return r;r=hfs_header(w->alternate,image.file_bytes,lim->flags,&ab,&at);if(r)return r;
  if(b!=ab || t!=at || be16(w->primary)!=be16(w->alternate) || be16(w->primary+2)!=be16(w->alternate+2))return FL32_HFS;
+ if((be32(w->primary+4)&0x2000U)!=(be32(w->alternate+4)&0x2000U) || be32(w->primary+12)!=be32(w->alternate+12))return FL32_HFS;
+ if(be32(w->primary+4)&0x2000U){r=clean_journal(io,lim,w,&image,ext,cap,b);if(r)return r;}
  image.hfs_block_bytes=b;image.hfs_blocks=t;image.hfs_signature=be16(w->primary);image.hfs_version=be16(w->primary+2);image.magic=FL32_IMAGE_MAGIC;*out=image;return FL32_OK;
 }
 int fl32_translate(const struct fl32_image *im,const struct fl32_extent *ext,uint32_t cap,uint64_t logical,uint64_t *physical,uint32_t *run){

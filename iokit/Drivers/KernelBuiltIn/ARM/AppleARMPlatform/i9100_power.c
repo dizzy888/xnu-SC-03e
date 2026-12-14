@@ -45,12 +45,18 @@ int i9100_power_temperature(unsigned channel,unsigned adc,int *temperature)
 }
 int i9100_power_stop(struct i9100_power_state *s)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* SC-03E: MAX77693 manages charging autonomously in hardware; telemetry only. */
+ s->enabled=0;s->charging=0;s->stop_uncertain=0;
+ return 1;
+#else
  int ok=1;
  if(s->use_sub && !s->io.sub_enable(s->io.cookie,0))ok=0;
  if(!update(s,0x51,0xc0,0))ok=0; /* Never leave both chargers enabled. */
  s->enabled=0;s->charging=0;
  s->stop_uncertain=!ok;
  return ok;
+#endif
 }
 int i9100_power_init(struct i9100_power_state *s,const struct i9100_power_io *io,unsigned revision)
 {
@@ -62,6 +68,13 @@ int i9100_power_init(struct i9100_power_state *s,const struct i9100_power_io *io
  s->millivolts=s->percent=s->adc=s->full=s->timeout=s->thermal_block=s->errors=0;
  s->recharging=s->recharge_low_count=s->cable_type=0;s->charge_refresh=0;
  s->temperature_deci_c=0;s->charge_start=0;s->charge_elapsed_base=s->refresh_elapsed_base=0;s->reason=I9100_POWER_REVISION;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* Read-only telemetry probe for MAX17047 fuel gauge (@0x36) + MAX77693 (@0x66). */
+ uint16_t fg_ver=0;
+ if(!io->fuel_read(io->cookie,0x21,&fg_ver) || !fg_ver || fg_ver==0xffffU)goto failure;
+ s->use_sub=0;s->stop_uncertain=0;s->cable_type=7;s->ready=1;s->reason=I9100_POWER_OFFLINE;
+ return 0;
+#else
  if(revision>15)return s->reason;
  uint8_t id,again;
  if(!io->pmic_read(io->cookie,0,&id) || id==0xff ||
@@ -78,11 +91,44 @@ int i9100_power_init(struct i9100_power_state *s,const struct i9100_power_io *io
   * selection alone does not prove current reaches the battery. */
  if(!s->use_sub && !update(s,0x5a,0x40,0x40))goto failure;
  s->cable_type=7;s->ready=1;s->reason=I9100_POWER_OFFLINE;return 0;
+#endif
 failure:
  (void)i9100_power_stop(s);s->errors++;s->reason=I9100_POWER_IO;return s->reason;
 }
 int i9100_power_poll(struct i9100_power_state *s)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ uint16_t voltage=0,soc=0,raw_temp=0;
+ uint8_t int_ok=0,dtls01=0;
+ if(!s || !s->ready)return I9100_POWER_REVISION;
+ s->valid=0;s->charging=0;
+ if(!s->io.fuel_read(s->io.cookie,0x09,&voltage) ||
+    !s->io.fuel_read(s->io.cookie,0xff,&soc) || soc>105U*256U)goto sc_fail;
+ s->millivolts=(uint32_t)voltage*625U/8000U;
+ s->percent=soc>=100U*256U?100U:soc/256U;
+ if(s->millivolts<2500U || s->millivolts>4450U)goto sc_fail;
+ if(s->io.fuel_read(s->io.cookie,0x08,&raw_temp)){
+  int16_t st=(int16_t)raw_temp;
+  s->temperature_deci_c=((int)st*10)/256;
+ }else{
+  s->temperature_deci_c=250;
+ }
+ s->present=1;
+ if(s->io.pmic_read(s->io.cookie,0xb2,&int_ok) && s->io.pmic_read(s->io.cookie,0xb4,&dtls01)){
+  unsigned st=dtls01&0x0fU;
+  s->connected=(int_ok&(1U<<6))?1U:0U;
+  s->charging=(s->connected && (st==1U || st==2U || st==3U))?1U:0U;
+  s->full=(st==4U)?1U:0U;
+ }else{
+  s->connected=0;s->charging=0;
+ }
+ s->enabled=s->charging;
+ s->valid=1;
+ s->reason=s->connected?(s->full?I9100_POWER_FULL:I9100_POWER_OK):I9100_POWER_OFFLINE;
+ return 0;
+sc_fail:
+ s->errors++;s->reason=I9100_POWER_IO;return s->reason;
+#else
  uint8_t status;uint16_t version,fuel_status,voltage,soc;
  unsigned adc,connected=0,charging=0,stop_failed=0;int temp;
  if(!s || !s->ready)return I9100_POWER_REVISION;
@@ -192,4 +238,5 @@ failure:
  s->recharge_low_count=0;
  if(!stop_failed)(void)i9100_power_stop(s);
  s->valid=0;s->errors++;s->reason=I9100_POWER_IO;return s->reason;
+#endif
 }

@@ -270,6 +270,36 @@ void i9100_pl310_init(void)
 		pl310_dsb();
 
 		ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_PL310_HOST_TEST) && defined(__arm__)
+		/* Exynos 4412 runs Non-Secure SVC under Samsung TrustZone: direct writes
+		 * to PL310 CTRL/AUX/LATENCY are ignored. Issue the documented Samsung
+		 * SMC_CMD_L2X0* calls (mach/smc.h) while IRQs are masked & L1 is clean. */
+		if ((ctrl_after & 1U) == 0U) {
+			uint32_t aux_val = (aux_before & ~(I9100_PL310_AUX_DATA_PREFETCH |
+			                                   I9100_PL310_AUX_INST_PREFETCH)) |
+			                   I9100_PL310_AUX_SHARED_OVERRIDE;
+			register uint32_t r0 __asm__("r0"), r1 __asm__("r1"),
+			                  r2 __asm__("r2"), r3 __asm__("r3");
+			/* SMC_CMD_L2X0SETUP1 (-22): tag_lat=0x110, data_lat=0x110, prefetch=0x30000007 */
+			r0 = (uint32_t)-22; r1 = 0x110U; r2 = 0x110U; r3 = 0x30000007U;
+			__asm__ __volatile__(".arch_extension sec\n\tsmc #0"
+				: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
+			/* SMC_CMD_L2X0SETUP2 (-23): power_ctrl=0x3, aux_val, aux_mask=0x7c470001 */
+			r0 = (uint32_t)-23; r1 = 0x3U; r2 = aux_val; r3 = 0x7c470001U;
+			__asm__ __volatile__(".arch_extension sec\n\tsmc #0"
+				: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
+			/* SMC_CMD_L2X0INVALL (-24) */
+			r0 = (uint32_t)-24; r1 = 0U; r2 = 0U; r3 = 0U;
+			__asm__ __volatile__(".arch_extension sec\n\tsmc #0"
+				: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
+			/* SMC_CMD_L2X0CTRL (-21): enable=1 */
+			r0 = (uint32_t)-21; r1 = 1U; r2 = 0U; r3 = 0U;
+			__asm__ __volatile__(".arch_extension sec\n\tsmc #0"
+				: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
+			pl310_dsb();
+			ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
+		}
+#endif
 		aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
 		tag_lat_after  = pl310_r32(base, I9100_PL310_REG_TAG_LATENCY);
 		data_lat_after = pl310_r32(base, I9100_PL310_REG_DATA_LATENCY);

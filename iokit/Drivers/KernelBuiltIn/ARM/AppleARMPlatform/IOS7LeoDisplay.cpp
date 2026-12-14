@@ -284,7 +284,11 @@ static uint32_t primaryBytes;
 static IOMemoryMap *primaryKernelPixels;
 static uint64_t scanoutSequence;
 static uint32_t displayBudget;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+static uint32_t leoWidth=720,leoHeight=1280,leoRow=2880;
+#else
 static uint32_t leoWidth=480,leoHeight=800,leoRow=1920;
+#endif
 static const uint32_t primarySurfaceID = 1;
 static uint32_t activeScanoutSurfaceID = primarySurfaceID;
 enum { IOS7LAB_MAX_OFFSCREEN = 64 };
@@ -951,7 +955,7 @@ IOReturn IOS7LabSurfaceClient::createOffscreen(IOExternalMethodArguments *args)
     if (args->structureInputSize != sizeof(ios7lab_fullscreen_surface_request) ||
         memcmp(args->structureInput, ios7lab_fullscreen_surface_request,
                sizeof(ios7lab_fullscreen_surface_request)) != 0) return kIOReturnUnsupported;
-    IOS7LabSimpleSurfaceRequest geometry = {0, 0, 480, 800, 0x42475241U, 4, 1920, offscreenPixelBytes};
+    IOS7LabSimpleSurfaceRequest geometry = {0, 0, leoWidth, leoHeight, 0x42475241U, 4, leoRow, offscreenPixelBytes};
 #endif
     return createSurface(&geometry, args);
 }
@@ -2691,7 +2695,8 @@ void ios7leo_register_display(IOService *platform)
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     if(primaryPixels || primaryControl || primaryKernelPixels)return;
     if(!ios7i9100_display_render_size(&leoWidth,&leoHeight,&leoRow))return;
-    if(!((leoWidth==480 && leoHeight==800 && leoRow==1920) ||
+    if(!((leoWidth==720 && leoHeight==1280 && leoRow==2880) ||
+         (leoWidth==480 && leoHeight==800 && leoRow==1920) ||
          (leoWidth==360 && leoHeight==600 && leoRow==1440) ||
          (leoWidth==320 && leoHeight==534 && leoRow==1280) ||
          (leoWidth==720 && leoHeight==1200 && leoRow==2880) ||
@@ -2734,7 +2739,11 @@ void ios7leo_register_display(IOService *platform)
      * notification on {backlight-control:true}, proven by live probes: no
      * provider-class query for the framebuffer is ever issued. Without this
      * property the notification never fires and the display stays closed. */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    display->setName("AppleCLCD");display->setProperty("IOS7LabBackend","Samsung SC-03E FIMD0/DSI direct ARGB8888 720x1280");
+#else
     display->setName("AppleCLCD");display->setProperty("IOS7LabBackend","Samsung Galaxy S2 FIMD direct RGB565 480x800");
+#endif
     display->setProperty("backlight-control",kOSBooleanTrue);
     /* Once first-matched, backboardd and prdaily immediately read
      * IODisplayParameters on the display service (live probe evidence).
@@ -2843,7 +2852,11 @@ void ios7leo_register_display(IOService *platform)
         display->setProperty("new-backlight-architecture", kOSBooleanTrue);
         display->setProperty("use-AAP", kOSBooleanFalse);
     }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    IOLog("sc03e native display provider published 720x1280 BGRA row2880 bytes3686400; dynamicbudget=%u\n",displayBudget);
+#else
     IOLog("i9100 native display provider published 480x800 BGRA row1920 bytes1536000; dynamicbudget=%u\n",displayBudget);
+#endif
 #else
     surfaces->setProperty("IOS7LabBackend","Leo owned BGRA CPU surface / real MDP RGB565");
     display->setName("IOS7LeoMDP31");display->setProperty("IOS7LabBackend","HTC Leo MDP31/MDDI native RGB565");

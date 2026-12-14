@@ -55,8 +55,36 @@ extern vm_offset_t pmap_pte(pmap_t map, vm_offset_t address);
 #endif
 
 static volatile unsigned int *i9100_pixels;
-static vm_offset_t i9100_fb_map;
+vm_offset_t i9100_fb_map;
 static vm_offset_t i9100_fimd_map;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+#define I9100_PANEL_W         720U
+#define I9100_PANEL_H         1280U
+#define I9100_PANEL_ROW       2880U
+#define I9100_PANEL_BYTES     3686400U
+#define I9100_PANEL_COLS      90U
+#define I9100_TRACE_CELL_PA   0x5F000000U
+#define I9100_HUD_ERR_Y       1216U
+#define I9100_HUD_GPU_Y       1232U
+#define I9100_HUD_BAT_Y       1248U
+#define I9100_HUD_IRQ_Y       1264U
+/* SC-03E drives s6e8aa0 in continuous RGB Video Mode over MIPI-DSIM0;
+ * never poke the Exynos 4210 I80 command trigger register 0x11C001A4. */
+#define I9100_FIMD_TRIGGER()  do { } while (0)
+static unsigned int sc03e_active_win;
+#else
+#define I9100_PANEL_W         480U
+#define I9100_PANEL_H         800U
+#define I9100_PANEL_ROW       1920U
+#define I9100_PANEL_BYTES     1536000U
+#define I9100_PANEL_COLS      60U
+#define I9100_TRACE_CELL_PA   0x7FFE0000U
+#define I9100_HUD_ERR_Y       736U
+#define I9100_HUD_GPU_Y       752U
+#define I9100_HUD_BAT_Y       768U
+#define I9100_HUD_IRQ_Y       784U
+#define I9100_FIMD_TRIGGER()  do { if (i9100_fimd_map) *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3; } while (0)
+#endif
 #include "i9100_display_power.h"
 #include "i9100_panel_spi.h"
 #include "i9100_panel_sleep.h"
@@ -218,7 +246,7 @@ static void i9100_cpu_hw_diag_sample(vm_offset_t pmu_base)
 /* Opt-in zero-copy scanout state (display_zc=0 by default: 100% legacy bcopy). */
 static unsigned int i9100_display_zc_enabled;
 static unsigned int i9100_scanout_pa;
-static unsigned int i9100_scanout_stride = 1920U;
+static unsigned int i9100_scanout_stride = I9100_PANEL_ROW;
 static volatile unsigned int i9100_zc_quarantined;
 static volatile unsigned int i9100_zc_presents;
 static volatile unsigned int i9100_zc_fallbacks;
@@ -226,13 +254,25 @@ static volatile unsigned int i9100_zc_timeouts;
 
 static void i9100_fimd_program_win0_unlocked(uint32_t phys_addr, uint32_t stride)
 {
- uint32_t offsize = (stride > 1920U) ? (stride - 1920U) : 0U;
+ uint32_t offsize = (stride > I9100_PANEL_ROW) ? (stride - I9100_PANEL_ROW) : 0U;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ uint32_t w = sc03e_active_win < 5U ? sc03e_active_win : 0U;
+ uint32_t prot = 1U << (10U + w);
+ uint32_t ch = 1U << w;
+ *(volatile unsigned int *)(i9100_fimd_map + 0x34) = prot | ch;
+ *(volatile unsigned int *)(i9100_fimd_map + 0xA0 + 8U * w) = phys_addr;
+ *(volatile unsigned int *)(i9100_fimd_map + 0xD0 + 8U * w) = phys_addr + stride * I9100_PANEL_H;
+ *(volatile unsigned int *)(i9100_fimd_map + 0x100 + 4U * w) = I9100_PANEL_ROW | ((offsize & 0x1FFFU) << 13);
+ __asm__ volatile("dsb sy" ::: "memory");
+ *(volatile unsigned int *)(i9100_fimd_map + 0x34) = ch;
+#else
  *(volatile unsigned int *)(i9100_fimd_map + 0x34) = (1U << 10) | 1U;
  *(volatile unsigned int *)(i9100_fimd_map + 0xA0) = phys_addr;
  *(volatile unsigned int *)(i9100_fimd_map + 0xD0) = phys_addr + stride * 800U;
  *(volatile unsigned int *)(i9100_fimd_map + 0x100) = 1920U | ((offsize & 0x1FFFU) << 13);
  __asm__ volatile("dsb sy" ::: "memory");
  *(volatile unsigned int *)(i9100_fimd_map + 0x34) = 1U;
+#endif
  __asm__ volatile("dsb sy" ::: "memory");
  i9100_scanout_pa = phys_addr;
  i9100_scanout_stride = stride;
@@ -241,9 +281,9 @@ static void i9100_fimd_program_win0_unlocked(uint32_t phys_addr, uint32_t stride
 static void i9100_fimd_restore_fb_locked(void)
 {
  if (!i9100_fimd_map || !i9100_fb_physical) return;
- if (i9100_scanout_pa == i9100_fb_physical && i9100_scanout_stride == 1920U) return;
+ if (i9100_scanout_pa == i9100_fb_physical && i9100_scanout_stride == I9100_PANEL_ROW) return;
  boolean_t irq = ml_set_interrupts_enabled(FALSE);
- i9100_fimd_program_win0_unlocked(i9100_fb_physical, 1920U);
+ i9100_fimd_program_win0_unlocked(i9100_fb_physical, I9100_PANEL_ROW);
  ml_set_interrupts_enabled(irq);
 }
 static volatile unsigned int i9100_graphics_owner, i9100_fatal_active;
@@ -313,7 +353,13 @@ static void i9100_panic_prepare(unsigned category,unsigned callsite,
      * into the failed kernel. These are the already validated S-Boot words. */
     if (i9100_panic_recovery_enabled && i9100_trace_pmu) {
         *(volatile unsigned *)(i9100_trace_pmu+0x808) = 0x12345678U;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        /* SC-03E runs XNU from RECOVERY while stock Android stays untouched in BOOT:
+         * return straight to stock Android (0x12345670) on panic recovery. */
+        *(volatile unsigned *)(i9100_trace_pmu+0x80c) = 0x12345670U;
+#else
         *(volatile unsigned *)(i9100_trace_pmu+0x80c) = 0x12345671U;
+#endif
         __asm__ volatile("dsb sy" ::: "memory");
     }
     i9100_usbcdc_panic_begin(category,callsite,pc,lr,far,fsr,cpsr,
@@ -343,7 +389,11 @@ void __attribute__((noreturn)) ios7i9100_panic_recovery_wait(void)
             (!i9100_recovery_begin_ticks || !ios7i9100_panic_seconds_remaining())) {
             if (!i9100_recovery_reset) {
                 i9100_recovery_reset = 1;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+                i9100_pmu_reset_registers(i9100_trace_pmu,0);
+#else
                 i9100_pmu_reset_registers(i9100_trace_pmu,1);
+#endif
             }
             for (;;) __asm__ volatile("nop");
         }
@@ -568,7 +618,7 @@ int ios7i9100_fatal_report(unsigned int cat, unsigned int cs,
     i9100_panel_console_enabled=1;
     i9100f_cx=i9100f_cy=0;i9100f_wiped=1;
     if(i9100_pixels)
-        for(unsigned int n=0;n<480U*800U;n++)i9100_pixels[n]=0xff000000U;
+        for(unsigned int n=0;n<I9100_PANEL_W*I9100_PANEL_H;n++)i9100_pixels[n]=0xff000000U;
     /* Fatal formatting uses the direct panel/USB sinks below. The normal
      * console switch can acquire a lock held by the interrupted context. */
     i9100_fatal_category=cat;
@@ -587,9 +637,9 @@ int ios7i9100_fatal_report(unsigned int cat, unsigned int cs,
     i9100_puts(" FSR="); i9100_puthex(fsr);
     i9100_puts("\n");
     if (i9100_fimd_map && i9100_fb_physical && i9100_scanout_pa != i9100_fb_physical) {
-        i9100_fimd_program_win0_unlocked(i9100_fb_physical, 1920U);
+        i9100_fimd_program_win0_unlocked(i9100_fb_physical, I9100_PANEL_ROW);
     }
-    if (i9100_fimd_map) *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3;
+    I9100_FIMD_TRIGGER();
 
     return 1;
 }
@@ -632,7 +682,7 @@ void __attribute__((noreturn)) ios7i9100_final_boundary(unsigned int reason)
     i9100_puts("\n*** FINAL BOUNDARY: reason=");
     i9100_puthex(reason);
     i9100_puts(" ***\n");
-    if (i9100_fimd_map) *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3;
+    I9100_FIMD_TRIGGER();
     if(reason) ios7i9100_fatal_report(0xf000U|(reason&0xfffU),
         i9100_callsite(__builtin_return_address(0)),0,0,0,0,0,"ENTRY GUARD");
     __asm__ volatile("cpsid if" ::: "memory");
@@ -757,7 +807,7 @@ void ios7i9100_panic_text_end(void)
     if(!i9100_pixels)return;
     /* Preserve the primary cause while the normal debugger dumps many pages.
      * The top 256 rows are reserved; only the remaining body may scroll. */
-    for(unsigned int n=0;n<480U*256U;n++)i9100_pixels[n]=0xff000000U;
+    for(unsigned int n=0;n<I9100_PANEL_W*256U;n++)i9100_pixels[n]=0xff000000U;
     i9100f_cx=i9100f_cy=0;
     i9100_puts("MALI33 CALL=");i9100_puthex(i9100_fatal_callsite);
     i9100_puts(" CAT=");i9100_puthex(i9100_fatal_category);
@@ -776,7 +826,7 @@ void ios7i9100_panic_text_end(void)
     i9100_panic_header_frozen=1;
     i9100f_cx=0;i9100f_cy=256U;
     __asm__ volatile("dsb sy" ::: "memory");
-    if(i9100_fimd_map)*(volatile unsigned int *)(i9100_fimd_map+0x1a4)=3;
+    I9100_FIMD_TRIGGER();
 }
 
 /* Compact runtime overlay for GPU, BAT and LIVE IRQ. Enable with i9100perf=1.
@@ -911,12 +961,12 @@ void ios7i9100_process_exit(unsigned role, unsigned pid, unsigned task,
 
 static void i9100_perf_text(unsigned y, const char *s)
 {
-    for (unsigned x = 0; x < 60; x++) {
+    for (unsigned x = 0; x < I9100_PANEL_COLS; x++) {
         unsigned char ch = *s ? (unsigned char)*s++ : ' ';
         for (unsigned row = 0; row < 16; row++) {
             unsigned char bits = iso_font[ch * 16 + row];
             for (unsigned bit = 0; bit < 8; bit++)
-                i9100_pixels[(y + row) * 480 + x * 8 + bit] =
+                i9100_pixels[(y + row) * I9100_PANEL_W + x * 8 + bit] =
                     (bits & (1U << bit)) ? 0xffffffffU : 0xff000000U;
         }
     }
@@ -924,7 +974,7 @@ static void i9100_perf_text(unsigned y, const char *s)
 
 static void i9100_gpu_text(void)
 {
- char line[64];
+ char line[96];
  snprintf(line,sizeof(line),"GPU S%u E%d R%u C%u P%u J%u X%u A%x M%x G%u U%u/%d",
   i9100_mali_observation.phase,i9100_mali_observation.error,
   i9100_mali_observation.restore,i9100_mali_observation.clock_mhz,
@@ -932,14 +982,14 @@ static void i9100_gpu_text(void)
   i9100_mali_observation.trial,i9100_mali_observation.textures,
   i9100_mali_observation.render_mask,i9100_mali_observation.mmu_fault,
   i9100_mali_observation.guard,i9100_mali_user_completed,i9100_mali_user_error);
- i9100_perf_text(752,line);
+ i9100_perf_text(I9100_HUD_GPU_Y,line);
  if(i9100_mali_observation.error){
   snprintf(line,sizeof(line),"GPU B%04x:%08x IRQ%x/%x T%u V%u PP%x",
    i9100_mali_observation.bad_offset,i9100_mali_observation.actual,
    i9100_mali_observation.gp_irq,i9100_mali_observation.pp_irq,
    i9100_mali_observation.triangles,i9100_mali_observation.vertices,
    i9100_mali_observation.pp_mask);
-  i9100_perf_text(736,line);
+  i9100_perf_text(I9100_HUD_ERR_Y,line);
  }
 }
 
@@ -951,7 +1001,7 @@ static unsigned i9100_status_text(void)
   * sleep/blank transition is active. RAM liveness continues independently. */
  if(!i9100_perf_strip || !i9100_pixels || i9100_fatal_active ||
     i9100_display_power_guard || ios7i9100_display_refresh_blocked())return 0;
- char line[64];
+ char line[96];
  i9100_gpu_text();
  if(i9100_power_valid)
   snprintf(line,sizeof(line),"BAT %u%% %umV T%d/10C USB%u CHG%u R%d REV%u",
@@ -959,14 +1009,14 @@ static unsigned i9100_status_text(void)
    i9100_power_connected,i9100_power_charging,i9100_power_reason,i9100_power_revision_value);
  else snprintf(line,sizeof(line),"BAT unknown R%d REV%u (charging status unverified)",
    i9100_power_reason,i9100_power_revision_value);
- i9100_perf_text(768,line);
+ i9100_perf_text(I9100_HUD_BAT_Y,line);
  unsigned count=i9100_live_irq_count,pc=i9100_live_irq_pc;
  char live[]="LIVE IRQ 00000000 PC 00000000";
  for(unsigned n=0;n<8;n++){
   live[9+n]="0123456789abcdef"[(count>>((7U-n)*4))&15U];
   live[21+n]="0123456789abcdef"[(pc>>((7U-n)*4))&15U];
  }
- i9100_perf_text(784,live);
+ i9100_perf_text(I9100_HUD_IRQ_Y,live);
  return 1;
 }
 extern volatile int i9100_panel_console_enabled;
@@ -985,7 +1035,7 @@ void ios7i9100_timer_observe(unsigned t,unsigned count,unsigned pc,unsigned cpsr
  if(i9100_scanout_pa && i9100_scanout_pa != i9100_fb_physical)return;
  if(!i9100_status_text())return;
  __asm__ volatile("dsb sy" ::: "memory");
- if(i9100_fimd_map)*(volatile unsigned int *)(i9100_fimd_map+0x1a4)=3;
+ I9100_FIMD_TRIGGER();
 }
 
 /* Direct-FB backend: 480x800x32 BGRA CPU copy. */
@@ -998,12 +1048,17 @@ static void i9100_frame_copy(void *destination,const void *source,uint32_t bytes
 int ios7i9100_display_ready(void)
 {
     return i9100_pixels && !i9100_fatal_active &&
-        PE_state.video.v_width==480 && PE_state.video.v_height==800 &&
-        PE_state.video.v_rowBytes==1920 && PE_state.video.v_depth==32;
+        PE_state.video.v_width==I9100_PANEL_W && PE_state.video.v_height==I9100_PANEL_H &&
+        PE_state.video.v_rowBytes==I9100_PANEL_ROW && PE_state.video.v_depth==32;
 }
 
 int ios7i9100_display_render_size(uint32_t *width,uint32_t *height,uint32_t *row)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(!width || !height || !row || !ios7i9100_display_ready())return 0;
+ *width = I9100_PANEL_W; *height = I9100_PANEL_H; *row = I9100_PANEL_ROW;
+ return 1;
+#else
  extern int i9100_bootargs_uicanvas_value(void);
  if(!width || !height || !row || !ios7i9100_display_ready())return 0;
  /* Wave 35A-1: exact 3:2 320x534 -> 480x800 canvas (default OFF, gated by i9100canvas320=1). */
@@ -1032,6 +1087,7 @@ int ios7i9100_display_render_size(uint32_t *width,uint32_t *height,uint32_t *row
   *width = 480U; *height = 800U; *row = 1920U;
  }
  return 1;
+#endif
 }
 
 int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
@@ -1045,6 +1101,10 @@ int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
      * in the unoptimized kernel. Validate the full pitched source footprint. */
     uint32_t render_width,render_height,render_row;
     if(!ios7i9100_display_render_size(&render_width,&render_height,&render_row))return 0;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    i9100_expand_canvas_invalidate();
+    if(!i9100_copy_frame((void *)(uintptr_t)i9100_pixels,px,bytes,row,i9100_frame_copy))return 0;
+#else
     if(render_width==720){
         if(i9100_panel_console_enabled) i9100_expand_canvas_invalidate();
         if(!i9100_downsample_canvas_720x1200((volatile uint32_t *)i9100_pixels,px,bytes,row))return 0;
@@ -1061,6 +1121,7 @@ int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
         i9100_expand_canvas_invalidate();
         if(!i9100_copy_frame((void *)(uintptr_t)i9100_pixels,px,bytes,row,i9100_frame_copy))return 0;
     }
+#endif
     __asm__ volatile("dsb sy" ::: "memory");
     uint64_t ended = I9100_get_timebase();
     struct I9100TimerSnapshot timer;
@@ -1087,9 +1148,7 @@ int ios7i9100_display_present(const uint8_t *px, uint32_t bytes, uint32_t row,
     if(!i9100_graphics_seq) i9100_graphics_seq=1;
     i9100_panel_console_enabled=0;
     i9100_fimd_restore_fb_locked();
-    if (i9100_fimd_map) {
-        *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3;
-    }
+    I9100_FIMD_TRIGGER();
     return 1;
 }
 
@@ -1109,6 +1168,12 @@ void ios7i9100_display_zc_note_fallback(void)
 int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
                                    uint32_t stride, uint32_t fmt, uint64_t *seq)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* Continuous RGB Video Mode over MIPI-DSI has no I80 SWTRGCMD handshake;
+     * fall back to the direct burst-copy present path into S-Boot's scanout. */
+    (void)phys_addr; (void)bytes; (void)stride; (void)fmt; (void)seq;
+    return 0;
+#else
     uint32_t render_width = 0, render_height = 0, render_row = 0;
     uint64_t footprint, start_ticks, timeout_ticks;
     boolean_t irq;
@@ -1152,17 +1217,22 @@ int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
     *seq = i9100_graphics_seq++;
     if (!i9100_graphics_seq) i9100_graphics_seq = 1;
     return 1;
+#endif
 }
 
 static int i9100_video_ok(const boot_args *a)
 {
     unsigned long long ramend = (unsigned long long)a->physBase + a->memSize;
     return a->Revision==1 && a->Version==2 && a->virtBase==0x80000000U &&
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        a->physBase==0x40000000U && a->memSize>=0x10000000U && a->memSize<=0x1EB00000U &&
+#else
         a->physBase==0x40000000U && a->memSize>=0x20000000U &&
+#endif
         a->topOfKernelData>=a->physBase && !(a->topOfKernelData&0x3fffU) &&
         (unsigned long long)a->topOfKernelData+0x220000U<=ramend &&
-        a->Video.v_width==480 && a->Video.v_height==800 &&
-        a->Video.v_rowBytes==1920 && a->Video.v_depth==32 &&
+        a->Video.v_width==I9100_PANEL_W && a->Video.v_height==I9100_PANEL_H &&
+        a->Video.v_rowBytes==I9100_PANEL_ROW && a->Video.v_depth==32 &&
         !(a->Video.v_baseAddr&3U) &&
         a->Video.v_baseAddr >= 0x40000000U && a->Video.v_baseAddr < 0x80000000U;
 }
@@ -1171,9 +1241,11 @@ void ios7i9100_checkpoint(boot_args *a, unsigned int stage)
 {
     if(i9100_fatal_active) return;
     if(stage==6){
+        if(a->Video.v_baseAddr >= 0x40000000U && a->Video.v_baseAddr < 0x80000000U && !(a->Video.v_baseAddr & 3U)){
+            i9100_fb_physical=a->Video.v_baseAddr;
+            i9100_pixels=(volatile unsigned int *)i9100_fb_physical;
+        }
         if(!i9100_video_ok(a)) ios7i9100_final_boundary(1);
-        i9100_fb_physical=a->Video.v_baseAddr;
-        i9100_pixels=(volatile unsigned int *)i9100_fb_physical;
         gPESocDispatch.uart_putc=ios7i9100_debug_putc;
         gPESocDispatch.uart_getc=i9100_getc;
         gPESocDispatch.uart_init=i9100_uart_init;
@@ -1202,6 +1274,7 @@ void PE_init_SocSupport_stub(void)
     int lpm_loader=0;
     i9100_lpm_loader_supported=PE_parse_boot_argn("i9100lpmloader",&lpm_loader,4) && lpm_loader==1;
     if(i9100_lpm_loader_supported)i9100_lpm_gpio=ml_io_map(0x11000000,4096);
+#if !defined(BOARD_CONFIG_EXYNOS4412_SC03E)
     (void)PE_parse_boot_argn("i9100panelsleep",&i9100_panel_sleep_enabled,sizeof(i9100_panel_sleep_enabled));
     if(i9100_panel_sleep_enabled==1){
         i9100_panel_gpio=ml_io_map(0x11000000,4096);
@@ -1211,7 +1284,8 @@ void PE_init_SocSupport_stub(void)
             i9100_panel_read_byte,i9100_panel_command,i9100_panel_scan_read,i9100_panel_scan_write,i9100_panel_wait};
         i9100_panel_diag_publish();
     }
-    i9100_trace_cell=ml_io_map(0x7ffe0000, 0x1000);
+#endif
+    i9100_trace_cell=ml_io_map(I9100_TRACE_CELL_PA, 0x1000);
     i9100_previous_charge_usb_capture(i9100_previous_charge_usb_diag,
         (const volatile uint32_t *)i9100_trace_cell);
     i9100_capture_charge_clock_boot();
@@ -1284,10 +1358,10 @@ void PE_init_SocSupport_stub(void)
         i9100_default_handoff.machine=0x4210U;
         i9100_default_handoff.disp_physical=args->Video.v_baseAddr;
         i9100_default_handoff.dma_address=args->Video.v_baseAddr;
-        i9100_default_handoff.dma_stride=1920; i9100_default_handoff.dma_xy=0;
-        i9100_default_handoff.width=480; i9100_default_handoff.height=800;
-        i9100_default_handoff.row_bytes=1920; i9100_default_handoff.pixel_format=0x42475241U;
-        i9100_default_handoff.framebuffer_bytes=1536000;
+        i9100_default_handoff.dma_stride=I9100_PANEL_ROW; i9100_default_handoff.dma_xy=0;
+        i9100_default_handoff.width=I9100_PANEL_W; i9100_default_handoff.height=I9100_PANEL_H;
+        i9100_default_handoff.row_bytes=I9100_PANEL_ROW; i9100_default_handoff.pixel_format=0x42475241U;
+        i9100_default_handoff.framebuffer_bytes=I9100_PANEL_BYTES;
         i9100_default_handoff.memory_base=args->physBase;
         i9100_default_handoff.memory_bytes=args->memSize;
         i9100_default_handoff.top_of_kernel_data=args->topOfKernelData;
@@ -1356,8 +1430,8 @@ void PE_init_SocSupport_stub(void)
         (void)i9100_bus_boot_init(bus_present, bus_val);
     }
 
-    fb=io_map_spec((vm_map_offset_t)i9100_fb_physical, 1536000, VM_WIMG_WTHRU);
-    if(!fb) fb=ml_io_map(i9100_fb_physical, 1536000);
+    fb=io_map_spec((vm_map_offset_t)i9100_fb_physical, I9100_PANEL_BYTES, VM_WIMG_WTHRU);
+    if(!fb) fb=ml_io_map(i9100_fb_physical, I9100_PANEL_BYTES);
     i9100_uart2_map=ml_io_map(I9100_UART2_PA, 4096);
     i9100_uart0_map=ml_io_map(I9100_UART0_PA, 4096);
     i9100_usbcdc_setmap();
@@ -1366,8 +1440,8 @@ void PE_init_SocSupport_stub(void)
     i9100_pixels=(volatile unsigned int *)fb;
     i9100_fb_map=fb;
     PE_state.video.v_baseAddr=fb;
-    PE_state.video.v_rowBytes=1920; PE_state.video.v_width=480;
-    PE_state.video.v_height=800; PE_state.video.v_depth=32;
+    PE_state.video.v_rowBytes=I9100_PANEL_ROW; PE_state.video.v_width=I9100_PANEL_W;
+    PE_state.video.v_height=I9100_PANEL_H; PE_state.video.v_depth=32;
 
     gPESocDispatch.uart_putc=ios7i9100_debug_putc;
     gPESocDispatch.uart_getc=i9100_getc;
@@ -1382,16 +1456,34 @@ void PE_init_SocSupport_stub(void)
     {
         PE_Video cv=PE_state.video;
         cv.v_baseAddr=i9100_fb_physical|1U; cv.v_baseAddrHigh=0;
-        cv.v_offset=0; cv.v_length=800U*1920U;
-        cv.v_width=480; cv.v_height=800; cv.v_rowBytes=1920; cv.v_depth=32;
+        cv.v_offset=0; cv.v_length=I9100_PANEL_BYTES;
+        cv.v_width=I9100_PANEL_W; cv.v_height=I9100_PANEL_H; cv.v_rowBytes=I9100_PANEL_ROW; cv.v_depth=32;
         cv.v_scale=kPEScaleFactor1x;
         initialize_screen(&cv,kPETextMode);
     }
     ios7i9100_checkpoint(args, 9);
     __asm__ volatile("" ::: "memory");
 
-    /* Map FIMD controller and configure Window 0 */
+    /* Map FIMD controller */
     i9100_fimd_map = ml_io_map(0x11C00000, 0x10000);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* Adopt-don't-drive: S-Boot leaves FIMD0 -> MIPI-DSIM0 -> s6e8aa0 running
+     * continuously in RGB video mode. Identify which window is scanning our
+     * adopted buffer without touching DSIM, SYSREG, or WINCON. */
+    if (i9100_fimd_map) {
+        sc03e_active_win = 0U;
+        for (unsigned w = 0U; w < 5U; w++) {
+            unsigned wc = *(volatile unsigned int *)(i9100_fimd_map + 0x20U + 4U * w);
+            unsigned add = *(volatile unsigned int *)(i9100_fimd_map + 0xA0U + 8U * w);
+            if ((wc & 1U) && add == i9100_fb_physical) {
+                sc03e_active_win = w;
+                break;
+            }
+        }
+        i9100_scanout_pa = i9100_fb_physical;
+        i9100_scanout_stride = I9100_PANEL_ROW;
+    }
+#else
     vm_offset_t sysreg = ml_io_map(0x10010000, 4096);
     if (sysreg) {
         *(volatile unsigned int *)(sysreg + 0x210) |= (1U << 1); /* LCD bypass */
@@ -1458,34 +1550,39 @@ void PE_init_SocSupport_stub(void)
         /* Trigger I80 command */
         *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3;
     }
+#endif
 
     /* Clear framebuffer to black */
     {
         unsigned int i;
-        for (i = 0; i < 480 * 800; i++) i9100_pixels[i] = 0xFF000000U;
+        for (i = 0; i < I9100_PANEL_W * I9100_PANEL_H; i++) i9100_pixels[i] = 0xFF000000U;
     }
     i9100f_wiped = 1;
     i9100f_cx = 0;
     i9100f_cy = 0;
 
-    if (i9100_fimd_map) {
-        *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3;
-    }
+    I9100_FIMD_TRIGGER();
 
     i9100_puts("\n========================================\n");
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    i9100_puts("  Darwin/XNU iOS 7 for Galaxy S III alpha\n");
+    i9100_puts("  Exynos 4412 Quad Cortex-A9 (SC-03E)\n");
+    i9100_puts("  HD Super AMOLED Console 720x1280 OK!\n");
+#else
     i9100_puts("  Darwin/XNU iOS 7 for Samsung Galaxy S2\n");
     i9100_puts("  Exynos 4210 Dual Cortex-A9 (GT-I9100)\n");
     i9100_puts("  AMOLED Display Console 480x800 OK!\n");
+#endif
     i9100_puts("========================================\n\n");
 }
 
 /* Fast panel console */
 #define I9100F_W 8U
 #define I9100F_H 16U
-#define I9100F_COLS 60U
-#define I9100F_ROWS 50U
-#define I9100F_FB_W 480U
-#define I9100F_FB_H 800U
+#define I9100F_COLS I9100_PANEL_COLS
+#define I9100F_ROWS (I9100_PANEL_H / 16U)
+#define I9100F_FB_W I9100_PANEL_W
+#define I9100F_FB_H I9100_PANEL_H
 extern unsigned char iso_font[];
 extern boolean_t pmap_initialized;
 
@@ -1493,8 +1590,8 @@ static void i9100f_blank_line(volatile unsigned int *fb, unsigned int y)
 {
     unsigned int x, yy;
     for (yy = 0; yy < 16; yy++) {
-        volatile unsigned int *row = fb + (y + yy) * 480U;
-        for (x = 0; x < 480; x += 8) {
+        volatile unsigned int *row = fb + (y + yy) * I9100F_FB_W;
+        for (x = 0; x < I9100F_FB_W; x += 8) {
             row[x + 0] = 0xFF000000U;
             row[x + 1] = 0xFF000000U;
             row[x + 2] = 0xFF000000U;
@@ -1512,15 +1609,15 @@ static void i9100f_scroll_up(volatile unsigned int *fb)
     /* Scroll up by 4 lines (64 pixels = 4 * 16) at once with burst bcopy */
     const unsigned int scroll_lines = 64U;
     const unsigned int first_row = i9100_panic_header_frozen ? 256U : 0U;
-    const unsigned int copy_words = 480U * (800U - scroll_lines - first_row);
+    const unsigned int copy_words = I9100F_FB_W * (I9100F_FB_H - scroll_lines - first_row);
 
-    bcopy((const void *)(uintptr_t)(fb + (480U * (first_row + scroll_lines))),
-          (void *)(uintptr_t)(fb + 480U * first_row),
+    bcopy((const void *)(uintptr_t)(fb + (I9100F_FB_W * (first_row + scroll_lines))),
+          (void *)(uintptr_t)(fb + I9100F_FB_W * first_row),
           copy_words * sizeof(unsigned int));
 
     /* Blank the bottom 64 lines */
-    volatile unsigned int *bottom = fb + 480U * (800U - scroll_lines);
-    unsigned int blank_words = 480U * scroll_lines;
+    volatile unsigned int *bottom = fb + I9100F_FB_W * (I9100F_FB_H - scroll_lines);
+    unsigned int blank_words = I9100F_FB_W * scroll_lines;
     for (unsigned int i = 0; i < blank_words; i++) {
         bottom[i] = 0xFF000000U;
     }
@@ -1529,14 +1626,14 @@ static void i9100f_scroll_up(volatile unsigned int *fb)
 static void i9100f_newline(volatile unsigned int *fb)
 {
     i9100f_cx = 0;
-    if (i9100f_cy + 16U >= 800U) {
+    if (i9100f_cy + 16U >= I9100F_FB_H) {
         i9100f_scroll_up(fb);
-        i9100f_cy = 800U - 64U;
+        i9100f_cy = I9100F_FB_H - 64U;
     } else {
         i9100f_cy += 16U;
         i9100f_blank_line(fb, i9100f_cy);
     }
-    if (i9100_fimd_map) *(volatile unsigned int *)(i9100_fimd_map + 0x1A4) = 3;
+    I9100_FIMD_TRIGGER();
 }
 
 void ios7i9100_fast_putc(char c)
@@ -1547,16 +1644,16 @@ void ios7i9100_fast_putc(char c)
     if (!i9100_panel_console_enabled) return;
 
     if (!i9100f_remapped && pmap_initialized && !i9100_fatal_active) {
-        vm_offset_t nfb = io_map_spec((vm_map_offset_t)i9100_fb_physical, 1536000, VM_WIMG_WTHRU);
-        if (!nfb) nfb = ml_io_map(i9100_fb_physical, 1536000);
-        if (nfb) { i9100_pixels = (volatile unsigned int *)nfb; fb = i9100_pixels; }
+        vm_offset_t nfb = io_map_spec((vm_map_offset_t)i9100_fb_physical, I9100_PANEL_BYTES, VM_WIMG_WTHRU);
+        if (!nfb) nfb = ml_io_map(i9100_fb_physical, I9100_PANEL_BYTES);
+        if (nfb) { i9100_pixels = (volatile unsigned int *)nfb; fb = i9100_pixels; i9100_fb_map = nfb; }
         vm_offset_t nfimd = ml_io_map(0x11C00000, 0x10000);
         if (nfimd) { i9100_fimd_map = nfimd; }
         i9100f_remapped = 1;
     }
     if (!fb) return;
     if (!i9100f_wiped) {
-        unsigned int i, n = 480U * 800U;
+        unsigned int i, n = I9100F_FB_W * I9100F_FB_H;
         for (i = 0; i < n; i++) fb[i] = 0xFF000000U;
         i9100f_wiped = 1;
         i9100f_cx = 0; i9100f_cy = 0;
@@ -1570,19 +1667,19 @@ void ios7i9100_fast_putc(char c)
     else if (c == '\r') { i9100f_cx = 0; }
     else if (c == '\t') {
         i9100f_cx = (i9100f_cx + 32) & ~31U;
-        if (i9100f_cx + 8 > 480) i9100f_newline(fb);
+        if (i9100f_cx + 8 > I9100F_FB_W) i9100f_newline(fb);
     }
     else if (uc >= 32 && uc < 127) {
         unsigned char *g = &iso_font[uc * 16];
         for (y = 0; y < 16; y++) {
             unsigned char bits = g[y];
             volatile unsigned int *row =
-                fb + (i9100f_cy + y) * 480U + i9100f_cx;
+                fb + (i9100f_cy + y) * I9100F_FB_W + i9100f_cx;
             for (x = 0; x < 8; x++)
                 row[x] = (bits & (1U << x)) ? 0xFFFFFFFFU : 0xFF000000U;
         }
         i9100f_cx += 8;
-        if (i9100f_cx + 8 > 480) {
+        if (i9100f_cx + 8 > I9100F_FB_W) {
             i9100f_newline(fb);
         }
     }

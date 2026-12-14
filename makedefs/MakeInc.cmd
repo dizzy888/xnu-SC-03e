@@ -204,8 +204,10 @@ ifeq ($(UNAME_S),Darwin)
 
 else ifeq ($(UNAME_S),Linux)
 
-	# Locate our xcrun tool
-	export XCRUN := /usr/bin/xcrun
+	# Locate our xcrun tool.  On Linux there is no /usr/bin/xcrun; the
+	# xnu-linux toolchain installs a shim under $XNU_LINUX_PREFIX
+	# (default $(HOME)/.local/xnu-linux).
+	export XCRUN := $(if $(XNU_LINUX_PREFIX),$(XNU_LINUX_PREFIX),$(HOME)/.local/xnu-linux)/bin/xcrun
 
 	# If applicable, use the default sdk path given by xcrun. We don't want to use any local tools
 	# when building things that aren't meant to be used or ran on the host.
@@ -290,8 +292,8 @@ else ifeq ($(UNAME_S),Linux)
 	##
 	# Other special tools
 	##
-	SEG_HACK := $(shell $(XCRUN) -sdk $(SDKROOT) -find setsegname)
-	KEXT_CREATE_SYMBOL_SET := $(shell $(XCRUN) -sdk $(SDKROOT) -find kextsymboltool)
+	SEG_HACK := $(OBJROOT)/SETUP/setsegname/setsegname
+	KEXT_CREATE_SYMBOL_SET := $(OBJROOT)/SETUP/kextsymboltool/kextsymboltool
 	DECOMMENT := $(OBJROOT)/SETUP/decomment/decomment
 	NEWVERS = $(SRCROOT)/config/newvers.pl
 	MD := $(OBJROOT)/SETUP/md/md
@@ -300,7 +302,8 @@ else ifeq ($(UNAME_S),Linux)
 	# Commands to generate host binaries.
 	###
 	ifeq ($(HOST_CC),)
-		export HOST_CC := $(shell $(XCRUN) -sdk $(HOST_SDKROOT) -find clang)
+		# Linux: host-clang wraps the system clang (no Apple clang to xcrun -find).
+		export HOST_CC := $(if $(XNU_LINUX_PREFIX),$(XNU_LINUX_PREFIX),$(HOME)/.local/xnu-linux)/bin/host-clang
 	endif
 	ifeq ($(HOST_FLEX),)
 		export HOST_FLEX := $(shell $(XCRUN) -sdk $(HOST_SDKROOT) -find flex)
