@@ -237,6 +237,24 @@ thread_switch(
 	case SWITCH_OPTION_WAIT:
 	    break;
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	/*
+	 * iOS 7.1.2 libsystem_platform (_os_lock_handoff_lock_slow) and
+	 * libdispatch pass XNU-2422 handoff options 3/4/5 to thread_switch.
+	 * Without mapping them, single-core spinlock contention between a
+	 * high-priority thread (e.g. backboardd render/HID) and a lower-priority
+	 * malloc lock holder spins forever on KERN_INVALID_ARGUMENT.
+	 */
+	case SWITCH_OPTION_DISPATCH_CONTENTION:
+	case SWITCH_OPTION_OSLOCK_DEPRESS:
+	    option = SWITCH_OPTION_DEPRESS;
+	    break;
+
+	case SWITCH_OPTION_OSLOCK_WAIT:
+	    option = SWITCH_OPTION_WAIT;
+	    break;
+#endif
+
 	default:
 	    return (KERN_INVALID_ARGUMENT);
     }

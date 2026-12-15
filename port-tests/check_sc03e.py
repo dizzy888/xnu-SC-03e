@@ -190,8 +190,24 @@ def main():
         "SC03E nosys->ENOSYS",
         "code >= NUM_SYSENT",
     ])
+    check_text("bsd/dev/arm/i9100_setup_dev_finish.h", [
+        "sc03e_setup7_dev_finish_uuid",
+        "sc03e_sb7_dev_finish_uuid",
+        "0x3bb4U",
+        "0x3128U",
+        "0x64efcU",
+        "0x76d98U",
+        "0x760a0U",
+        "0x09bf1cU",
+        "0x09bfc8U",
+    ])
     check_text("osfmk/arm/trap.c", [
         "!thread->machine.vfp_enable && instruction != 0xfedeffe7",
+    ])
+    check_text("osfmk/kern/syscall_subr.c", [
+        "SWITCH_OPTION_DISPATCH_CONTENTION",
+        "SWITCH_OPTION_OSLOCK_DEPRESS",
+        "SWITCH_OPTION_OSLOCK_WAIT",
     ])
     check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMPE.cpp", [
         "iPhone3,3",

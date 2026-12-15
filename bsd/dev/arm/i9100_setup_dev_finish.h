@@ -10,6 +10,18 @@ volatile uint32_t i9100_setup_dev_finish_diag[16];
 static uint32_t i9100_setup_dev_finish_pending[4];
 static const uint8_t i9100_setup_dev_finish_uuid[16]={
  0x58,0x0d,0xfd,0x1e,0xdb,0xd5,0x3d,0x33,0x84,0x4b,0xca,0x66,0x35,0xc0,0xb3,0xcd};
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+static const uint8_t sc03e_setup7_dev_finish_uuid[16]={
+ 0xcf,0x6f,0xfe,0x22,0x94,0x37,0x34,0x77,0xae,0x9d,0x92,0x95,0xa0,0xfa,0x48,0x43};
+static const uint8_t sc03e_sb7_dev_finish_uuid[16]={
+ 0x52,0x99,0xe2,0x77,0x56,0x13,0x38,0x06,0xb7,0xbc,0x6e,0x48,0xe9,0x0c,0x9f,0x89};
+static const uint8_t sc03e_sb7_bricked_original[8]={
+ 0x90,0xb5,0x04,0x46,0x42,0xf2,0xaa,0x60};
+static const uint8_t sc03e_sb7_state_original[8]={
+ 0xb0,0xb5,0x42,0xf2,0xfe,0x55,0x04,0x46};
+volatile uint32_t sc03e_sb_dev_finish_diag[8];
+static uint32_t sc03e_sb_dev_finish_pending[4];
+#endif
 static const uint8_t i9100_setup_run_original[8]={0xf0,0xb5,0x03,0xaf,0x2d,0xe9,0x00,0x0d};
 static const uint8_t i9100_setup_finish_original[8]={0xb0,0xb5,0x02,0xaf,0x81,0xb0,0x04,0x46};
 static void i9100_setup_finish_mov32(uint8_t *out,unsigned reg,uint32_t value)
@@ -21,7 +33,8 @@ static void i9100_setup_finish_mov32(uint8_t *out,unsigned reg,uint32_t value)
   memcpy(out+n*4,words,4);
  }
 }
-static void i9100_setup_finish_code(uint8_t *out,unsigned header)
+static void i9100_setup_finish_code(uint8_t *out,unsigned header,unsigned sel_perform,
+ unsigned sel_finish,unsigned msg_stub,unsigned resume)
 {
  /* Matched to port-tests/setup-finish-template.s. objc_msgSend takes the
   * afterDelay double on the aligned ARM32 stack after self/SEL/SEL/id. */
@@ -35,26 +48,45 @@ static void i9100_setup_finish_code(uint8_t *out,unsigned header)
   0xbd,0xec,0x10,0x0b,0xdd,0xf8,0x00,0xc0,0x02,0xb0,0x8c,0xf3,0x00,0x8c,0xbd,0xe8,
   0xff,0x5f,0x00,0xbf,0,0,0,0,0,0,0,0,0xdf,0xf8,0x00,0xf0,0,0,0,0};
  memcpy(out,code,sizeof(code));
- i9100_setup_finish_mov32(out+32,1,header+0x60068U);
- i9100_setup_finish_mov32(out+42,2,header+0x5f430U);
+ i9100_setup_finish_mov32(out+32,1,header+sel_perform);
+ i9100_setup_finish_mov32(out+42,2,header+sel_finish);
  i9100_setup_finish_mov32(out+60,12,0x40140000U); /* IEEE double 5 seconds, low word zero. */
- i9100_setup_finish_mov32(out+72,12,header+0x53f10U); /* Original ARM objc_msgSend stub. */
+ i9100_setup_finish_mov32(out+72,12,header+msg_stub); /* Original ARM objc_msgSend stub. */
  memcpy(out+116,i9100_setup_run_original,8);
- unsigned resume=header+0x2775U;memcpy(out+128,&resume,4);
+ unsigned r=header+resume;memcpy(out+128,&r,4);
 }
-static unsigned i9100_setup_dev_finish_enabled(proc_t p)
+static unsigned i9100_setup_dev_finish_variant(proc_t p)
 {
  int enabled=0,abi=0,aks=0;
  PE_parse_boot_argn("i9100setupdevfinish",&enabled,4);
- PE_parse_boot_argn("i9100hidabi",&abi,4);
+ if(!p || enabled!=1)return 0;
  PE_parse_boot_argn("i9100aksdev",&aks,4);
- return p && enabled==1 && abi==6 && aks==1 && !strcmp(p->p_comm,"Setup") &&
-  !memcmp(p->p_uuid,i9100_setup_dev_finish_uuid,16);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(!strcmp(p->p_comm,"Setup") && !memcmp(p->p_uuid,sc03e_setup7_dev_finish_uuid,16))return 7;
+ if(aks==1 && !strcmp(p->p_comm,"SpringBoard") &&
+    !memcmp(p->p_uuid,sc03e_sb7_dev_finish_uuid,16))return 8;
+#endif
+ if(strcmp(p->p_comm,"Setup"))return 0;
+ PE_parse_boot_argn("i9100hidabi",&abi,4);
+ if(abi==6 && aks==1 && !memcmp(p->p_uuid,i9100_setup_dev_finish_uuid,16))return 6;
+ return 0;
 }
+static unsigned i9100_setup_dev_finish_enabled(proc_t p)
+{return i9100_setup_dev_finish_variant(p)!=0;}
 static void i9100_setup_dev_finish_record(proc_t p,unsigned header)
 {
- if(!i9100_setup_dev_finish_enabled(p) || !p->task || header<4096 ||
+ unsigned variant=i9100_setup_dev_finish_variant(p);
+ if(!variant || !p->task || header<4096 ||
     header>0x3ff00000U || (header&4095U))return;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(variant==8){
+  sc03e_sb_dev_finish_pending[0]=p->p_pid;
+  sc03e_sb_dev_finish_pending[1]=(uint32_t)(uintptr_t)p->task;
+  sc03e_sb_dev_finish_pending[2]=header;
+  sc03e_sb_dev_finish_pending[3]=p->p_idversion;
+  return;
+ }
+#endif
  i9100_setup_dev_finish_pending[0]=p->p_pid;
  i9100_setup_dev_finish_pending[1]=(uint32_t)(uintptr_t)p->task;
  i9100_setup_dev_finish_pending[2]=header;
@@ -62,9 +94,42 @@ static void i9100_setup_dev_finish_record(proc_t p,unsigned header)
 }
 int i9100_setup_dev_finish_bootstrap(proc_t p)
 {
- if(!i9100_setup_dev_finish_enabled(p) || !p->task || current_task()!=p->task ||
+ unsigned variant=i9100_setup_dev_finish_variant(p);
+ if(!variant || !p->task || current_task()!=p->task ||
     current_map()!=get_task_map(p->task) || get_task_numacts(p->task)!=1 ||
     ml_at_interrupt_context() || !ml_get_interrupts_enabled() || get_preemption_level())return 0;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(variant==8){
+  uint32_t *sb_pending=sc03e_sb_dev_finish_pending;
+  if(sb_pending[0]!=(unsigned)p->p_pid || sb_pending[1]!=(uint32_t)(uintptr_t)p->task ||
+     sb_pending[3]!=(unsigned)p->p_idversion)return 0;
+  unsigned header=sb_pending[2];memset(sb_pending,0,sizeof(sc03e_sb_dev_finish_pending));
+  volatile uint32_t *sd=sc03e_sb_dev_finish_diag;
+  sd[0]=8;sd[1]=1;sd[2]=p->p_pid;sd[3]=header;sd[4]=0;sd[5]=0;sd[6]=0;sd[7]=0;
+  unsigned site_bricked=header+0x09bf1cU,site_state=header+0x09bfc8U,page=site_bricked&~4095U;
+  uint8_t orig_b[8],orig_s[8];
+  if((site_state&~4095U)!=page || copyin(site_bricked,orig_b,8) ||
+     memcmp(orig_b,sc03e_sb7_bricked_original,8) || copyin(site_state,orig_s,8) ||
+     memcmp(orig_s,sc03e_sb7_state_original,8)){
+   sd[4]=1;sd[1]=3;return 0;
+  }
+  vm_map_t map=current_map();
+  kern_return_t res=vm_map_protect(map,page,page+4096,
+   VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);sd[5]=res;
+  if(res!=KERN_SUCCESS){sd[1]=3;return 0;}
+  /* Thumb: movs r0, #0; bx lr (brickedDevice=NO) and movs r0, #3; bx lr (lockdownState=3). */
+  static const uint8_t ret0[4]={0x00,0x20,0x70,0x47};
+  static const uint8_t ret3[4]={0x03,0x20,0x70,0x47};
+  int e1=copyout(ret0,site_bricked,4),e2=copyout(ret3,site_state,4);
+  flush_dcache(site_bricked,4,FALSE);invalidate_icache(site_bricked,4,FALSE);
+  flush_dcache(site_state,4,FALSE);invalidate_icache(site_state,4,FALSE);
+  kern_return_t rx=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+  sd[6]=(uint32_t)(e1|e2);sd[7]=rx;
+  i9100_ui_density_sync_current();
+  if(e1 || e2 || rx!=KERN_SUCCESS){sd[1]=3;return 0;}
+  OSMemoryBarrier();sd[1]=2;return 0;
+ }
+#endif
  uint32_t *pending=i9100_setup_dev_finish_pending;
  if(pending[0]!=(unsigned)p->p_pid || pending[1]!=(uint32_t)(uintptr_t)p->task ||
     pending[3]!=(unsigned)p->p_idversion)return 0;
@@ -73,16 +138,25 @@ int i9100_setup_dev_finish_bootstrap(proc_t p)
  d[0]=2;d[1]=1;d[2]=p->p_pid;d[3]=header;d[4]=p->p_idversion;
  for(unsigned n=5;n<16;n++)d[n]=0;
  /* Original __TEXT prefers 0x1000; header is the actual mapped base. */
- unsigned site=header+0x276cU,target=header+0x1f84U,page=site&~4095U;
+ unsigned run_off=variant==7?0x3bb4U:0x276cU;
+ unsigned finish_off=variant==7?0x3128U:0x1f84U;
+ unsigned stub_off=variant==7?0x64efcU:0x53f10U;
+ unsigned sel_str_off=variant==7?0x55807U:0x48f4eU;
+ unsigned fin_str_off=variant==7?0x4e9daU:0x42e52U;
+ unsigned sel_perform=variant==7?0x76d98U:0x60068U;
+ unsigned sel_finish=variant==7?0x760a0U:0x5f430U;
+ unsigned site=header+run_off,target=header+finish_off,page=site&~4095U;
  uint8_t original[8],finish[8],message[4],selector[sizeof("performSelector:withObject:afterDelay:")];
  uint8_t finish_name[sizeof("_finishBuddy")];
- static const uint8_t original_message[4]={0x70,0xf2,0x9f,0xe5};
+ static const uint8_t original_message6[4]={0x70,0xf2,0x9f,0xe5};
+ static const uint8_t original_message7[4]={0xbc,0xf2,0x9f,0xe5};
+ const uint8_t *expected_message=variant==7?original_message7:original_message6;
  if(copyin(site,original,8) || memcmp(original,i9100_setup_run_original,8) ||
     copyin(target,finish,8) || memcmp(finish,i9100_setup_finish_original,8) ||
-    copyin(header+0x53f10U,message,4) || memcmp(message,original_message,4) ||
-    copyin(header+0x48f4eU,selector,sizeof(selector)) ||
+    copyin(header+stub_off,message,4) || memcmp(message,expected_message,4) ||
+    copyin(header+sel_str_off,selector,sizeof(selector)) ||
     memcmp(selector,"performSelector:withObject:afterDelay:",sizeof(selector)) ||
-    copyin(header+0x42e52U,finish_name,sizeof(finish_name)) ||
+    copyin(header+fin_str_off,finish_name,sizeof(finish_name)) ||
     memcmp(finish_name,"_finishBuddy",sizeof(finish_name))){
   d[5]=1;d[1]=3;return 0;
  }
@@ -92,8 +166,8 @@ int i9100_setup_dev_finish_bootstrap(proc_t p)
   VM_PROT_READ|VM_PROT_WRITE,VM_PROT_ALL,VM_INHERIT_COPY);d[6]=result;
  if(result!=KERN_SUCCESS){d[1]=3;return 0;}
  if(address<4096 || address>0x3ffff000U){d[5]=2;goto failed;}
- d[12]=address;d[13]=sizeof(code);d[14]=header+0x60068U;d[15]=header+0x5f430U;
- i9100_setup_finish_code(code,header);
+ d[12]=address;d[13]=sizeof(code);d[14]=header+sel_perform;d[15]=header+sel_finish;
+ i9100_setup_finish_code(code,header,sel_perform,sel_finish,stub_off,run_off+9U);
  d[7]=copyout(code,address,sizeof(code));if(d[7])goto failed;
  flush_dcache(address,sizeof(code),FALSE);invalidate_icache(address,sizeof(code),FALSE);
  result=vm_map_protect(map,address,address+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);d[6]=result;
