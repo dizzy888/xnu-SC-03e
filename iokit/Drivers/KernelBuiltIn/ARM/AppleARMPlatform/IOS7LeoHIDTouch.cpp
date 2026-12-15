@@ -403,10 +403,18 @@ bool IOHIDEventService::publishProperties(void)
  }else{
  setName("IOS7I9100Touch");setProperty("HIDServiceSupport",true);
  setProperty("IOS7LabBackend","GT-I9100 physical Atmel maXTouch native HID queue");
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* iOS 7.1.2 backboardd matches multitouch on Digitizer(0x0d)/MultiplePointDigitizer(0x0c);
+  * advertising AppleVendor(0xff00)/4 matches AmbientLightSensor (ALS), causing
+  * AutoBrightness (AABPlugIn) to throttle ReportInterval to ~220ms and later set
+  * ReportInterval=0 on LockTimerCallback, dropping Touch-Up and freezing gestures. */
+ setProperty("PrimaryUsagePage",13,32);setProperty("PrimaryUsage",12,32);
+#else
  /* backboardd looks for the multitouch gesture source as
   * {PrimaryUsage:4, HIDServiceSupport, PrimaryUsagePage:0xff00} — the
   * Apple vendor-defined usage page, not generic Digitizers(0x0d). */
  setProperty("PrimaryUsagePage",0xff00,32);setProperty("PrimaryUsage",4,32);
+#endif
  setProperty("Built-In",true);setProperty("DisplayIntegrated",true);
  setProperty("Transport","I2C");setProperty("Product","GT-I9100 Atmel mXT224/224E");
  setProperty("TouchTransportReady",touchState.ready!=0);
@@ -434,7 +442,13 @@ bool IOHIDEventService::publishProperties(void)
 #endif
  setProperty("VendorID",(unsigned long long)0,32);
  setProperty("ProductID",1,32);setProperty("QueueSize",4096,32);
-#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* Fixed-cadence polling workloop has no ReportInterval setProperties contract.
+  * Advertising ReportInterval=20000 causes iOS 7.1.2 IOHIDEventSystem to enable
+  * rate control and drop Touch-Up transitions arriving <20ms after the last Move,
+  * leaving BKDigitizer permanently latched on a stale hitContextID. */
+ removeProperty("ReportInterval");
+#elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
  /* This fixed20ms workloop has no ReportInterval setProperties contract.
   * iOS6 interprets that advertised property as per-client rate control;
   * it then drops contact transitions when the requested interval is0 or
@@ -446,7 +460,9 @@ bool IOHIDEventService::publishProperties(void)
  setProperty("ReportInterval",20000,32);
 #endif
  OSDictionary *pair=OSDictionary::withCapacity(2);OSArray *pairs=OSArray::withCapacity(1);
-#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ OSNumber *page=OSNumber::withNumber(homeDevice?12:13,32),*usage=OSNumber::withNumber(homeDevice?1:12,32);
+#elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
  /* Keep the advertised usage pair with the primary usage that the iOS6
   * multitouch matcher actually selected, rather than a generic digitizer. */
  OSNumber *page=OSNumber::withNumber(homeDevice?12:0xff00,32),*usage=OSNumber::withNumber(homeDevice?1:4,32);
@@ -535,7 +551,11 @@ bool IOHIDEventService::start(IOService *provider)
  loop=IOWorkLoop::workLoop();timer=IOTimerEventSource::timerEventSource(this,tick);
  if(!loop || !timer || loop->addEventSource(timer)!=kIOReturnSuccess)return false;
  if(!publishProperties())return false;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(timer->setTimeoutMS(16)!=kIOReturnSuccess)return false;
+#else
  if(timer->setTimeoutUS(8000)!=kIOReturnSuccess)return false;
+#endif
  IOLog("I9100 TOUCH service ready transport=%u primary-finger queue4096\n",touchState.ready);
  return true;
 #elif defined(BOARD_CONFIG_EXYNOS3475_J1XLTE)
@@ -600,7 +620,9 @@ void IOHIDEventService::tick(OSObject *owner,IOTimerEventSource *source)
 {
  IOHIDEventService *service=OSDynamicCast(IOHIDEventService,owner);
  if(service)service->poll();
-#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ IOReturn result=(service && !service->homeDevice)?source->setTimeoutMS(16):source->setTimeoutMS(20);
+#elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
  IOReturn result=(service && !service->homeDevice)?source->setTimeoutUS(8000):source->setTimeoutMS(20);
 #else
  IOReturn result=source->setTimeoutMS(20);

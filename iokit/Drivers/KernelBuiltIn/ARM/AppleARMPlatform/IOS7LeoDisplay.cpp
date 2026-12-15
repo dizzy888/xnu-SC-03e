@@ -1469,7 +1469,7 @@ IOReturn IOS7LabFramebufferClient::applyVsyncTimer(bool enabled,uint64_t generat
         uint64_t now=mach_absolute_time();
         AbsoluteTime intervalTime;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-        clock_interval_to_absolutetime_interval(66667,NSEC_PER_USEC,&intervalTime);
+        clock_interval_to_absolutetime_interval(leoWidth==360U?33333U:50000U,NSEC_PER_USEC,&intervalTime);
 #else
         clock_interval_to_absolutetime_interval(16667,NSEC_PER_USEC,&intervalTime);
 #endif
@@ -1633,7 +1633,7 @@ void IOS7LabFramebufferClient::emitVsyncGated(IOTimerEventSource *sender)
     uint64_t now = mach_absolute_time();
     AbsoluteTime intervalTime;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    clock_interval_to_absolutetime_interval(66667, NSEC_PER_USEC, &intervalTime);
+    clock_interval_to_absolutetime_interval(leoWidth==360U?33333U:50000U, NSEC_PER_USEC, &intervalTime);
 #else
     clock_interval_to_absolutetime_interval(16667, NSEC_PER_USEC, &intervalTime);
 #endif
@@ -2043,6 +2043,12 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
         noteSwapMetadata(IOS7LabSwapMetaCompleted, 0x7fU, 0xffffffffU, words, args,
             metadataBegin, metadataBackendBegin, metadataEnd, kIOReturnSuccess);
         note->reason=IOS7LabSwapMetaCompleted;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        /* Yield CPU0 briefly outside all locks so backboardd RenderServer (pri=54)
+         * cannot starve IOHIDEventService, BKDigitizer, SpringBoard, or Setup
+         * during single-core QuartzCore software compositing. */
+        IOSleep(25);
+#endif
         return kIOReturnSuccess;
     }
     if (selector == 6 && args->scalarInput && args->scalarInputCount == 3 &&
@@ -2740,6 +2746,7 @@ void ios7leo_register_display(IOService *platform)
     if(primaryPixels || primaryControl || primaryKernelPixels)return;
     if(!ios7i9100_display_render_size(&leoWidth,&leoHeight,&leoRow))return;
     if(!((leoWidth==720 && leoHeight==1280 && leoRow==2880) ||
+         (leoWidth==360 && leoHeight==640 && leoRow==1440) ||
          (leoWidth==480 && leoHeight==800 && leoRow==1920) ||
          (leoWidth==360 && leoHeight==600 && leoRow==1440) ||
          (leoWidth==320 && leoHeight==534 && leoRow==1280) ||
@@ -2902,7 +2909,8 @@ void ios7leo_register_display(IOService *platform)
         display->setProperty("use-AAP", kOSBooleanFalse);
     }
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    IOLog("sc03e native display provider published 720x1280 BGRA row2880 bytes3686400; dynamicbudget=%u\n",displayBudget);
+    IOLog("sc03e native display provider published %ux%u BGRA row%u bytes%u; dynamicbudget=%u\n",
+          leoWidth,leoHeight,leoRow,offscreenPixelBytes,displayBudget);
 #else
     IOLog("i9100 native display provider published 480x800 BGRA row1920 bytes1536000; dynamicbudget=%u\n",displayBudget);
 #endif
