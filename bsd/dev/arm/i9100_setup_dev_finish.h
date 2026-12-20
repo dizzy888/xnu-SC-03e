@@ -19,8 +19,20 @@ static const uint8_t sc03e_sb7_bricked_original[8]={
  0x90,0xb5,0x04,0x46,0x42,0xf2,0xaa,0x60};
 static const uint8_t sc03e_sb7_state_original[8]={
  0xb0,0xb5,0x42,0xf2,0xfe,0x55,0x04,0x46};
-volatile uint32_t sc03e_sb_dev_finish_diag[8];
+/* -[SBWindowContextHostWrapperView updateBackgroundColor] non-hosting branch @+0x231a4a */
+static const uint8_t sc03e_sb7_wrapbg_original[8]={
+ 0x4f,0xf2,0xe2,0x10,0xc0,0xf2,0x17,0x00};
+/* Preferences (iOS 7.1.2 11D257): force "iconCache@2x" artwork when display-scale=1
+ * (--canvas-360); nonexistent "iconCache.artwork" leaves [sp,#36] uninitialized and
+ * triggers SIGBUS in CFRelease on the background icon-cache dispatch queue. */
+static const uint8_t sc03e_prefs7_uuid[16]={
+ 0xf0,0x07,0x8e,0xbc,0x3c,0xbb,0x39,0xa3,0x98,0x70,0xde,0x9c,0xaa,0xa6,0x84,0x59};
+static const uint8_t sc03e_prefs7_icon_original[8]={
+ 0x05,0xd5,0x48,0xf6,0xea,0x62,0xc0,0xf2};
+volatile uint32_t sc03e_sb_dev_finish_diag[12];
 static uint32_t sc03e_sb_dev_finish_pending[4];
+volatile uint32_t sc03e_prefs_patch_diag[8];
+static uint32_t sc03e_prefs_patch_pending[4];
 #endif
 static const uint8_t i9100_setup_run_original[8]={0xf0,0xb5,0x03,0xaf,0x2d,0xe9,0x00,0x0d};
 static const uint8_t i9100_setup_finish_original[8]={0xb0,0xb5,0x02,0xaf,0x81,0xb0,0x04,0x46};
@@ -65,6 +77,8 @@ static unsigned i9100_setup_dev_finish_variant(proc_t p)
  if(!strcmp(p->p_comm,"Setup") && !memcmp(p->p_uuid,sc03e_setup7_dev_finish_uuid,16))return 7;
  if(aks==1 && !strcmp(p->p_comm,"SpringBoard") &&
     !memcmp(p->p_uuid,sc03e_sb7_dev_finish_uuid,16))return 8;
+ if(!strcmp(p->p_comm,"Preferences") &&
+    !memcmp(p->p_uuid,sc03e_prefs7_uuid,16))return 9;
 #endif
  if(strcmp(p->p_comm,"Setup"))return 0;
  PE_parse_boot_argn("i9100hidabi",&abi,4);
@@ -84,6 +98,13 @@ static void i9100_setup_dev_finish_record(proc_t p,unsigned header)
   sc03e_sb_dev_finish_pending[1]=(uint32_t)(uintptr_t)p->task;
   sc03e_sb_dev_finish_pending[2]=header;
   sc03e_sb_dev_finish_pending[3]=p->p_idversion;
+  return;
+ }
+ if(variant==9){
+  sc03e_prefs_patch_pending[0]=p->p_pid;
+  sc03e_prefs_patch_pending[1]=(uint32_t)(uintptr_t)p->task;
+  sc03e_prefs_patch_pending[2]=header;
+  sc03e_prefs_patch_pending[3]=p->p_idversion;
   return;
  }
 #endif
@@ -125,9 +146,51 @@ int i9100_setup_dev_finish_bootstrap(proc_t p)
   flush_dcache(site_state,4,FALSE);invalidate_icache(site_state,4,FALSE);
   kern_return_t rx=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
   sd[6]=(uint32_t)(e1|e2);sd[7]=rx;
+  /* Also clear backgroundColor (nil) when SBWindowContextHostWrapperView is not hosting
+   * so an exited/empty wrapper never draws an opaque black curtain over the Home Screen. */
+  unsigned site_wbg=header+0x231a4aU,wpage=site_wbg&~4095U;
+  uint8_t orig_w[8];
+  sd[8]=site_wbg;sd[9]=0;sd[10]=0;sd[11]=0;
+  if(!copyin(site_wbg,orig_w,8) && !memcmp(orig_w,sc03e_sb7_wrapbg_original,8)){
+   kern_return_t wp=vm_map_protect(map,wpage,wpage+4096,
+    VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);
+   if(wp==KERN_SUCCESS){
+    /* Thumb: movs r0, #0; b.n +12 (to 0x231a5c: mov r2, r0 -> setBackgroundColor:nil). */
+    static const uint8_t clr[4]={0x00,0x20,0x06,0xe0};
+    int ew=copyout(clr,site_wbg,4);
+    flush_dcache(site_wbg,4,FALSE);invalidate_icache(site_wbg,4,FALSE);
+    kern_return_t wrx=vm_map_protect(map,wpage,wpage+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+    sd[9]=1;sd[10]=(uint32_t)ew;sd[11]=(uint32_t)wrx;
+   }else{sd[9]=2;sd[11]=(uint32_t)wp;}
+  }else{sd[9]=3;}
   i9100_ui_density_sync_current();
   if(e1 || e2 || rx!=KERN_SUCCESS){sd[1]=3;return 0;}
   OSMemoryBarrier();sd[1]=2;return 0;
+ }
+ if(variant==9){
+  uint32_t *pp=sc03e_prefs_patch_pending;
+  if(pp[0]!=(unsigned)p->p_pid || pp[1]!=(uint32_t)(uintptr_t)p->task ||
+     pp[3]!=(unsigned)p->p_idversion)return 0;
+  unsigned header=pp[2];memset(pp,0,sizeof(sc03e_prefs_patch_pending));
+  volatile uint32_t *pd=sc03e_prefs_patch_diag;
+  pd[0]=9;pd[1]=1;pd[2]=p->p_pid;pd[3]=header;pd[4]=0;pd[5]=0;pd[6]=0;pd[7]=0;
+  unsigned site=header+0x171f8U,page=site&~4095U;
+  uint8_t orig[8];
+  if(copyin(site,orig,8) || memcmp(orig,sc03e_prefs7_icon_original,8)){
+   pd[4]=1;pd[1]=3;return 0;
+  }
+  vm_map_t map=current_map();
+  kern_return_t res=vm_map_protect(map,page,page+4096,
+   VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);pd[5]=res;
+  if(res!=KERN_SUCCESS){pd[1]=3;return 0;}
+  /* Thumb: nop (always fall through to "iconCache@2x" artwork). */
+  static const uint8_t nop2[2]={0x00,0xbf};
+  int ep=copyout(nop2,site,2);
+  flush_dcache(site,2,FALSE);invalidate_icache(site,2,FALSE);
+  kern_return_t rx=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+  pd[6]=(uint32_t)ep;pd[7]=rx;
+  if(ep || rx!=KERN_SUCCESS){pd[1]=3;return 0;}
+  OSMemoryBarrier();pd[1]=2;return 0;
  }
 #endif
  uint32_t *pending=i9100_setup_dev_finish_pending;

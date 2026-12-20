@@ -380,6 +380,10 @@ def main():
         "0x760a0U",
         "0x09bf1cU",
         "0x09bfc8U",
+        "sc03e_sb7_wrapbg_original",
+        "0x231a4aU",
+        "sc03e_prefs7_uuid",
+        "0x171f8U",
     ])
     check_text("osfmk/arm/trap.c", [
         "!thread->machine.vfp_enable && instruction != 0xfedeffe7",
