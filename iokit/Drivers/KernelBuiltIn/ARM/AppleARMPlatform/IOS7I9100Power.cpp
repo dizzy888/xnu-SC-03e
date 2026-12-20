@@ -205,6 +205,7 @@ class IOS7I9100Power : public IOPMPowerSource {
  struct i9100_low_battery_state lowBattery;
  uint64_t lastPowerSample;
  static void probeSleep(unsigned ms){IOSleep(ms);}
+ static void delayMS(void *,unsigned ms){IOSleep(ms);}
  static uint32_t read32(void *,unsigned,unsigned);
  static void write32(void *,unsigned,unsigned,uint32_t);
  static void delay(void *,unsigned);
@@ -276,11 +277,12 @@ bool IOS7I9100Power::start(IOService *provider)
  i9100_power_revision_value=revision;
  PE_parse_boot_argn("i9100chargediag",&chargeProbe,sizeof(chargeProbe));
  PE_parse_boot_argn("i9100chargeprobe",&chargeTest,sizeof(chargeTest));
- i9100_power_io io;
+ i9100_power_io io={};
  io.cookie=&hw;io.pmic_read=i9100_power_pmic_read;io.pmic_write=i9100_power_pmic_write;
  io.muic_read=i9100_power_muic_read;io.muic_write=i9100_power_muic_write;
  io.fuel_read=i9100_power_fuel_read;io.adc_read=i9100_power_adc_read;
  io.sub_read=i9100_power_sub_read;io.sub_enable=i9100_power_sub_enable;io.now_ns=now;
+ io.delay_ms=delayMS;
  int result=i9100_power_init(&battery,&io,revision);
  i9100_power_reason=result;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
@@ -309,8 +311,13 @@ bool IOS7I9100Power::start(IOService *provider)
   if(ok23 || ok24) IODelay(150000);
   IOLog("SC03E TSP LDO: LDO23 %02x->%02x LDO24 %02x->%02x (ok=%d/%d)\n",l23,l23a,l24,l24a,ok23,ok24);
  }
- IOLog("I9100 POWER rev=%u controller=MAX77693+MAX17047 init=%d (SC-03E read-only telemetry)\n",
+ IOLog("I9100 POWER rev=%u controller=MAX77693+MAX17047 init=%d (SC-03E USB/TA charging enabled)\n",
   revision,result);
+ IOLog("SC03E CHG_INIT int_ok=%02x d0=%02x d1=%02x d2=%02x c0=%02x c1=%02x c2=%02x c3=%02x c4=%02x c6=%02x c9=%02x mu=%02x fl=%02x cur=%d avg=%d\n",
+  i9100_sc03e_chg_init[2],i9100_sc03e_chg_init[3],i9100_sc03e_chg_init[4],i9100_sc03e_chg_init[5],
+  i9100_sc03e_chg_init[7],i9100_sc03e_chg_init[8],i9100_sc03e_chg_init[9],i9100_sc03e_chg_init[10],
+  i9100_sc03e_chg_init[11],i9100_sc03e_chg_init[13],i9100_sc03e_chg_init[16],i9100_sc03e_chg_init[22],
+  i9100_sc03e_chg_init[23],(int)i9100_sc03e_current_ma,(int)i9100_sc03e_avg_current_ma);
 #else
  IOLog("I9100 POWER rev=%u controller=%s init=%d (USB rate, thermal ADC%u)\n",
   revision,battery.use_sub?"MAX8922":"MAX8997",result,battery.use_sub?7:6);
@@ -348,7 +355,7 @@ bool IOS7I9100Power::start(IOService *provider)
  setProperty("BatteryHardwareRevision",revision,32);
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
  setProperty("ChargerController","MAX77693");
- setProperty("FuelGauge","MAX17047");setProperty("ChargingPolicy","Hardware-autonomous MAX77693; read-only telemetry");
+ setProperty("FuelGauge","MAX17047");setProperty("ChargingPolicy","MAX77693 USB/TA soft-ramp; 4.35V CV; thermal and voltage checks");
 #else
  setProperty("ChargerController",battery.use_sub?"MAX8922":"MAX8997");
  setProperty("FuelGauge","MAX17042");setProperty("ChargingPolicy","USB rate; 4.2V; thermistor and voltage checks");
@@ -436,12 +443,24 @@ void IOS7I9100Power::sample(void)
  setProperty("ThermistorADC",battery.adc,32);
  setProperty("ChargingControlEnabled",battery.enabled!=0);
  setProperty("ChargingStopReason",(uint32_t)battery.reason,32);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ setProperty("InstantAmperage",(uint32_t)battery.current_ma,32);
+ setProperty("AverageAmperage",(uint32_t)battery.avg_current_ma,32);
+ setProperty("SoftRegulationActive",battery.sc03e_soft_reg!=0);
+#endif
  updateStatus();
  if(polls==1 || battery.reason!=lastReason || battery.connected!=lastConnected ||
   battery.charging!=lastCharging || polls%60==0){
   IOLog("I9100 POWER valid=%u soc=%u mv=%u temp=%d adc=%u cable=%u ct=%u en=%u charging=%u reason=%d errors=%u\n",
    battery.valid,battery.percent,battery.millivolts,battery.temperature_deci_c,battery.adc,
    battery.connected,battery.cable_type,battery.enabled,battery.charging,battery.reason,battery.errors);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+  IOLog("SC03E CHG int_ok=%02x d0=%02x d1=%02x d2=%02x c0=%02x c1=%02x c2=%02x c3=%02x c4=%02x c6=%02x c9=%02x mu=%02x fl=%02x cur=%d avg=%d soft=%u\n",
+   i9100_sc03e_chg_live[2],i9100_sc03e_chg_live[3],i9100_sc03e_chg_live[4],i9100_sc03e_chg_live[5],
+   i9100_sc03e_chg_live[7],i9100_sc03e_chg_live[8],i9100_sc03e_chg_live[9],i9100_sc03e_chg_live[10],
+   i9100_sc03e_chg_live[11],i9100_sc03e_chg_live[13],i9100_sc03e_chg_live[16],i9100_sc03e_chg_live[22],
+   i9100_sc03e_chg_live[23],battery.current_ma,battery.avg_current_ma,battery.sc03e_soft_reg);
+#endif
   lastReason=battery.reason;lastConnected=battery.connected;lastCharging=battery.charging;
  }
  /* Keep a full RAM snapshot each sample without logging ordinary traffic

@@ -91,6 +91,177 @@ int main(void) {
         subprocess.run([str(binfile)], check=True)
 
 
+def run_sc03e_power_test():
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if not cc:
+        print("WARN: no host C compiler for SC-03E power unit tests")
+        return
+    src = r"""
+#include <assert.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define BOARD_CONFIG_EXYNOS4210_I9100 1
+#define BOARD_CONFIG_EXYNOS4412_SC03E 1
+
+#include "i9100_power.h"
+
+struct Mock {
+    uint8_t pmic[256];
+    uint8_t muic[256];
+    uint16_t fg[256];
+    uint64_t ns;
+    unsigned sleeps;
+    unsigned sleep_ms_total;
+    unsigned in_writes[16];
+    unsigned in_write_count;
+};
+
+static int pmic_r(void *c, unsigned reg, uint8_t *out) {
+    struct Mock *m = (struct Mock *)c;
+    if (reg >= 256) return 0;
+    *out = m->pmic[reg];
+    return 1;
+}
+static int pmic_w(void *c, unsigned reg, uint8_t v) {
+    struct Mock *m = (struct Mock *)c;
+    if (reg >= 256) return 0;
+    /* Hardware write-protection: ignore CNFG_01..04 writes while locked. */
+    if (reg >= 0xb8 && reg <= 0xbb && (m->pmic[0xbd] & 0x0c) != 0x0c) {
+        return 1;
+    }
+    m->pmic[reg] = v;
+    if (reg == 0xc0 && m->in_write_count < 16) {
+        m->in_writes[m->in_write_count++] = v;
+    }
+    return 1;
+}
+static int muic_r(void *c, unsigned reg, uint8_t *out) {
+    struct Mock *m = (struct Mock *)c;
+    *out = m->muic[reg & 0xff];
+    return 1;
+}
+static int muic_w(void *c, unsigned reg, uint8_t v) {
+    struct Mock *m = (struct Mock *)c;
+    m->muic[reg & 0xff] = v;
+    return 1;
+}
+static int fg_r(void *c, unsigned reg, uint16_t *out) {
+    struct Mock *m = (struct Mock *)c;
+    *out = m->fg[reg & 0xff];
+    return 1;
+}
+static int adc_r(void *c, unsigned ch, unsigned *out) { (void)c; (void)ch; *out = 0; return 1; }
+static int sub_r(void *c, unsigned *a, unsigned *b) { (void)c; *a = 0; *b = 0; return 1; }
+static int sub_e(void *c, unsigned e) { (void)c; (void)e; return 1; }
+static uint64_t now_fn(void *c) { return ((struct Mock *)c)->ns; }
+static void delay_fn(void *c, unsigned ms) {
+    struct Mock *m = (struct Mock *)c;
+    m->sleeps++;
+    m->sleep_ms_total += ms;
+}
+
+static void reset_mock(struct Mock *m) {
+    memset(m, 0, sizeof(*m));
+    m->ns = 1000000000ULL;
+    m->fg[0x21] = 0x0012;       /* MAX17047 version */
+    m->fg[0x09] = 49356;        /* ~3856 mV */
+    m->fg[0xff] = 52 * 256;     /* 52% */
+    m->fg[0x08] = 22 * 256;     /* 22.0 C */
+    m->fg[0x0a] = (uint16_t)(-1600); /* -250 mA */
+    m->fg[0x0b] = (uint16_t)(-1280); /* -200 mA */
+    m->pmic[0xb2] = 0x40;       /* CHGIN_OK=1, DETBAT=0 (present) */
+    m->pmic[0xb3] = 0x60;       /* CHGIN_DTLS=GOOD(3) */
+    m->pmic[0xb4] = 0x08;       /* CHG_DTLS=OFF(8) */
+    m->pmic[0xb7] = 0x04;       /* BUCK only, CHGR off */
+    m->pmic[0xbd] = 0x00;       /* LOCKED! */
+    m->pmic[0xbb] = 0x00;       /* Invalid CV */
+    m->muic[0x05] = 0x41;       /* VBVOLT=1, CHGTYP=1 (USB) */
+}
+
+int main(void) {
+    struct Mock m;
+    struct i9100_power_state s;
+    struct i9100_power_io io = {&m, pmic_r, pmic_w, fg_r, adc_r, sub_r, sub_e, muic_r, muic_w, now_fn, delay_fn};
+
+    /* 1. Locked chip with invalid CV gets unlocked, initialized to 4.35V CV, soft-ramped to 460mA, enabled */
+    reset_mock(&m);
+    assert(i9100_power_init(&s, &io, 0xffffffffU) == 0);
+    assert((m.pmic[0xbd] & 0x0c) == 0x0c);
+    assert(m.pmic[0xb8] == 0x34);
+    assert(m.pmic[0xba] == 0x00);
+    assert(m.pmic[0xbb] == 0xdd);
+    assert(s.current_ma == -250);
+    assert(s.avg_current_ma == -200);
+    assert(i9100_sc03e_chg_init[23] == 0x03); /* init_done + was_locked */
+
+    m.in_write_count = 0;
+    assert(i9100_power_poll(&s) == 0);
+    assert(m.pmic[0xb7] == 0x05); /* BUCK | CHGR */
+    assert(m.pmic[0xc0] == 23);   /* 460 mA */
+    assert((m.pmic[0xb9] & 0x3f) == 14); /* 466 mA */
+    assert(m.in_write_count >= 4 && m.in_writes[0] == 5); /* soft-charge from 100mA */
+    /* Simulate hardware entering CC charging */
+    m.pmic[0xb4] = 0x01;
+    m.fg[0x0a] = 1600; /* +250 mA */
+    assert(i9100_power_poll(&s) == 0);
+    assert(s.charging == 1 && s.connected == 1 && s.current_ma == 250);
+
+    /* 2. Preserve already-valid 4.20V CV instead of forcing 4.35V */
+    reset_mock(&m);
+    m.pmic[0xbd] = 0x0c;
+    m.pmic[0xbb] = 0xd6; /* 3.6V MINVSYS, 4.20V CV */
+    assert(i9100_power_init(&s, &io, 0xffffffffU) == 0);
+    assert(m.pmic[0xbb] == 0xd6);
+    assert(s.sc03e_cv_reg == 0x16);
+
+    /* 3. TA/CDP cable (CHGTYP=3) configures 1000mA input and 1000mA CC */
+    m.muic[0x05] = 0x43;
+    assert(i9100_power_poll(&s) == 0);
+    assert(m.pmic[0xc0] == 50);          /* 1000 mA */
+    assert((m.pmic[0xb9] & 0x3f) == 30); /* 1000 mA */
+
+    /* 4. Soft-regulation backs off input current by 100mA when CHGIN is WEAK */
+    m.pmic[0xb3] = 0x20; /* WEAK */
+    m.pmic[0xb4] = 0x01;
+    assert(i9100_power_poll(&s) == 0);
+    assert(m.pmic[0xc0] == 45); /* 900 mA */
+    assert(s.sc03e_soft_reg == 1 && s.sc03e_soft_reg_ma == 900);
+
+    /* 5. Over-temperature disables CHGR while keeping BUCK */
+    m.fg[0x08] = 48 * 256; /* 48 C */
+    assert(i9100_power_poll(&s) == 0);
+    assert(s.reason == I9100_POWER_TEMPERATURE && s.charging == 0);
+    assert(m.pmic[0xb7] == 0x04);
+
+    /* 6. Disconnect disables CHGR while keeping BUCK */
+    m.fg[0x08] = 22 * 256;
+    m.pmic[0xb2] = 0x00;
+    m.muic[0x05] = 0x00;
+    assert(i9100_power_poll(&s) == 0);
+    assert(s.connected == 0 && s.charging == 0 && m.pmic[0xb7] == 0x04);
+
+    puts("PASS SC-03E MAX77693 power unit tests");
+    return 0;
+}
+"""
+    with tempfile.TemporaryDirectory() as td:
+        cfile = Path(td) / "test_sc03e_power.c"
+        binfile = Path(td) / "test_sc03e_power"
+        cfile.write_text(src)
+        subprocess.run([
+            cc, "-O2", "-Wall", "-Wextra",
+            "-DBOARD_CONFIG_EXYNOS4210_I9100=1",
+            "-DBOARD_CONFIG_EXYNOS4412_SC03E=1",
+            f"-I{REPO}/iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform",
+            str(cfile),
+            str(REPO / "iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_power.c"),
+            "-o", str(binfile),
+        ], check=True)
+        subprocess.run([str(binfile)], check=True)
+
+
 def main():
     check_text("makedefs/MakeInc.def", [
         "EXYNOS4412_SC03E",
@@ -130,6 +301,15 @@ def main():
         "0x0a0U",
         "0x1a0U",
         "0x2a0U",
+    ])
+    check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_power.c", [
+        "M77693_REG_CHG_CNFG_06",
+        "M77693_CHGPROT_UNLOCK",
+        "M77693_CV_4_35V",
+        "sc03e_decode_fg_current_ma",
+        "i9100_sc03e_chg_init",
+        "i9100_sc03e_chg_live",
+        "sc03e_set_in_ma",
     ])
     check_text("osfmk/vm/vm_fault.c", [
         "defined(BOARD_CONFIG_EXYNOS4412_SC03E)",
@@ -214,6 +394,7 @@ def main():
         "N92AP",
     ])
     run_c_unit_test()
+    run_sc03e_power_test()
     print("PASS all xnu-SC03E host checks")
 
 

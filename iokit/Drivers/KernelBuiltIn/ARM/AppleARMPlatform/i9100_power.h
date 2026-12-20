@@ -15,6 +15,7 @@ struct i9100_power_io {
  int (*muic_read)(void *,unsigned,uint8_t *);  /* MUIC @0x25 on the PMIC bus */
  int (*muic_write)(void *,unsigned,uint8_t);
  uint64_t (*now_ns)(void *);
+ void (*delay_ms)(void *,unsigned); /* optional; used for MAX77693 soft-charge ramp */
 };
 enum { I9100_POWER_OK=0,I9100_POWER_IO=-1,I9100_POWER_REVISION=-2,
  I9100_POWER_TEMPERATURE=-3,I9100_POWER_FULL=-4,I9100_POWER_TIMEOUT=-5,
@@ -33,6 +34,14 @@ struct i9100_power_state {
  uint64_t refresh_elapsed_base;
  /* A failed disable/readback is not evidence that either charger is off. */
  unsigned stop_uncertain;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ int current_ma;
+ int avg_current_ma;
+ unsigned sc03e_soft_reg;
+ unsigned sc03e_soft_reg_ma;
+ unsigned sc03e_last_cable;
+ unsigned sc03e_cv_reg;
+#endif
 };
 static inline uint64_t i9100_power_elapsed(uint64_t start,uint64_t base,uint64_t now)
 {
@@ -59,6 +68,10 @@ int i9100_power_pmic_write(void *,unsigned,uint8_t);
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
 int i9100_sc03e_max77686_read(void *,unsigned,uint8_t *);
 int i9100_sc03e_max77686_write(void *,unsigned,uint8_t);
+extern volatile uint8_t i9100_sc03e_chg_init[24];
+extern volatile uint8_t i9100_sc03e_chg_live[24];
+extern volatile int32_t i9100_sc03e_current_ma;
+extern volatile int32_t i9100_sc03e_avg_current_ma;
 #endif
 int i9100_power_muic_read(void *,unsigned,uint8_t *);
 int i9100_power_muic_write(void *,unsigned,uint8_t);
