@@ -2577,6 +2577,25 @@ I9STUB(AppleWirelessDisplay)
 I9STUB(IOSurfaceAccelerator)
 I9STUB(IOAVController)
 I9STUB(AppleMobileFileIntegrity)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+/* Minimal IONetworkStack + IONetworkStackUserClient so configd's built-in
+ * InterfaceNamer opens the stack, sees gIOServiceRoot->busyState==0, and
+ * publishes Plugin:InterfaceNamer (*QUIET*) instead of blocking
+ * SCNetworkInterfaceCopyAll() (e.g. Settings -> General -> About) forever. */
+I9STUB(IONetworkStack)
+class IONetworkStackUserClient : public IOUserClient {
+    OSDeclareDefaultStructors(IONetworkStackUserClient);
+public:
+    virtual IOReturn clientClose(void) {
+        if (!isInactive()) terminate();
+        return kIOReturnSuccess;
+    }
+    virtual IOReturn setProperties(OSObject *properties) {
+        (void)properties;
+        return kIOReturnSuccess;
+    }
+};
+#endif
 
 class I9StubClient : public IOUserClient {
     OSDeclareDefaultStructors(I9StubClient);
@@ -2712,6 +2731,10 @@ OSDefineMetaClassAndStructors(AppleWirelessDisplay, IOService);
 OSDefineMetaClassAndStructors(IOSurfaceAccelerator, IOService);
 OSDefineMetaClassAndStructors(IOAVController, IOService);
 OSDefineMetaClassAndStructors(AppleMobileFileIntegrity, IOService);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+OSDefineMetaClassAndStructors(IONetworkStack, IOService);
+OSDefineMetaClassAndStructors(IONetworkStackUserClient, IOUserClient);
+#endif
 
 /* libMobileGestalt UDID derivation (iOS6 __computeUniqueDeviceID):
  *   UDID = SHA1( serial + ecid_decimal + wifiMAC + btMAC )
@@ -2864,6 +2887,21 @@ IOReturn IOAVController::newUserClient(task_t t, void *s2, UInt32 ty,
 IOReturn AppleMobileFileIntegrity::newUserClient(task_t t, void *s2, UInt32 ty,
     OSDictionary *p, IOUserClient **h)
 { IOLog("I9STUB AppleMobileFileIntegrity open type=%u\n",(unsigned)ty); return i9amfi_client(t, h); }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+IOReturn IONetworkStack::newUserClient(task_t t, void *s2, UInt32 ty,
+    OSDictionary *p, IOUserClient **h)
+{
+    (void)s2; (void)ty; (void)p;
+    if (!h) return kIOReturnBadArgument;
+    *h = 0;
+    IONetworkStackUserClient *c = new IONetworkStackUserClient;
+    if (!c) return kIOReturnNoMemory;
+    if (!c->initWithTask(t, 0, 0)) { c->release(); return kIOReturnError; }
+    *h = c;
+    IOLog("SC03E IONetworkStack open type=%u\n", (unsigned)ty);
+    return kIOReturnSuccess;
+}
+#endif
 IOReturn AppleM2ScalerCSCDriver::newUserClient(task_t t, void *s2, UInt32 ty,
     OSDictionary *p, IOUserClient **h)
 { IOLog("I9STUB AppleM2ScalerCSCDriver open type=%u\n",(unsigned)ty); return i9stub_client(t, h, this); }
@@ -3190,6 +3228,9 @@ void ios7leo_register_display(IOService *platform)
     i9stub_publish_IOSurfaceAccelerator(platform);
     i9stub_publish_IOAVController(platform);
     i9stub_publish_AppleMobileFileIntegrity(platform);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    i9stub_publish_IONetworkStack(platform);
+#endif
 #if !defined(BOARD_CONFIG_EXYNOS4210_I9100)
     i9_publish_named(platform, "displayport");
     i9_publish_named(platform, "hdmi");

@@ -517,6 +517,26 @@ void IOS7I9100Power::free(void)
  for(unsigned n=0;n<4;n++){if(mapping[n])mapping[n]->release();if(device[n])device[n]->release();}
  IOPMPowerSource::free();
 }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+/* iOS 7.1.2 libMobileGestalt derives "gas-gauge-battery" from the presence
+ * of AppleHDQGasGaugeControl in IORegistry. SC-03E has a live MAX17047 fuel
+ * gauge published via IOS7I9100Power; expose the matching service so
+ * Settings -> General -> Usage shows the Battery Percentage toggle and
+ * SpringBoard can render numeric battery percentage. */
+class AppleHDQGasGaugeControl : public IOService {
+ OSDeclareDefaultStructors(AppleHDQGasGaugeControl)
+public:
+ virtual bool start(IOService *provider) {
+  if(!IOService::start(provider))return false;
+  setProperty("IOClass","AppleHDQGasGaugeControl");
+  setProperty("FuelGauge","MAX17047");
+  registerService();
+  return true;
+ }
+};
+OSDefineMetaClassAndStructors(AppleHDQGasGaugeControl,IOService)
+#endif
+
 void ios7i9100_register_power(IOService *platform)
 {
  int enabled=1;
@@ -524,7 +544,20 @@ void ios7i9100_register_power(IOService *platform)
  if(!enabled){IOLog("I9100 POWER disabled by boot argument; no kernel charger control\n");return;}
  IOS7I9100Power *s=new IOS7I9100Power;if(!s)return;
  bool attached=s->init() && s->attach(platform);
- if(attached && s->start(platform)){s->registerService();IOLog("I9100 POWER published IOPMPowerSource\n");}
+ if(attached && s->start(platform)){
+  s->registerService();
+  IOLog("I9100 POWER published IOPMPowerSource\n");
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+  AppleHDQGasGaugeControl *gg=new AppleHDQGasGaugeControl;
+  if(gg){
+   if(gg->init() && gg->attach(s)){
+    if(gg->start(s))IOLog("SC03E POWER published AppleHDQGasGaugeControl\n");
+    else gg->detach(s);
+   }
+   gg->release();
+  }
+#endif
+ }
  else if(attached){s->detach(platform);IOLog("I9100 POWER unavailable; check revision/bus diagnostics\n");}
  s->release();
 }

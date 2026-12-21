@@ -168,11 +168,14 @@ void StartIOKit( void * p1, void * p2, void * p3, void * p4 )
 
         rootNub->registerService();
 
-#if !NO_KEXTD
+#if !NO_KEXTD && !defined(BOARD_CONFIG_EXYNOS4412_SC03E)
        /* Add a busy count to keep the registry busy until kextd has
         * completely finished launching. This is decremented when kextd
         * messages the kernel after the in-kernel linker has been
         * removed and personalities have been sent.
+        * iOS (SC-03E) has no kextd daemon, so keeping this busy count
+        * permanently pins gIOServiceRoot->busyState=1 and blocks
+        * configd's InterfaceNamer (*QUIET*) and Settings -> General -> About.
         */
         IOService::getServiceRoot()->adjustBusy(1);
 #endif

@@ -351,6 +351,9 @@ def main():
         "IOS7LabSurfaceSendRightClient",
         "ios7lab_acquire_surface_ref",
         "ios7lab_release_offscreen_ref",
+        "I9STUB(IONetworkStack)",
+        "IONetworkStackUserClient",
+        "i9stub_publish_IONetworkStack(platform);",
     ])
     check_text("pexpert/arm/pe_exynos4210_i9100.c", [
         "sc03e_copy_frame_dirty",
@@ -399,6 +402,14 @@ def main():
         "SWITCH_OPTION_DISPATCH_CONTENTION",
         "SWITCH_OPTION_OSLOCK_DEPRESS",
         "SWITCH_OPTION_OSLOCK_WAIT",
+    ])
+    check_text("iokit/Kernel/IOStartIOKit.cpp", [
+        "!NO_KEXTD && !defined(BOARD_CONFIG_EXYNOS4412_SC03E)",
+    ])
+    check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7I9100Power.cpp", [
+        "class AppleHDQGasGaugeControl : public IOService",
+        'setProperty("IOClass","AppleHDQGasGaugeControl");',
+        "SC03E POWER published AppleHDQGasGaugeControl",
     ])
     check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMPE.cpp", [
         "iPhone3,3",
