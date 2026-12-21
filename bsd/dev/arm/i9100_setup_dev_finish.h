@@ -22,6 +22,10 @@ static const uint8_t sc03e_sb7_state_original[8]={
 /* -[SBWindowContextHostWrapperView updateBackgroundColor] non-hosting branch @+0x231a4a */
 static const uint8_t sc03e_sb7_wrapbg_original[8]={
  0x4f,0xf2,0xe2,0x10,0xc0,0xf2,0x17,0x00};
+/* -[SBUIController _switcherFixupIconsViewIfNecessary] @+0x1e67c: always re-insert
+ * _iconsView into _contentView at index 0 instead of skipping when topApp != nil. */
+static const uint8_t sc03e_sb7_fixup_original[6]={
+ 0x04,0xf0,0xaa,0xfb,0xd8,0xb9};
 /* Preferences (iOS 7.1.2 11D257): force "iconCache@2x" artwork when display-scale=1
  * (--canvas-360); nonexistent "iconCache.artwork" leaves [sp,#36] uninitialized and
  * triggers SIGBUS in CFRelease on the background icon-cache dispatch queue. */
@@ -29,7 +33,7 @@ static const uint8_t sc03e_prefs7_uuid[16]={
  0xf0,0x07,0x8e,0xbc,0x3c,0xbb,0x39,0xa3,0x98,0x70,0xde,0x9c,0xaa,0xa6,0x84,0x59};
 static const uint8_t sc03e_prefs7_icon_original[8]={
  0x05,0xd5,0x48,0xf6,0xea,0x62,0xc0,0xf2};
-volatile uint32_t sc03e_sb_dev_finish_diag[12];
+volatile uint32_t sc03e_sb_dev_finish_diag[16];
 static uint32_t sc03e_sb_dev_finish_pending[4];
 volatile uint32_t sc03e_prefs_patch_diag[8];
 static uint32_t sc03e_prefs_patch_pending[4];
@@ -163,6 +167,22 @@ int i9100_setup_dev_finish_bootstrap(proc_t p)
     sd[9]=1;sd[10]=(uint32_t)ew;sd[11]=(uint32_t)wrx;
    }else{sd[9]=2;sd[11]=(uint32_t)wp;}
   }else{sd[9]=3;}
+  /* Also always re-insert _iconsView into _contentView[0] in _switcherFixupIconsViewIfNecessary
+   * so closing the App Switcher while topApp is transiently non-nil cannot orphan _iconsView. */
+  unsigned site_fx=header+0x1e67cU,fxpage=site_fx&~4095U;
+  uint8_t orig_fx[6];
+  sd[12]=site_fx;sd[13]=0;sd[14]=0;sd[15]=0;
+  if(!copyin(site_fx,orig_fx,6) && !memcmp(orig_fx,sc03e_sb7_fixup_original,6)){
+   kern_return_t fxp=vm_map_protect(map,fxpage,fxpage+4096,
+    VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);
+   if(fxp==KERN_SUCCESS){
+    static const uint8_t nops6[6]={0x00,0xbf,0x00,0xbf,0x00,0xbf};
+    int ef=copyout(nops6,site_fx,6);
+    flush_dcache(site_fx,6,FALSE);invalidate_icache(site_fx,6,FALSE);
+    kern_return_t fxrx=vm_map_protect(map,fxpage,fxpage+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+    sd[13]=1;sd[14]=(uint32_t)ef;sd[15]=(uint32_t)fxrx;
+   }else{sd[13]=2;sd[15]=(uint32_t)fxp;}
+  }else{sd[13]=3;}
   i9100_ui_density_sync_current();
   if(e1 || e2 || rx!=KERN_SUCCESS){sd[1]=3;return 0;}
   OSMemoryBarrier();sd[1]=2;return 0;

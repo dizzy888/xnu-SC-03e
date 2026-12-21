@@ -346,6 +346,11 @@ def main():
         "48U*1024U*1024U",
         "leoWidth==360 && leoHeight==640 && leoRow==1440",
         "IOSleep(25);",
+        "selector == 17 || selector == 18",
+        "vsyncLogs++ < 8",
+        "IOS7LabSurfaceSendRightClient",
+        "ios7lab_acquire_surface_ref",
+        "ios7lab_release_offscreen_ref",
     ])
     check_text("pexpert/arm/pe_exynos4210_i9100.c", [
         "sc03e_copy_frame_dirty",
@@ -382,6 +387,8 @@ def main():
         "0x09bfc8U",
         "sc03e_sb7_wrapbg_original",
         "0x231a4aU",
+        "sc03e_sb7_fixup_original",
+        "0x1e67cU",
         "sc03e_prefs7_uuid",
         "0x171f8U",
     ])
