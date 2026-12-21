@@ -23,9 +23,10 @@
 #define IOS7LAB_I9100_EARLY_VM_RESERVE 0x00220000U
 #define IOS7LAB_I9100_STAGE_BASE 0xe000U
 
-/* SC-03E memory window: 0x40000000..0x5EB00000 (491 MiB, ends below 0x5EC00000 FB). */
+/* SC-03E memory window: 0x40000000..0x7F000000 (1008 MiB; pmap carves out
+ * 0x5EC00000..0x5F100000 for live FIMD0 scanout and forensic page -> 1003 MiB usable). */
 #define IOS7LAB_I9100_PHYS_BASE 0x40000000U
-#define IOS7LAB_I9100_MEM_SIZE 0x1EB00000U
+#define IOS7LAB_I9100_MEM_SIZE 0x3F000000U
 #else
 /* i9100 display: direct framebuffer RAM via FIMD. */
 #define IOS7LAB_I9100_DISP_PHYSICAL 0x43E00000U

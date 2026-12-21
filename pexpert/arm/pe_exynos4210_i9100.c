@@ -1381,7 +1381,7 @@ static int i9100_video_ok(const boot_args *a)
     unsigned long long ramend = (unsigned long long)a->physBase + a->memSize;
     return a->Revision==1 && a->Version==2 && a->virtBase==0x80000000U &&
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-        a->physBase==0x40000000U && a->memSize>=0x10000000U && a->memSize<=0x1EB00000U &&
+        a->physBase==0x40000000U && a->memSize>=0x10000000U && a->memSize<=0x3F000000U &&
 #else
         a->physBase==0x40000000U && a->memSize>=0x20000000U &&
 #endif

@@ -22,10 +22,10 @@ static inline unsigned i9100_ram_cache_policy_smp(uint32_t pa, uint32_t ram_star
 {
     unsigned s_bit = smp_shareable ? I9100_L2_SHAREABLE : 0U;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    /* SC-03E live FIMD0 scanout carveout (0x5EC00000..0x5EFFFFFF) sits above
-     * XNU's 491 MiB managed RAM window; map it Normal Non-Cacheable (WC) so
-     * 720x1280 framebuffer blits burst to LPDDR2 instead of stalling Strongly-Ordered. */
-    if (pa >= 0x5EC00000U && pa < 0x5F000000U)
+    /* SC-03E live FIMD0 scanout (0x5EC00000..0x5EFFFFFF) and persistent
+     * forensic page (0x5F000000..0x5F0FFFFF) must stay Normal Non-Cacheable
+     * (WC) so framebuffer blits burst cleanly and no cache alias exists. */
+    if (pa >= 0x5EC00000U && pa < 0x5F100000U)
         return I9100_L2_NORMAL_NC | s_bit;
 #endif
     /* Subtraction avoids an overflowing RAM end address. MMIO stays ordered. */

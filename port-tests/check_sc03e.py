@@ -277,7 +277,7 @@ def main():
         "I9100_PANEL_W         720U",
         "I9100_PANEL_H         1280U",
         "I9100_TRACE_CELL_PA   0x5F000000U",
-        "0x1EB00000U",
+        "0x3F000000U",
         "0x12345670U",
     ])
     check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LeoHFSFile.cpp", [

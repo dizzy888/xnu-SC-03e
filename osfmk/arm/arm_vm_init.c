@@ -342,7 +342,10 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
      * later direct/IOKit alias. Capture PA before PE changes v_baseAddr. */
     i9100_scanout_start = args->Video.v_baseAddr & ~0xfffffU;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    i9100_scanout_end = i9100_scanout_start + 0x400000U;
+    /* Carve out both the 4 MiB live FIMD0 scanout (0x5EC00000..0x5EFFFFFF)
+     * and the 1 MiB warm-reset persistent forensic page (0x5F000000..0x5F0FFFFF)
+     * so XNU can safely expand past 491 MiB up to ~1 GiB without freeing them. */
+    i9100_scanout_end = i9100_scanout_start + 0x500000U;
 #else
     i9100_scanout_end = i9100_scanout_start + 0x200000U;
 #endif
