@@ -2951,6 +2951,21 @@ public:
         bool ok = IOService::start(provider);
         setName("IOAcceleratorES");
         setProperty("IOS7LabBackend", "stub accelerator - logging only");
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+        /* Set IOGLESBundleName before registerService() so libGFXShared's
+         * IOService matching never races an unset bundle name property. */
+        unsigned maliGlShim = 0U;
+        PE_parse_boot_argn("mali_gl_shim", &maliGlShim, sizeof(maliGlShim));
+        if (maliGlShim == 1U) {
+            i9100_mali_gl_shim_diag.enabled = 1U;
+            i9100_mali_gl_shim_diag.bundle_switched = 1U;
+            setProperty("IOGLESBundleName", "I9100MaliGLDriver");
+        } else {
+            setProperty("IOGLESBundleName", "IMGSGX535GLDriver");
+        }
+#else
+        setProperty("IOGLESBundleName", "IMGSGX535GLDriver");
+#endif
         registerService();
         IOLog("IOS7ACC stub accelerator published\n");
         return ok;
@@ -3241,25 +3256,17 @@ void ios7leo_register_display(IOService *platform)
     {
         IOAcceleratorES *accel = new IOAcceleratorES;
         if (accel && accel->init() && accel->attach(platform) && accel->start(platform)) {
-            /* libGFXShared resolves the GLDriver plugin via
-             * /System/Library/Extensions/<IOGLESBundleName>.bundle/ —
-             * the iOS6 rootfs ships IMGSGX535GLDriver.bundle only.
-             * backboardd queried this property (hit=0) right before
-             * abandoning the display object (no vsync arm, no swap). */
+            /* IOGLESBundleName is now set inside IOAcceleratorES::start() before
+             * registerService() to avoid racing libGFXShared matching. */
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
             unsigned maliGlShim = 0U;
             PE_parse_boot_argn("mali_gl_shim", &maliGlShim, sizeof(maliGlShim));
             if (maliGlShim == 1U) {
-                i9100_mali_gl_shim_diag.enabled = 1U;
-                i9100_mali_gl_shim_diag.bundle_switched = 1U;
-                accel->setProperty("IOGLESBundleName", "I9100MaliGLDriver");
                 IOLog("IOS7ACC accelerator attached (mali_gl_shim=1 -> I9100MaliGLDriver)\n");
             } else {
-                accel->setProperty("IOGLESBundleName", "IMGSGX535GLDriver");
                 IOLog("IOS7ACC accelerator attached\n");
             }
 #else
-            accel->setProperty("IOGLESBundleName", "IMGSGX535GLDriver");
             IOLog("IOS7ACC accelerator attached\n");
 #endif
         } else if (accel) {
