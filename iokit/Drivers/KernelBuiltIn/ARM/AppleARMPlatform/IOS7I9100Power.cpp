@@ -63,6 +63,13 @@ volatile uint32_t i9100_cpu_load_diag[I9100_POWER_BUDGET_WORDS] = {
     1, 0, I9100_POWER_BUDGET_STRIDE, I9100_POWER_BUDGET_CAPACITY
 };
 extern volatile struct I9100CpuHwDiag i9100_cpu_hw_diag;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern volatile uint32_t i9100_idle_wait_diag[8];
+volatile struct I9100Sc03eCpufreqDiag i9100_sc03e_cpufreq_diag = {
+    SC03E_CPUFREQ_DIAG_MAGIC, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+    0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
+};
+#endif
 }
 
 static struct i9100_cdc_log_state i9100_cdc_log_state;
@@ -81,6 +88,12 @@ static int i9100_boost_pmic_read(void *c, unsigned reg, uint8_t *val)
 { return i9100_power_pmic_read(((struct i9100_cpu_boost_ctx *)c)->power_hw, reg, val); }
 static int i9100_boost_pmic_write(void *c, unsigned reg, uint8_t val)
 { return i9100_power_pmic_write(((struct i9100_cpu_boost_ctx *)c)->power_hw, reg, val); }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+static int sc03e_dvfs_pmic_read(void *c, unsigned reg, uint8_t *val)
+{ return i9100_sc03e_max77686_read(((struct i9100_cpu_boost_ctx *)c)->power_hw, reg, val); }
+static int sc03e_dvfs_pmic_write(void *c, unsigned reg, uint8_t val)
+{ return i9100_sc03e_max77686_write(((struct i9100_cpu_boost_ctx *)c)->power_hw, reg, val); }
+#endif
 static uint32_t i9100_boost_cmu_read(void *c, unsigned off)
 {
  __asm__ volatile("dsb sy" ::: "memory");
@@ -198,6 +211,18 @@ class IOS7I9100Power : public IOPMPowerSource {
  IOMemoryDescriptor *device[4];IOMemoryMap *mapping[4];
  volatile uint8_t *regs[4];
  IOWorkLoop *loop;IOTimerEventSource *timer;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ IOTimerEventSource *dvfsTimer;
+ IOMemoryDescriptor *dvfsCmuDesc;
+ IOMemoryMap *dvfsCmuMap;
+ volatile uint8_t *dvfsCmuRegs;
+ unsigned dvfsEnabled;
+ unsigned dvfsDownStreak;
+ uint64_t dvfsLastIdleTicks;
+ uint64_t dvfsLastWallNs;
+ static void dvfsTick(OSObject *,IOTimerEventSource *);
+ void dvfsStep(void);
+#endif
  i9100_power_hw hw;i9100_power_state battery;
  unsigned polls;int lastReason;unsigned lastConnected,lastCharging;
  unsigned chargeProbe,chargeTest,chargeTestDone;
@@ -228,6 +253,10 @@ bool IOS7I9100Power::init(void)
  if(!IOPMPowerSource::init())return false;
  bzero(device,sizeof(device));bzero(mapping,sizeof(mapping));bzero(regs,sizeof(regs));
  bzero(&battery,sizeof(battery));loop=0;timer=0;polls=0;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ dvfsTimer=0;dvfsCmuDesc=0;dvfsCmuMap=0;dvfsCmuRegs=0;dvfsEnabled=0;
+ dvfsDownStreak=0;dvfsLastIdleTicks=0;dvfsLastWallNs=0;
+#endif
  lastReason=999;lastConnected=lastCharging=0xffffffffU;
  chargeProbe=chargeTest=chargeTestDone=0;
  supervisionStopped=false;
@@ -365,6 +394,43 @@ bool IOS7I9100Power::start(IOService *provider)
  if(timer->setTimeoutMS(5000)!=kIOReturnSuccess){
   stopSupervision("initial timer arm failed",true);return false;
  }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ {
+  uint8_t b2c=0U, b2d=0U;
+  int okc=i9100_sc03e_max77686_read(&hw,SC03E_MAX77686_BUCK2CTRL1,&b2c);
+  int okd=i9100_sc03e_max77686_read(&hw,SC03E_MAX77686_BUCK2DVS1,&b2d);
+  i9100_sc03e_cpufreq_diag.probed=(okc && okd)?1U:0U;
+  i9100_sc03e_cpufreq_diag.buck2_ctrl_boot=b2c;
+  i9100_sc03e_cpufreq_diag.buck2_dvs_boot=b2d;
+  i9100_sc03e_cpufreq_diag.buck2_dvs_cur=b2d;
+  i9100_sc03e_cpufreq_diag.cur_mhz=i9100_cpu_hw_diag.armclk_mhz;
+  i9100_sc03e_cpufreq_diag.apll_con0=i9100_cpu_hw_diag.apll_con0;
+  i9100_sc03e_cpufreq_diag.clk_div_cpu0=i9100_cpu_hw_diag.clk_div_cpu0;
+  dvfsCmuDesc=IOMemoryDescriptor::withPhysicalAddress(I9100_CMU_CPU_PA,0x1000U,kIODirectionInOut);
+  dvfsCmuMap=dvfsCmuDesc?dvfsCmuDesc->map(kIOMapInhibitCache):0;
+  if(dvfsCmuMap && dvfsCmuMap->getAddress()){
+   dvfsCmuRegs=(volatile uint8_t *)dvfsCmuMap->getAddress();
+   __asm__ volatile("dsb sy" ::: "memory");
+   i9100_sc03e_cpufreq_diag.div1_boot=*(volatile uint32_t *)(dvfsCmuRegs+I9100_CMU_CLK_DIV_CPU1_OFF);
+  }
+  unsigned req=0U;
+  if(PE_parse_boot_argn("sc03ecpufreq",&req,sizeof(req)) && req==1U && okc && okd &&
+     dvfsCmuRegs && b2d>=SC03E_MAX77686_BUCK2_MIN_SAFE && b2d<=SC03E_MAX77686_BUCK2_MAX_SAFE){
+   dvfsTimer=IOTimerEventSource::timerEventSource(this,dvfsTick);
+   if(dvfsTimer && loop->addEventSource(dvfsTimer)==kIOReturnSuccess){
+    dvfsEnabled=1U;
+    i9100_sc03e_cpufreq_diag.enabled=1U;
+    clock_sec_t ds=0; clock_usec_t du=0;
+    clock_get_system_microtime(&ds,&du);
+    dvfsLastWallNs=(uint64_t)ds*1000000000ULL+(uint64_t)du*1000ULL;
+    dvfsLastIdleTicks=(uint64_t)i9100_idle_wait_diag[3] | ((uint64_t)i9100_idle_wait_diag[4]<<32);
+    (void)dvfsTimer->setTimeoutMS(2000);
+   }
+  }
+  IOLog("SC03E CPUFREQ probe ok=%d/%d BUCK2CTRL1=%02x BUCK2DVS1=%02x (%umV) cur=%uMHz dvfs=%u\n",
+   okc,okd,b2c,b2d,600U+(b2d*25U)/2U,i9100_cpu_hw_diag.armclk_mhz,dvfsEnabled);
+ }
+#endif
  int lpm_supported=0;
  if(PE_parse_boot_argn("i9100lpmloader",&lpm_supported,4) && lpm_supported==1){
   if(!i9100_lpm_poweroff_call)
@@ -494,10 +560,69 @@ void IOS7I9100Power::tick(OSObject *owner,IOTimerEventSource *timer)
   s->stopSupervision("timer rearm failed",true);
  }else s->observeLowBattery();
 }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+void IOS7I9100Power::dvfsStep(void)
+{
+ if(!dvfsEnabled || !dvfsCmuRegs || supervisionStopped)return;
+ clock_sec_t ds=0; clock_usec_t du=0;
+ clock_get_system_microtime(&ds,&du);
+ uint64_t ns=(uint64_t)ds*1000000000ULL+(uint64_t)du*1000ULL;
+ uint32_t s0=0,lo=0,hi=0;
+ for(unsigned tries=0;tries<4;tries++){
+  s0=i9100_idle_wait_diag[1];
+  if(s0&1U)continue;
+  __sync_synchronize();
+  lo=i9100_idle_wait_diag[3];hi=i9100_idle_wait_diag[4];
+  __sync_synchronize();
+  if(i9100_idle_wait_diag[1]==s0)break;
+ }
+ if(s0&1U)return;
+ uint64_t idle_ticks=(uint64_t)lo | ((uint64_t)hi<<32);
+ uint64_t dt_ns=ns>dvfsLastWallNs?ns-dvfsLastWallNs:0ULL;
+ uint64_t di_ticks=idle_ticks>=dvfsLastIdleTicks?idle_ticks-dvfsLastIdleTicks:0ULL;
+ dvfsLastWallNs=ns; dvfsLastIdleTicks=idle_ticks;
+ if(dt_ns<100000000ULL)return;
+ /* Convert 24 MHz MCT WFI ticks to nanoseconds without floating point. */
+ uint64_t idle_ns=(di_ticks*1000ULL)/24ULL;
+ if(idle_ns>dt_ns)idle_ns=dt_ns;
+ uint32_t busy_pct=(uint32_t)(((dt_ns-idle_ns)*100ULL)/dt_ns);
+ i9100_sc03e_cpufreq_diag.dvfs_ticks++;
+ i9100_sc03e_cpufreq_diag.last_busy_pct=busy_pct;
+ uint32_t cur_mhz=i9100_sc03e_cpufreq_diag.cur_mhz?i9100_sc03e_cpufreq_diag.cur_mhz:800U;
+ uint32_t next_mhz=i9100_sc03e_cpufreq_pick_mhz(busy_pct,cur_mhz);
+ /* Scale up immediately; require 2 consecutive idle windows before scaling down
+  * to avoid I2C/APLL thrashing on brief pauses. */
+ if(next_mhz<cur_mhz){
+  dvfsDownStreak++;
+  if(dvfsDownStreak<2U)return;
+ }
+ dvfsDownStreak=0U;
+ if(next_mhz!=cur_mhz){
+  struct i9100_cpu_boost_ctx ctx={&hw,dvfsCmuRegs};
+  struct I9100CpuBoostIo io={
+   &ctx,sc03e_dvfs_pmic_read,sc03e_dvfs_pmic_write,
+   i9100_boost_cmu_read,i9100_boost_cmu_write,
+   i9100_boost_delay_us,i9100_boost_irq_disable,i9100_boost_irq_restore,
+   I9100_CPU_BOOST_POLL_LIMIT
+  };
+  (void)i9100_sc03e_cpufreq_set_mhz(&io,next_mhz,&i9100_sc03e_cpufreq_diag);
+ }
+}
+void IOS7I9100Power::dvfsTick(OSObject *owner,IOTimerEventSource *t)
+{
+ IOS7I9100Power *s=OSDynamicCast(IOS7I9100Power,owner);
+ if(!s || s->supervisionStopped || !s->dvfsEnabled)return;
+ s->dvfsStep();
+ (void)t->setTimeoutMS(2000);
+}
+#endif
 IOReturn IOS7I9100Power::stopShared(OSObject *owner,void *,void *,void *,void *)
 {
  IOS7I9100Power *s=(IOS7I9100Power *)owner;
  if(s->timer){s->timer->disable();s->timer->cancelTimeout();}
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(s->dvfsTimer){s->dvfsTimer->disable();s->dvfsTimer->cancelTimeout();}
+#endif
  if(s->battery.ready)s->stopSupervision("shared provider stopped",true);
  return kIOReturnSuccess;
 }
@@ -512,6 +637,13 @@ void IOS7I9100Power::free(void)
 {
  (void)i9100_power_shared_unpublish(this);
  if(timer)timer->cancelTimeout();if(loop && timer)loop->removeEventSource(timer);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(dvfsTimer)dvfsTimer->cancelTimeout();
+ if(loop && dvfsTimer)loop->removeEventSource(dvfsTimer);
+ if(dvfsTimer)dvfsTimer->release();
+ if(dvfsCmuMap)dvfsCmuMap->release();
+ if(dvfsCmuDesc)dvfsCmuDesc->release();
+#endif
  if(battery.ready)stopSupervision("power source removed",false);
  if(timer)timer->release();if(loop)loop->release();
  for(unsigned n=0;n<4;n++){if(mapping[n])mapping[n]->release();if(device[n])device[n]->release();}

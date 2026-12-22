@@ -821,13 +821,20 @@ static int v2_wait(const struct i9100_mali_io *io, unsigned r, unsigned o,
     return 0;
 }
 
-static int v2_pmic_set(const struct i9100_mali_io *io, unsigned reg, uint8_t value)
+static int v2_pmic_set_mask(const struct i9100_mali_io *io, unsigned reg, uint8_t value, uint8_t mask)
 {
     uint8_t check = 0;
     return io->pmic_write(io->cookie, reg, value) &&
            io->pmic_read(io->cookie, reg, &check) &&
-           check == value;
+           (check & mask) == (value & mask);
 }
+
+#if !defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+static int v2_pmic_set(const struct i9100_mali_io *io, unsigned reg, uint8_t value)
+{
+    return v2_pmic_set_mask(io, reg, value, 0xFFU);
+}
+#endif
 
 static int v2_reset_cores(const struct i9100_mali_io *io)
 {
@@ -913,6 +920,21 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
     }
 
     uint8_t control = 0, voltage = 0;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* SC-03E vdd_g3d = MAX77686 BUCK4 (slave 0x09 on GPD0[2:3]):
+     *   0x26 BUCK4CTRL1: bits [5:4] = 0x30 (ON normal), 0x00 (OFF)
+     *   0x28 BUCK4DVS1:  600mV + 12.5mV * val (0x20 = 1.00V) */
+    if (!io->pmic_read(io->cookie, 0x26U, &control) || !io->pmic_read(io->cookie, 0x28U, &voltage)) {
+        res.error = -2;
+        if (out_res) *out_res = res;
+        return res.error;
+    }
+    if (voltage > 0x50U) {
+        res.error = -3;
+        if (out_res) *out_res = res;
+        return res.error;
+    }
+#else
     if (!io->pmic_read(io->cookie, 0x2AU, &control) || !io->pmic_read(io->cookie, 0x2BU, &voltage)) {
         res.error = -2;
         if (out_res) *out_res = res;
@@ -923,6 +945,7 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
         if (out_res) *out_res = res;
         return res.error;
     }
+#endif
     unsigned old_domain = v2_rd(io, V2_PMU, V2_DOMAIN) & 7U;
     unsigned old_status = v2_rd(io, V2_PMU, V2_DOMAIN + 4U) & 7U;
     if ((old_status != 0U && old_status != 7U) || old_domain != old_status) {
@@ -934,6 +957,28 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
     unsigned old_div = v2_rd(io, V2_CMU, V2_DIV);
     unsigned old_gate = v2_rd(io, V2_CMU, V2_GATE);
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* Exynos 4412: MPLL_CON0 at CMU+0x10108, CLKSRC_DMC bit 12 selects MPLL. */
+    uint32_t pll = v2_rd(io, V2_CMU, 0x10108U);
+    uint32_t parent = 24000000U;
+    if (v2_rd(io, V2_CMU, 0x10200U) & (1U << 12)) {
+        unsigned m = (pll >> 16) & 1023U;
+        unsigned pd = (pll >> 8) & 63U;
+        unsigned shift = pll & 7U;
+        if ((pll & 0xA0000000U) != 0xA0000000U || !m || !pd) {
+            res.error = -4;
+            if (out_res) *out_res = res;
+            return res.error;
+        }
+        uint64_t hz = (24000000ULL * m) / ((uint64_t)pd << shift);
+        if (hz < 100000000ULL || hz > 1600000000ULL) {
+            res.error = -4;
+            if (out_res) *out_res = res;
+            return res.error;
+        }
+        parent = (uint32_t)hz;
+    }
+#else
     uint32_t pll = v2_rd(io, V2_CMU, 0x14108U);
     uint32_t parent = 24000000U;
     if (v2_rd(io, V2_CMU, 0x14200U) & (1U << 8)) {
@@ -953,6 +998,7 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
         }
         parent = (uint32_t)hz;
     }
+#endif
     unsigned divisor = p->use_267_mhz ? ((parent + 266999999U) / 267000000U)
                                       : ((parent + 159999999U) / 160000000U);
     if (!divisor || divisor > 16U) {
@@ -963,10 +1009,19 @@ int i9100_mali_v2_exec_4pp(const struct i9100_mali_io *io,
 
     int error = 0;
     int owns_hw = 0;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (voltage < 0x18U || voltage > 0x38U) {
+        if (!v2_pmic_set_mask(io, 0x28U, 0x20U, 0xFFU)) { error = -2; goto restore; }
+    }
+    if ((control & 0x30U) != 0x30U) {
+        if (!v2_pmic_set_mask(io, 0x26U, (uint8_t)((control & ~0x30U) | 0x30U), 0x30U)) { error = -2; goto restore; }
+    }
+#else
     if (!(control & 1U) || voltage < 4U || voltage > 9U) {
         if (!v2_pmic_set(io, 0x2BU, 7U)) { error = -2; goto restore; }
     }
     if (!v2_pmic_set(io, 0x2AU, (uint8_t)(control | 1U))) { error = -2; goto restore; }
+#endif
     io->delay_us(io->cookie, 1000U);
 
     v2_upd(io, V2_CMU, V2_GATE, 1U, 0U);
@@ -1091,9 +1146,15 @@ restore:
             v2_upd(io, V2_CMU, V2_SRC, 0x101U, old_src);
             v2_upd(io, V2_CMU, V2_DIV, 15U, old_div);
             (void)v2_wait(io, V2_CMU, V2_DIVSTAT, 1U, 0U, 100U);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+            (void)v2_pmic_set_mask(io, 0x26U, (uint8_t)(control & ~0x30U), 0x30U);
+            (void)v2_pmic_set_mask(io, 0x28U, voltage, 0xFFU);
+            (void)v2_pmic_set_mask(io, 0x26U, control, 0x30U);
+#else
             (void)v2_pmic_set(io, 0x2AU, (uint8_t)(control & ~1U));
             (void)v2_pmic_set(io, 0x2BU, voltage);
             (void)v2_pmic_set(io, 0x2AU, control);
+#endif
             v2_upd(io, V2_CMU, V2_GATE, 1U, old_gate);
             v2_upd(io, V2_PMU, V2_DOMAIN, 7U, old_domain);
             (void)v2_wait(io, V2_PMU, V2_DOMAIN + 4U, 7U, old_status, 1000U);

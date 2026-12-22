@@ -295,6 +295,20 @@ def main():
         "0x26",
         "0x28",
     ])
+    check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_mali_v2.c", [
+        "BOARD_CONFIG_EXYNOS4412_SC03E",
+        "0x10108U",
+        "0x10200U",
+        "0x26U",
+        "0x28U",
+        "v2_pmic_set_mask",
+    ])
+    check_text("pexpert/arm/i9100_cpu_hw_diag.h", [
+        "SC03E_MAX77686_BUCK2CTRL1",
+        "SC03E_MAX77686_BUCK2DVS1",
+        "i9100_sc03e_cpufreq_set_mhz",
+        "i9100_sc03e_cpufreq_pick_mhz",
+    ])
     check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_power_bus.c", [
         "i9100_sc03e_max77686_read",
         "fuel == 1U && writing",
