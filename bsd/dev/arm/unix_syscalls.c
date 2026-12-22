@@ -193,7 +193,7 @@ static void i9100_ls_file_note(struct proc *p,unsigned code,void *arguments,
     unsigned argument_error,int error,uint32_t result,const arm_saved_state_t *state)
 {
     if(argument_error || (strcmp(p->p_comm,"lsd") && strcmp(p->p_comm,"SpringBoard") &&
-       strcmp(p->p_comm,"Preferences")) || ml_at_interrupt_context() ||
+       strcmp(p->p_comm,"Preferences") && strcmp(p->p_comm,"assetsd")) || ml_at_interrupt_context() ||
        !ml_get_interrupts_enabled() || get_preemption_level()!=0)return;
     int enabled=0;
     if(!PE_parse_boot_argn("i9100xpcdiag",&enabled,sizeof(enabled)) || enabled!=1)return;
@@ -215,6 +215,21 @@ static void i9100_ls_file_note(struct proc *p,unsigned code,void *arguments,
     case SYS_lstat64:path=((const struct lstat64_args*)arguments)->path;break;
     case SYS_getattrlist:path=((const struct getattrlist_args*)arguments)->path;break;
     case SYS_access:path=((const struct access_args*)arguments)->path;break;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    case SYS_getdirentriesattr:{
+        const struct getdirentriesattr_args *a=arguments;
+        fd=a->fd;flags=(unsigned)a->options;count=(unsigned)a->buffersize;break;
+    }
+    case SYS_getdirentries64:{
+        const struct getdirentries64_args *a=arguments;fd=a->fd;count=(unsigned)a->bufsize;break;
+    }
+    case SYS_getdirentries:{
+        const struct getdirentries_args *a=arguments;fd=a->fd;count=(unsigned)a->count;break;
+    }
+    case SYS_fgetattrlist:{
+        const struct fgetattrlist_args *a=arguments;fd=a->fd;flags=(unsigned)a->options;break;
+    }
+#endif
     default:return;
     }
     char text[192]={0},other[192]={0};size_t copied=0;unsigned first_error=0,second_error=0;
@@ -571,6 +586,25 @@ arm_psynch_needs_stack_tail(uint32_t code, boolean_t indirect)
 #endif
 }
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+/* iOS 7.1.2 ARM32 getdirentriesattr(222) stub pushes {r4,r5,r6,r8} (16 B),
+ * loads args 4..6 into r4..r6, and leaves arg 7 (options) at caller sp+12
+ * (saved userSP+28). Without copying arg 7, uu_arg[7] retains r7 (frame
+ * pointer), causing hfs_vnop_readdirattr() to fail every call with EINVAL. */
+static int
+sc03e_getdirentriesattr_stack_tail(uint32_t userSP,
+    uint32_t *arguments, unsigned argumentWords)
+{
+    uint32_t options = 0;
+    if (argumentWords != 8U) return EINVAL;
+    if ((userSP & 3U) || userSP > 0xffffffffU - 32U) return EFAULT;
+    int error = copyin((user_addr_t)(userSP + 28U), &options, sizeof(options));
+    if (error) return error;
+    arguments[7] = options;
+    return 0;
+}
+#endif
+
 
 /* Scoped legacy event-queue compatibility: a real kqueue and CLOEXEC,
  * intentionally without fd-guard enforcement, as in the accepted QEMU path. */
@@ -759,6 +793,13 @@ void unix_syscall(arm_saved_state_t * state)
         lab_psynch_argument_error = ios7lab_psynch_stack_tail((uint32_t)code,
             state->sp, (uint32_t *)uthread->uu_arg, (unsigned)callp->sy_narg);
     }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (!arm_argument_error && !lab_psynch_argument_error &&
+        code == SYS_getdirentriesattr && !shift_args) {
+        lab_psynch_argument_error = sc03e_getdirentriesattr_stack_tail(
+            state->sp, (uint32_t *)uthread->uu_arg, (unsigned)callp->sy_narg);
+    }
+#endif
 #endif
 
     /*
@@ -915,6 +956,10 @@ void unix_syscall(arm_saved_state_t * state)
     } else
 #endif
     error = (*(callp->sy_call)) (p, (void *) uthread->uu_arg, &(uthread->uu_rval[0]));
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    i9100_ls_file_note(p,code,(void *)uthread->uu_arg,arm_argument_error,error,
+        (uint32_t)uthread->uu_rval[0],state);
+#endif
 #if BOARD_CONFIG_EXYNOS4210_I9100
     i9100_vm_leave(i9100_vm_sequence,p->p_pid,(unsigned)(uintptr_t)current_thread(),
         error,(uint32_t)uthread->uu_rval[0],(uint32_t)uthread->uu_rval[1]);

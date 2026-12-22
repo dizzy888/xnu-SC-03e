@@ -201,8 +201,16 @@ hfs_mountroot(mount_t mp, vnode_t rvp, vfs_context_t context)
 
 	/* Establish the free block reserve. */
 	vcb = HFSTOVCB(hfsmp);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	/* SC-03E runs volatile leo_cow over a nearly full 1.52 GiB RO ROOTFS.HFS
+	 * (~15.5 MiB free). The default 1% reserve (1990 x 8 KiB = 15.5 MiB)
+	 * leaves f_bavail=1 block, triggering ENOSPC for mobile daemons (lsd,
+	 * assetsd). Keep a small 512 KiB safety reserve until ROOTFS.HFS is grown. */
+	vcb->reserveBlocks = MIN((u_int32_t)64U, vcb->totalBlocks / 100U);
+#else
 	vcb->reserveBlocks = ((u_int64_t)vcb->totalBlocks * HFS_MINFREE) / 100;
 	vcb->reserveBlocks = MIN(vcb->reserveBlocks, HFS_MAXRESERVE / vcb->blockSize);
+#endif
 
 	vfsp = vfs_statfs(mp);
 	(void)hfs_statfs(mp, vfsp, NULL);
