@@ -1667,7 +1667,7 @@ IOReturn IOS7LabFramebufferClient::applyVsyncTimer(bool enabled,uint64_t generat
         uint64_t now=mach_absolute_time();
         AbsoluteTime intervalTime;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-        clock_interval_to_absolutetime_interval(leoWidth==360U?33333U:50000U,NSEC_PER_USEC,&intervalTime);
+        clock_interval_to_absolutetime_interval(leoWidth==360U?16667U:33333U,NSEC_PER_USEC,&intervalTime);
 #else
         clock_interval_to_absolutetime_interval(16667,NSEC_PER_USEC,&intervalTime);
 #endif
@@ -1831,7 +1831,7 @@ void IOS7LabFramebufferClient::emitVsyncGated(IOTimerEventSource *sender)
     uint64_t now = mach_absolute_time();
     AbsoluteTime intervalTime;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    clock_interval_to_absolutetime_interval(leoWidth==360U?33333U:50000U, NSEC_PER_USEC, &intervalTime);
+    clock_interval_to_absolutetime_interval(leoWidth==360U?16667U:33333U, NSEC_PER_USEC, &intervalTime);
 #else
     clock_interval_to_absolutetime_interval(16667, NSEC_PER_USEC, &intervalTime);
 #endif
@@ -2247,7 +2247,7 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
         /* Yield CPU0 briefly outside all locks so backboardd RenderServer (pri=54)
          * cannot starve IOHIDEventService, BKDigitizer, SpringBoard, or Setup
          * during single-core QuartzCore software compositing. */
-        IOSleep(25);
+        IOSleep(10);
 #endif
         return kIOReturnSuccess;
     }

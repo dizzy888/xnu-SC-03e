@@ -359,7 +359,7 @@ def main():
         "IOSurfacePlaneInfo",
         "48U*1024U*1024U",
         "leoWidth==360 && leoHeight==640 && leoRow==1440",
-        "IOSleep(25);",
+        "IOSleep(10);",
         "selector == 17 || selector == 18",
         "vsyncLogs++ < 8",
         "IOS7LabSurfaceSendRightClient",
@@ -378,7 +378,7 @@ def main():
     check_text("iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LeoHIDTouch.cpp", [
         'setProperty("PrimaryUsagePage",13,32);setProperty("PrimaryUsage",12,32);',
         'removeProperty("ReportInterval");',
-        "setTimeoutMS(16)",
+        "setTimeoutUS(8000)",
     ])
     check_text("osfmk/arm/i9100_cache_policy.h", [
         "0x5EC00000U",

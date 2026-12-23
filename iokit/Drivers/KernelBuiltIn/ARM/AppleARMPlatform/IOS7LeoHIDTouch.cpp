@@ -552,7 +552,7 @@ bool IOHIDEventService::start(IOService *provider)
  if(!loop || !timer || loop->addEventSource(timer)!=kIOReturnSuccess)return false;
  if(!publishProperties())return false;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
- if(timer->setTimeoutMS(16)!=kIOReturnSuccess)return false;
+ if(timer->setTimeoutUS(8000)!=kIOReturnSuccess)return false;
 #else
  if(timer->setTimeoutUS(8000)!=kIOReturnSuccess)return false;
 #endif
@@ -621,7 +621,7 @@ void IOHIDEventService::tick(OSObject *owner,IOTimerEventSource *source)
  IOHIDEventService *service=OSDynamicCast(IOHIDEventService,owner);
  if(service)service->poll();
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
- IOReturn result=(service && !service->homeDevice)?source->setTimeoutMS(16):source->setTimeoutMS(20);
+ IOReturn result=(service && !service->homeDevice)?source->setTimeoutUS(8000):source->setTimeoutMS(20);
 #elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
  IOReturn result=(service && !service->homeDevice)?source->setTimeoutUS(8000):source->setTimeoutMS(20);
 #else

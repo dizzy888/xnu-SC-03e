@@ -63,6 +63,10 @@ struct i9100_touch_state {
  uint8_t first_report,report_count,primary,orientation,x_drop,y_drop;
  uint8_t command_report,last_contacts;
  int last_result;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_TOUCH_HOST_TEST)
+ struct i9100_touch_report sc03e_pending[16];
+ uint8_t sc03e_phead,sc03e_pcount;
+#endif
 };
 int i9100_touch_init(struct i9100_touch_state *,const struct i9100_touch_io *);
 /* 1 = actual contact transition/motion, 0 = no report, negative = failure.

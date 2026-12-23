@@ -167,10 +167,18 @@ int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
 {
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_TOUCH_HOST_TEST)
  /* SC-03E Melfas MMS114/MMS144 event packet protocol (mms_ts.c):
-  * reg 0x0F = packet size (multiple of 8 bytes, <= 80); reg 0x10 = events. */
+  * reg 0x0F = packet size (multiple of 8 bytes, <= 80); reg 0x10 = events.
+  * Buffer every primary Down/Move/Up transition so multi-event packets never
+  * overwrite an earlier edge in the same I2C read. */
  uint8_t sz=0,buf[80];int rc;unsigned off;
  if(!s || !out)return I9100_TOUCH_ARGUMENT;
  if(!s->ready)return I9100_TOUCH_NOT_READY;
+ if(s->sc03e_pcount){
+  *out=s->sc03e_pending[s->sc03e_phead];
+  s->sc03e_phead=(uint8_t)((s->sc03e_phead+1U)&15U);
+  s->sc03e_pcount--;
+  return 1;
+ }
  inc(&s->polls);s->stage=5;
  rc=s->io.changed(s->io.cookie);
  if(rc<0)return fail(s,rc);
@@ -183,7 +191,6 @@ int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
  if(buf[0]==0x0FU || buf[0]==0x0EU){inc(&s->other_messages);return 0;}
  {
   unsigned step=(sz%8U)==0U?8U:((sz%6U)==0U?6U:0U);
-  int emitted=0;
   if(!step)return 0;
   for(off=0;off+step<=sz;off+=step) {
    const uint8_t *e=buf+off;
@@ -191,6 +198,7 @@ int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
    unsigned down=(e[0]&0x80U)?1U:0U;
    unsigned x=(unsigned)e[2]|(((unsigned)(e[1]&0x0fU))<<8);
    unsigned y=(unsigned)e[3]|(((unsigned)((e[1]>>4)&0x0fU))<<8);
+   struct i9100_touch_report item;
    if(id_raw<1U || id_raw>10U)continue;
    uint32_t bit=1U<<(id_raw-1U);
    uint32_t prior=s->active_mask;
@@ -198,7 +206,11 @@ int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
     s->active_mask&=~bit;s->last_contacts=(uint8_t)contacts(s->active_mask);
     if(s->primary==id_raw) {
      s->primary=0;
-     emitted=emit(s,0,e,step<9U?step:8U,out);
+     (void)emit(s,0,e,step<9U?step:8U,&item);
+     if(s->sc03e_pcount<16U){
+      s->sc03e_pending[(s->sc03e_phead+s->sc03e_pcount)&15U]=item;
+      s->sc03e_pcount++;
+     }
     }
    } else {
     if(x>719U)x=719U;
@@ -207,11 +219,19 @@ int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
     if(!s->primary && !prior)s->primary=(uint8_t)id_raw;
     if(s->primary==id_raw) {
      s->last_x=(uint16_t)x;s->last_y=(uint16_t)y;
-     emitted=emit(s,1,e,step<9U?step:8U,out);
+     (void)emit(s,1,e,step<9U?step:8U,&item);
+     if(s->sc03e_pcount<16U){
+      s->sc03e_pending[(s->sc03e_phead+s->sc03e_pcount)&15U]=item;
+      s->sc03e_pcount++;
+     }
     }
    }
   }
-  return emitted;
+  if(!s->sc03e_pcount)return 0;
+  *out=s->sc03e_pending[s->sc03e_phead];
+  s->sc03e_phead=(uint8_t)((s->sc03e_phead+1U)&15U);
+  s->sc03e_pcount--;
+  return 1;
  }
 #else
  unsigned n;
