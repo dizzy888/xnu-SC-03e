@@ -26,6 +26,31 @@ static const uint8_t sc03e_sb7_wrapbg_original[8]={
  * _iconsView into _contentView at index 0 instead of skipping when topApp != nil. */
 static const uint8_t sc03e_sb7_fixup_original[6]={
  0x04,0xf0,0xaa,0xfb,0xd8,0xb9};
+/* -[SBWallpaperController _newWallpaperViewForProcedural:orImage:forVariant:] @+0x105cfc:
+ * redirect [SBFStaticWallpaperView initWithFrame:wallpaperImage:] to
+ * initWithFrame:wallpaperImage:treatWallpaper:NO to avoid CoreImage GL SIGBUS
+ * in -[SBFStaticWallpaperView _newTreatedImage] when no GL driver is active. */
+static const uint8_t sc03e_sb7_wpinit_original[8]={
+ 0x09,0x68,0x22,0xf2,0xb8,0xe8,0x06,0x46};
+static const uint8_t sc03e_sb7_wpinit_tramp[248]={
+ 0x09,0x68,0x10,0xb5,0x84,0xb0,0x06,0x9c,0x00,0x94,0x07,0x9c,0x01,0x94,0x08,0x9c,
+ 0x02,0x94,0xdf,0xf8,0x18,0x40,0x03,0x94,0x00,0xf0,0x0a,0xf8,0x04,0xb0,0xbd,0xe8,
+ 0x10,0x40,0x06,0x46,0xdf,0xf8,0x00,0xf0,0x44,0x33,0x22,0x11,0x88,0x77,0x66,0x55,
+ 0x2d,0xe9,0xf0,0x47,0xd0,0xf8,0x00,0xc0,0xdd,0xe9,0x08,0xe4,0xdd,0xe9,0x0a,0x58,
+ 0xbc,0xf1,0x00,0x0f,0x4f,0xd0,0xdc,0xf8,0x10,0xc0,0x3c,0xf0,0x03,0x0c,0x4a,0xd0,
+ 0xdc,0xf8,0x00,0x60,0x00,0x2e,0x41,0xdb,0xdc,0xf8,0x14,0xc0,0xbc,0xf1,0x00,0x0f,
+ 0x41,0xd0,0xdc,0xf8,0x00,0x60,0x26,0xf0,0x03,0x07,0xdc,0xf8,0x04,0x60,0xb9,0x46,
+ 0xb2,0x46,0x01,0x3e,0xff,0x2e,0x94,0xbf,0x01,0x26,0x00,0x26,0x0b,0x2f,0x98,0xbf,
+ 0x00,0x26,0x86,0xb3,0x0c,0xf1,0x08,0x0c,0x00,0x27,0x02,0xe0,0xcc,0x44,0xba,0x45,
+ 0x29,0xd9,0xdc,0xf8,0x00,0x60,0x01,0x37,0x8e,0x42,0xf7,0xd1,0xdc,0xf8,0x08,0xc0,
+ 0x3c,0xf0,0x01,0x06,0xb1,0x46,0x1e,0xd0,0x36,0x68,0x4b,0xf2,0x90,0x5c,0xca,0xf6,
+ 0x01,0x7c,0x66,0x45,0x17,0xd1,0xd9,0xf8,0x38,0x60,0x4b,0xf2,0xb0,0x57,0xca,0xf6,
+ 0x02,0x77,0xbe,0x42,0x0f,0xd1,0xcd,0xe9,0x09,0x45,0x09,0xf1,0x39,0x0c,0x00,0x25,
+ 0xcd,0xf8,0x20,0xe0,0x0b,0x95,0xbd,0xe8,0xf0,0x47,0x60,0x47,0xdc,0xf8,0x08,0xc0,
+ 0xbc,0xf1,0x00,0x0f,0xb8,0xd1,0xc4,0x46,0xcd,0xe9,0x09,0x45,0xcd,0xf8,0x20,0xe0,
+ 0xbd,0xe8,0xf0,0x47,0x60,0x47,0x00,0xbf
+};
+volatile uint32_t sc03e_sb_wp_diag[4];
 /* Preferences (iOS 7.1.2 11D257): force "iconCache@2x" artwork when display-scale=1
  * (--canvas-360); nonexistent "iconCache.artwork" leaves [sp,#36] uninitialized and
  * triggers SIGBUS in CFRelease on the background icon-cache dispatch queue. */
@@ -37,6 +62,15 @@ volatile uint32_t sc03e_sb_dev_finish_diag[16];
 static uint32_t sc03e_sb_dev_finish_pending[4];
 volatile uint32_t sc03e_prefs_patch_diag[8];
 static uint32_t sc03e_prefs_patch_pending[4];
+/* mobileassetd (iOS 7.1.2 11D257): skip preinstalled DictionaryServices (197 MB) +
+ * Font (139 MB) .cpio extraction into volatile RAM COW on every boot after ROOTFS.HFS
+ * expansion; otherwise mobileassetd exhausts the RAM COW pool and wedges DataMigrator. */
+static const uint8_t sc03e_ma7_uuid[16]={
+ 0x00,0xf2,0x16,0x73,0xa0,0x90,0x39,0x36,0xad,0xaf,0x11,0x7f,0x6b,0x45,0x8a,0x4c};
+static const uint8_t sc03e_ma7_preinstall_original[8]={
+ 0xf0,0xb5,0x03,0xaf,0x2d,0xe9,0x00,0x0d};
+volatile uint32_t sc03e_ma_patch_diag[8];
+static uint32_t sc03e_ma_patch_pending[4];
 #endif
 static const uint8_t i9100_setup_run_original[8]={0xf0,0xb5,0x03,0xaf,0x2d,0xe9,0x00,0x0d};
 static const uint8_t i9100_setup_finish_original[8]={0xb0,0xb5,0x02,0xaf,0x81,0xb0,0x04,0x46};
@@ -83,6 +117,8 @@ static unsigned i9100_setup_dev_finish_variant(proc_t p)
     !memcmp(p->p_uuid,sc03e_sb7_dev_finish_uuid,16))return 8;
  if(!strcmp(p->p_comm,"Preferences") &&
     !memcmp(p->p_uuid,sc03e_prefs7_uuid,16))return 9;
+ if(!strcmp(p->p_comm,"mobileassetd") &&
+    !memcmp(p->p_uuid,sc03e_ma7_uuid,16))return 10;
 #endif
  if(strcmp(p->p_comm,"Setup"))return 0;
  PE_parse_boot_argn("i9100hidabi",&abi,4);
@@ -109,6 +145,13 @@ static void i9100_setup_dev_finish_record(proc_t p,unsigned header)
   sc03e_prefs_patch_pending[1]=(uint32_t)(uintptr_t)p->task;
   sc03e_prefs_patch_pending[2]=header;
   sc03e_prefs_patch_pending[3]=p->p_idversion;
+  return;
+ }
+ if(variant==10){
+  sc03e_ma_patch_pending[0]=p->p_pid;
+  sc03e_ma_patch_pending[1]=(uint32_t)(uintptr_t)p->task;
+  sc03e_ma_patch_pending[2]=header;
+  sc03e_ma_patch_pending[3]=p->p_idversion;
   return;
  }
 #endif
@@ -183,6 +226,39 @@ int i9100_setup_dev_finish_bootstrap(proc_t p)
     sd[13]=1;sd[14]=(uint32_t)ef;sd[15]=(uint32_t)fxrx;
    }else{sd[13]=2;sd[15]=(uint32_t)fxp;}
   }else{sd[13]=3;}
+  /* Redirect [SBFStaticWallpaperView initWithFrame:wallpaperImage:] -> treatWallpaper:NO
+   * to avoid CoreImage NULL GL context SIGBUS when no hardware GL driver is active. */
+  unsigned site_wp=header+0x105cfcU,wppage=site_wp&~4095U;
+  uint8_t orig_wp[8];
+  sc03e_sb_wp_diag[0]=site_wp;sc03e_sb_wp_diag[1]=0;sc03e_sb_wp_diag[2]=0;sc03e_sb_wp_diag[3]=0;
+  if(!copyin(site_wp,orig_wp,8) && !memcmp(orig_wp,sc03e_sb7_wpinit_original,8)){
+   vm_map_offset_t wtramp=4096;
+   kern_return_t wpr=vm_map_enter(map,&wtramp,4096,0,VM_FLAGS_ANYWHERE,VM_OBJECT_NULL,0,FALSE,
+    VM_PROT_READ|VM_PROT_WRITE,VM_PROT_ALL,VM_INHERIT_COPY);
+   if(wpr==KERN_SUCCESS && wtramp>=4096 && wtramp<=0x3ffff000U){
+    uint8_t wcode[sizeof(sc03e_sb7_wpinit_tramp)];
+    memcpy(wcode,sc03e_sb7_wpinit_tramp,sizeof(wcode));
+    uint32_t wres=(site_wp+8U)|1U,wstub=header+0x327e70U;
+    memcpy(wcode+0x28,&wres,4);memcpy(wcode+0x2c,&wstub,4);
+    int ew1=copyout(wcode,wtramp,sizeof(wcode));
+    flush_dcache(wtramp,sizeof(wcode),FALSE);invalidate_icache(wtramp,sizeof(wcode),FALSE);
+    kern_return_t wrx=vm_map_protect(map,wtramp,wtramp+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+    if(!ew1 && wrx==KERN_SUCCESS){
+     kern_return_t wsp=vm_map_protect(map,wppage,wppage+4096,
+      VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);
+     if(wsp==KERN_SUCCESS){
+      uint32_t wbr[2]={0xf000f8dfU,(uint32_t)wtramp|1U};
+      int ew2=copyout(wbr,site_wp,8);
+      flush_dcache(site_wp,8,FALSE);invalidate_icache(site_wp,8,FALSE);
+      kern_return_t wsrx=vm_map_protect(map,wppage,wppage+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+      sc03e_sb_wp_diag[1]=1;sc03e_sb_wp_diag[2]=(uint32_t)wtramp;sc03e_sb_wp_diag[3]=(uint32_t)(ew2|wsrx);
+     }else{sc03e_sb_wp_diag[1]=2;sc03e_sb_wp_diag[3]=(uint32_t)wsp;}
+    }else{
+     vm_map_remove(map,wtramp,wtramp+4096,0);
+     sc03e_sb_wp_diag[1]=4;sc03e_sb_wp_diag[3]=(uint32_t)(ew1|wrx);
+    }
+   }else{sc03e_sb_wp_diag[1]=5;sc03e_sb_wp_diag[3]=(uint32_t)wpr;}
+  }else{sc03e_sb_wp_diag[1]=3;}
   i9100_ui_density_sync_current();
   if(e1 || e2 || rx!=KERN_SUCCESS){sd[1]=3;return 0;}
   OSMemoryBarrier();sd[1]=2;return 0;
@@ -211,6 +287,33 @@ int i9100_setup_dev_finish_bootstrap(proc_t p)
   pd[6]=(uint32_t)ep;pd[7]=rx;
   if(ep || rx!=KERN_SUCCESS){pd[1]=3;return 0;}
   OSMemoryBarrier();pd[1]=2;return 0;
+ }
+ if(variant==10){
+  uint32_t *mp=sc03e_ma_patch_pending;
+  if(mp[0]!=(unsigned)p->p_pid || mp[1]!=(uint32_t)(uintptr_t)p->task ||
+     mp[3]!=(unsigned)p->p_idversion)return 0;
+  unsigned header=mp[2];memset(mp,0,sizeof(sc03e_ma_patch_pending));
+  volatile uint32_t *md=sc03e_ma_patch_diag;
+  md[0]=10;md[1]=1;md[2]=p->p_pid;md[3]=header;md[4]=0;md[5]=0;md[6]=0;md[7]=0;
+  unsigned site=header+0x14354U,page=site&~4095U;
+  uint8_t orig[8];
+  if(copyin(site,orig,8) || memcmp(orig,sc03e_ma7_preinstall_original,8)){
+   md[4]=1;md[1]=3;return 0;
+  }
+  vm_map_t map=current_map();
+  kern_return_t res=vm_map_protect(map,page,page+4096,
+   VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY,FALSE);md[5]=res;
+  if(res!=KERN_SUCCESS){md[1]=3;return 0;}
+  /* Thumb-2: cbz r1,+6; mov r0,r1; movs r1,#0; ldr r2,[r0,#12]; bx r2; bx lr
+   * (immediately invoke completion(0) if non-null and skip .cpio extraction). */
+  static const uint8_t skip[12]={
+   0x19,0xb1,0x08,0x46,0x00,0x21,0xc2,0x68,0x10,0x47,0x70,0x47};
+  int em=copyout(skip,site,sizeof(skip));
+  flush_dcache(site,sizeof(skip),FALSE);invalidate_icache(site,sizeof(skip),FALSE);
+  kern_return_t rx=vm_map_protect(map,page,page+4096,VM_PROT_READ|VM_PROT_EXECUTE,FALSE);
+  md[6]=(uint32_t)em;md[7]=rx;
+  if(em || rx!=KERN_SUCCESS){md[1]=3;return 0;}
+  OSMemoryBarrier();md[1]=2;return 0;
  }
 #endif
  uint32_t *pending=i9100_setup_dev_finish_pending;

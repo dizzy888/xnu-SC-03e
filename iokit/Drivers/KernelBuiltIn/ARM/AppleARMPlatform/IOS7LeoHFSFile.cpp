@@ -241,6 +241,26 @@ bool IOS7LeoHFSFile::initializeCow()
  UInt32 fixedPages=(UInt32)((sizeof(*work)+4095U)>>12)+(UInt32)((sizeof(*extents)*LEO_EXTENT_CAP+4095U)>>12)+
                    (UInt32)((sizeof(*this)+4095U)>>12)+3U;
  UInt32 cap=leo_cow_budget_pages(managed,freePages,reserved,target,fixedPages),slots=1;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* SC-03E exposes 1008 MiB RAM with an expanded 3.75 GiB ROOTFS.HFS; during boot
+  * mobileassetd/DataMigrator can write >125 MiB (32,011 pages) into the volatile
+  * COW overlay. Allow up to 1/4 of managed RAM (~250 MiB) while still respecting
+  * the guard (1/4 managed + reserved + target) and half of free headroom. */
+ uint64_t scGuard=(managed>>2)+(uint64_t)reserved+target;
+ if((uint64_t)freePages>scGuard){
+  uint64_t scExtra=((uint64_t)freePages-scGuard)>>1;
+  uint64_t scWant=managed>>2;
+  uint64_t scMax=scWant<scExtra?scWant:scExtra;
+  if(scMax>(uint64_t)(UINT32_MAX/4096U))scMax=UINT32_MAX/4096U;
+  UInt32 low=0,high=(UInt32)scMax;
+  while(low<high){
+   UInt32 mid=low+((high-low+1U)>>1);
+   if(leo_cow_total_pages(mid,fixedPages)<=scMax)low=mid;
+   else high=mid-1U;
+  }
+  if(low>cap)cap=low;
+ }
+#endif
  if(cap>image.image_sectors>>3)cap=(UInt32)(image.image_sectors>>3);
  IOLog("Leo COW budget: managed=%llu free=%u reserve=%u target=%u cap=%u pages\n",(unsigned long long)managed,(unsigned)freePages,(unsigned)reserved,(unsigned)target,(unsigned)cap);
  IOLog("Leo COW total charge=%llu pages fixed/work=%u\n",(unsigned long long)leo_cow_total_pages(cap,fixedPages),(unsigned)fixedPages);

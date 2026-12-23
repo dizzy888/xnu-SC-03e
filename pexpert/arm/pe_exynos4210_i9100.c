@@ -1120,7 +1120,8 @@ static int sc03e_fb_shadow_valid;
 static void sc03e_blank_fb_black(void)
 {
     volatile uint32_t *fb = i9100_pixels;
-    sc03e_fb_shadow_valid = 0;
+    /* Keep sc03e_fb_shadow intact so waking restores the last frame immediately
+     * even if backboardd does not submit a new swap right after unblank. */
     if (!fb) return;
     for (unsigned i = 0; i < I9100_PANEL_W * I9100_PANEL_H; i++)
         fb[i] = 0xFF000000U;
@@ -1129,10 +1130,14 @@ static void sc03e_blank_fb_black(void)
 
 void sc03e_display_power_hook(uint32_t st)
 {
-    if (st == 0U)
+    if (st == 0U) {
         sc03e_blank_fb_black();
-    else
+    } else if (sc03e_fb_shadow && sc03e_fb_shadow_valid && i9100_pixels) {
+        i9100_frame_copy((void *)(uintptr_t)i9100_pixels, sc03e_fb_shadow, I9100_COPY_FB_BYTES);
+        __asm__ volatile("dsb sy" ::: "memory");
+    } else {
         sc03e_fb_shadow_valid = 0;
+    }
 }
 
 static int sc03e_row_diff_bytes(const uint8_t *a, const uint8_t *b, uint32_t row_bytes)
@@ -1191,9 +1196,64 @@ static int sc03e_expand_360x640_dirty(void *dst, const uint8_t *src, uint32_t by
     return 1;
 }
 
-static int sc03e_row_diff(const uint8_t *a, const uint8_t *b)
+static void sc03e_diff_copy_span(uint8_t *fb, const uint8_t *src, uint8_t *shadow, uint32_t bytes)
 {
-    return sc03e_row_diff_bytes(a, b, I9100_COPY_ROW_BYTES);
+    uint32_t chunks = bytes >> 5;
+    if (!chunks) return;
+#if defined(__arm__)
+    /* Single-pass Cortex-A9 diff+copy with 32-byte line prefetch:
+     * reads src and shadow once each, writes only changed 16-byte blocks
+     * straight from CPU registers into WC framebuffer and shadow. */
+    __asm__ volatile(
+        "1:\n"
+        "pld [%1, #96]\n"
+        "pld [%2, #96]\n"
+        "ldmia %1!, {r4, r5, r6, r12}\n"
+        "ldmia %2!, {r8, r9, r10, r11}\n"
+        "eor r8, r8, r4\n"
+        "eor r9, r9, r5\n"
+        "eor r10, r10, r6\n"
+        "eor r11, r11, r12\n"
+        "orr r8, r8, r9\n"
+        "orr r10, r10, r11\n"
+        "orrs r8, r8, r10\n"
+        "beq 2f\n"
+        "stmia %0, {r4, r5, r6, r12}\n"
+        "sub r8, %2, #16\n"
+        "stmia r8, {r4, r5, r6, r12}\n"
+        "2:\n"
+        "add %0, %0, #16\n"
+        "ldmia %1!, {r4, r5, r6, r12}\n"
+        "ldmia %2!, {r8, r9, r10, r11}\n"
+        "eor r8, r8, r4\n"
+        "eor r9, r9, r5\n"
+        "eor r10, r10, r6\n"
+        "eor r11, r11, r12\n"
+        "orr r8, r8, r9\n"
+        "orr r10, r10, r11\n"
+        "orrs r8, r8, r10\n"
+        "beq 3f\n"
+        "stmia %0, {r4, r5, r6, r12}\n"
+        "sub r8, %2, #16\n"
+        "stmia r8, {r4, r5, r6, r12}\n"
+        "3:\n"
+        "add %0, %0, #16\n"
+        "subs %3, %3, #1\n"
+        "bne 1b\n"
+        : "+r"(fb), "+r"(src), "+r"(shadow), "+r"(chunks)
+        :
+        : "r4", "r5", "r6", "r8", "r9", "r10", "r11", "r12", "cc", "memory"
+    );
+#else
+    const uint64_t *ps = (const uint64_t *)src;
+    uint64_t *psh = (uint64_t *)shadow;
+    uint64_t *pf = (uint64_t *)fb;
+    uint32_t words = bytes >> 3;
+    for (uint32_t i = 0; i < words; i++) {
+        uint64_t v = ps[i];
+        if (v != psh[i]) { psh[i] = v; pf[i] = v; }
+    }
+#endif
 }
 
 static int sc03e_copy_frame_dirty(void *dst, const uint8_t *src, uint32_t bytes, uint32_t stride)
@@ -1205,37 +1265,22 @@ static int sc03e_copy_frame_dirty(void *dst, const uint8_t *src, uint32_t bytes,
         sc03e_fb_shadow = (uint8_t *)kalloc(I9100_COPY_FB_BYTES);
     if (!sc03e_fb_shadow)
         return i9100_copy_frame(dst, src, bytes, stride, i9100_frame_copy);
-    if (!sc03e_fb_shadow_valid || i9100_panel_console_enabled || ((uintptr_t)src & 7U) || (stride & 7U)) {
+    if (!sc03e_fb_shadow_valid || i9100_panel_console_enabled ||
+        ((uintptr_t)src & 7U) || ((uintptr_t)dst & 7U) || (stride & 7U) ||
+        (I9100_COPY_ROW_BYTES & 31U)) {
         if (!i9100_copy_frame(dst, src, bytes, stride, i9100_frame_copy)) return 0;
         (void)i9100_copy_frame(sc03e_fb_shadow, src, bytes, stride, i9100_frame_copy);
         sc03e_fb_shadow_valid = 1;
         return 1;
     }
     uint8_t *fb = (uint8_t *)dst;
-    unsigned y = 0;
-    while (y < I9100_COPY_HEIGHT) {
-        if (!sc03e_row_diff(src + (uint64_t)y * stride, sc03e_fb_shadow + (uint64_t)y * I9100_COPY_ROW_BYTES)) {
-            y++;
-            continue;
-        }
-        unsigned start = y++;
-        while (y < I9100_COPY_HEIGHT &&
-               sc03e_row_diff(src + (uint64_t)y * stride, sc03e_fb_shadow + (uint64_t)y * I9100_COPY_ROW_BYTES)) {
-            y++;
-        }
-        unsigned rows = y - start;
-        if (stride == I9100_COPY_ROW_BYTES) {
-            uint32_t off = start * I9100_COPY_ROW_BYTES;
-            uint32_t len = rows * I9100_COPY_ROW_BYTES;
-            i9100_frame_copy(fb + off, src + off, len);
-            i9100_frame_copy(sc03e_fb_shadow + off, src + off, len);
-        } else {
-            for (unsigned r = start; r < y; r++) {
-                uint32_t doff = r * I9100_COPY_ROW_BYTES;
-                const uint8_t *srow = src + (uint64_t)r * stride;
-                i9100_frame_copy(fb + doff, srow, I9100_COPY_ROW_BYTES);
-                i9100_frame_copy(sc03e_fb_shadow + doff, srow, I9100_COPY_ROW_BYTES);
-            }
+    if (stride == I9100_COPY_ROW_BYTES) {
+        sc03e_diff_copy_span(fb, src, sc03e_fb_shadow, I9100_COPY_FB_BYTES);
+    } else {
+        for (unsigned r = 0; r < I9100_COPY_HEIGHT; r++) {
+            uint32_t doff = r * I9100_COPY_ROW_BYTES;
+            sc03e_diff_copy_span(fb + doff, src + (uint64_t)r * stride,
+                                 sc03e_fb_shadow + doff, I9100_COPY_ROW_BYTES);
         }
     }
     return 1;
