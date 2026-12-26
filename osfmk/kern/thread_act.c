@@ -83,6 +83,8 @@
 #include <mach/mach_time.h>
 #include <arm/proc_reg.h>
 #include "IOS7LeoThreadState061.h"
+#endif
+#if BOARD_CONFIG_QSD8250_LEO || defined(BOARD_CONFIG_EXYNOS4412_SC03E)
 #include <mach/thread_status.h>
 #include <arm/mp.h>
 #include <arm/cpu_data.h>
@@ -442,7 +444,7 @@ thread_get_state(
 
 	if (thread->active) {
 		if (thread != current_thread()) {
-#if BOARD_CONFIG_QSD8250_LEO
+#if BOARD_CONFIG_QSD8250_LEO || defined(BOARD_CONFIG_EXYNOS4412_SC03E)
             if(leo_queued_state063_try(thread,flavor,state,state_count,&result))
                 goto leo_queued_state063_done;
 #endif
@@ -479,7 +481,7 @@ thread_get_state(
 	else
 		result = KERN_TERMINATED;
 
-#if BOARD_CONFIG_QSD8250_LEO
+#if BOARD_CONFIG_QSD8250_LEO || defined(BOARD_CONFIG_EXYNOS4412_SC03E)
 leo_queued_state063_done:
 #endif
 	thread_mtx_unlock(thread);

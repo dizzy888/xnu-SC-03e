@@ -30,14 +30,36 @@ static bool ios7lab_surface_geometry(const IOS7LabSimpleSurfaceRequest *input,
 {
     if (!input || !output || input->memoryAddressHigh ||
         !input->width || !input->height || input->width > IOS7LAB_SURFACE_MAX_WIDTH ||
-        input->height > IOS7LAB_SURFACE_MAX_HEIGHT ||
-        input->bytesPerElement != 4 ||
+        input->height > IOS7LAB_SURFACE_MAX_HEIGHT) return false;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    bool fmtOk = false;
+    if (input->bytesPerElement == 4 &&
+        (input->pixelFormat == 0x42475241U /* BGRA */ ||
+         input->pixelFormat == 0x52474241U /* RGBA */))
+        fmtOk = true;
+    else if (input->bytesPerElement == 1 &&
+             (input->pixelFormat == 0x41303038U /* A008 */ ||
+              input->pixelFormat == 0x4c303038U /* L008 */))
+        fmtOk = true;
+    else if (input->bytesPerElement == 2 &&
+             input->pixelFormat == 0x4c413838U /* LA88 */)
+        fmtOk = true;
+    if (!fmtOk) return false;
+    *output = *input;
+    uint32_t bpe = input->bytesPerElement;
+    uint64_t minimumRow = (uint64_t)input->width * bpe;
+    if (!output->bytesPerRow) output->bytesPerRow = (uint32_t)((minimumRow + 63) & ~63ULL);
+    if (output->bytesPerRow < minimumRow || output->bytesPerRow > IOS7LAB_SURFACE_MAX_ROW_BYTES ||
+        (output->bytesPerRow % bpe) != 0) return false;
+#else
+    if (input->bytesPerElement != 4 ||
         (input->pixelFormat != 0x42475241U && input->pixelFormat != 0x52474241U)) return false;
     *output = *input;
     uint64_t minimumRow = (uint64_t)input->width * 4;
     if (!output->bytesPerRow) output->bytesPerRow = (uint32_t)((minimumRow + 63) & ~63ULL);
     if (output->bytesPerRow < minimumRow || output->bytesPerRow > IOS7LAB_SURFACE_MAX_ROW_BYTES ||
         (output->bytesPerRow & 3)) return false;
+#endif
     uint64_t fullRowBytes = (uint64_t)output->bytesPerRow * output->height;
     uint64_t minimumBytes = fullRowBytes;
     /* Only an explicit borrowed buffer may omit padding after its last

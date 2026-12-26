@@ -218,8 +218,19 @@ int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
     s->active_mask|=bit;s->last_contacts=(uint8_t)contacts(s->active_mask);
     if(!s->primary && !prior)s->primary=(uint8_t)id_raw;
     if(s->primary==id_raw) {
+     unsigned is_move = (prior & bit) ? 1U : 0U;
      s->last_x=(uint16_t)x;s->last_y=(uint16_t)y;
      (void)emit(s,1,e,step<9U?step:8U,&item);
+     if(is_move && s->sc03e_pcount>0U) {
+      /* Coalesce consecutive Move events within one I2C FIFO burst so UIScrollView
+       * never sees duplicate microsecond-spaced moves (which cause scroll twitching),
+       * while always preserving initial Down and Up transitions. */
+      unsigned last_idx=(s->sc03e_phead+s->sc03e_pcount-1U)&15U;
+      if(s->sc03e_pending[last_idx].down) {
+       s->sc03e_pending[last_idx]=item;
+       continue;
+      }
+     }
      if(s->sc03e_pcount<16U){
       s->sc03e_pending[(s->sc03e_phead+s->sc03e_pcount)&15U]=item;
       s->sc03e_pcount++;

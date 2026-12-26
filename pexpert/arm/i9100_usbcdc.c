@@ -27,6 +27,9 @@ extern unsigned i9ctl_stackshot_dump(char *buf, unsigned cap, const char *want);
 extern unsigned i9ctl_ipc_wait_dump(char *buf, unsigned cap, const char *want);
 extern unsigned int i9100_fb_physical;
 extern vm_offset_t i9100_fb_map;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern vm_offset_t sc03e_active_scanout_va(void);
+#endif
 extern unsigned i9100_hid_swipe(unsigned x0,unsigned y0,unsigned x1,unsigned y1,unsigned ms);
 extern unsigned i9100_hid_home(unsigned ms);
 extern unsigned i9100_hid_power(unsigned ms);
@@ -528,14 +531,14 @@ static void uctl_command(void)
 #ifdef I9100_USB_SIM
 					answer = "ERR no-fb";
 #elif defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-					/* SC-03E FB @0x5EC00000 lives above XNU memSize (0x1EB00000);
-					 * read directly from its mapped kernel VA i9100_fb_map. */
-					if (!i9100_fb_map) {
+					/* SC-03E FB @0x5EC00000 or active direct-scanout Mali BO in 0x71400000+. */
+					vm_offset_t scan_va = sc03e_active_scanout_va();
+					if (!scan_va) {
 						answer = "ERR no-fb";
 					} else {
 						unsigned int rows = 0U;
 						unsigned int total = i9100_frame2_encode_band(
-							(const uint32_t *)i9100_fb_map,
+							(const uint32_t *)scan_va,
 							I9100_FRM2_FB_W, I9100_FRM2_FB_H,
 							scale, y0, uctl_data, sizeof(uctl_data), &rows);
 						static char hdr[26];
@@ -611,6 +614,23 @@ static void uctl_command(void)
 				hdr[25] = '\0';
 				answer = hdr;
 			}
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_USB_SIM)
+		} else if (!strcmp(verb, "lima-test")) {
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+				extern unsigned sc03e_lima_run_diag(char *out, unsigned cap);
+				unsigned used = sc03e_lima_run_diag((char *)uctl_data, sizeof(uctl_data));
+				static char hdr[26];
+				uctl_doff = 0; uctl_dlen = used;
+				memcpy(hdr, "OK DATA ", 8);
+				uctl_hex8(hdr + 8, 0);
+				hdr[16] = ' ';
+				uctl_hex8(hdr + 17, used);
+				hdr[25] = '\0';
+				answer = hdr;
+			}
+#endif
 		} else answer = "ERR verb";
 	}
 	uctl_reply[0] = '\n';

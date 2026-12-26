@@ -46,6 +46,11 @@ extern "C" int ios7i9100_display_present_phys(uint32_t phys_addr,uint32_t bytes,
                                    uint32_t stride,uint32_t fmt,
                                    unsigned long long *seq);
 extern "C" void ios7i9100_display_zc_note_fallback(void);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+int sc03e_direct_scanout_lookup(uint32_t surface_id, uint32_t *out_pa, uint32_t *out_stride, uint32_t *out_seq);
+void sc03e_direct_scanout_invalidate(uint32_t surface_id);
+void sc03e_lima_wait_seq_global(uint32_t target_seq);
+#endif
 
 typedef int (*ios7i9100_mali_fence_wait_fn)(uint64_t fence_seq,uint32_t timeout_ms);
 typedef int (*ios7i9100_mali_quarantine_fn)(void);
@@ -291,14 +296,19 @@ static uint32_t leoWidth=480,leoHeight=800,leoRow=1920;
 #endif
 static const uint32_t primarySurfaceID = 1;
 static uint32_t activeScanoutSurfaceID = primarySurfaceID;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+enum { IOS7LAB_MAX_OFFSCREEN = 512 };
+#else
 enum { IOS7LAB_MAX_OFFSCREEN = 64 };
+#endif
 
 struct IOS7LabOffscreenSurface {
     uint32_t id;
     uint32_t references;
     uint32_t useCount;
-    uint32_t width, height, rowBytes, allocationSize, pixelFormat, scanoutPhysical,chargedBytes;
+    uint32_t width, height, rowBytes, allocationSize, pixelFormat, bytesPerElement, scanoutPhysical, chargedBytes;
     bool preparedUserBuffer;
+    IODirection userBufferDirection;
     bool scanoutNonCacheable;
     uint64_t acquireFence;
     uint64_t releaseFence;
@@ -569,8 +579,14 @@ static bool ios7lab_surface_xml_geometry(const void *bytes, unsigned length,
             ios7lab_surface_number(dict, "IOSurfaceHeight", &input.height)) {
             if (!ios7lab_surface_number(dict, "IOSurfacePixelFormat", &input.pixelFormat))
                 input.pixelFormat = 0x42475241U;
-            if (!ios7lab_surface_number(dict, "IOSurfaceBytesPerElement", &input.bytesPerElement))
-                input.bytesPerElement = 4U;
+            if (!ios7lab_surface_number(dict, "IOSurfaceBytesPerElement", &input.bytesPerElement)) {
+                if (input.pixelFormat == 0x41303038U || input.pixelFormat == 0x4c303038U)
+                    input.bytesPerElement = 1U;
+                else if (input.pixelFormat == 0x4c413838U)
+                    input.bytesPerElement = 2U;
+                else
+                    input.bytesPerElement = 4U;
+            }
             (void)ios7lab_surface_number(dict, "IOSurfaceBytesPerRow", &input.bytesPerRow);
             (void)ios7lab_surface_number(dict, "IOSurfaceAllocSize", &input.allocationSize);
             valid = ios7lab_surface_geometry(&input, geometry);
@@ -614,7 +630,13 @@ static bool ios7lab_fullframe_scanout_layout(const uint32_t *words, uint32_t sur
     /* Original SwapEnd uses the initialization mask once, then the observed
      * steady-state mask on unchanged full-frame primary geometry. */
     if (!((words[67] == 0x80000007U && words[68] == 0x80000007U) ||
-          (words[67] == 1U && words[68] == 1U))) {
+          (words[67] == 1U && words[68] == 1U)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+          || (words[67] == 1U && words[68] == 0U)
+          || (words[67] != 0U && (words[67] & ~0x0fU) == 0U && (words[68] & ~0x0fU) == 0U)
+          || ((words[67] & ~0x8000000fU) == 0U && (words[67] & 0x0fU) != 0U && (words[68] & ~0x8000000fU) == 0U)
+#endif
+         )) {
         *metadataReason = IOS7LabSwapMetaMask;
         return false;
     }
@@ -681,7 +703,43 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
     uint32_t previousReleasedID = 0;
     uint64_t previousReleaseFence = 0;
     bool zcPresented = false;
-    if (ios7i9100_display_zc_enabled()) {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (ios7i9100_display_refresh_blocked()) {
+        /* Display is blanked/sleeping: avoid copying 3.68 MiB or spinning on FIMD0. */
+        IOSleep(16);
+        return kIOReturnSuccess;
+    }
+    {
+        uint32_t directPa = 0, directStride = 0, directSeq = 0;
+        if (sc03e_direct_scanout_lookup(id, &directPa, &directStride, &directSeq)) {
+            if (directSeq)
+                sc03e_lima_wait_seq_global(directSeq);
+            unsigned long long zcCompleted = 0;
+            if (ios7i9100_display_present_phys(directPa, 3686400U, directStride, 0x42475241U, &zcCompleted)) {
+                IOLockLock(primaryLock);
+                uint32_t previous = activeScanoutSurfaceID;
+                activeScanoutSurfaceID = id;
+                scanoutSequence = (uint64_t)zcCompleted;
+                if (previous != id) {
+                    for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; i++) {
+                        IOS7LabOffscreenSurface *v = &offscreenSurfaces[i];
+                        if (v->id == previous) {
+                            if (!v->references) {
+                                retired = *v; offscreenHeapBytes -= v->chargedBytes; bzero(v, sizeof(*v));
+                            }
+                            break;
+                        }
+                    }
+                }
+                IOLockUnlock(primaryLock);
+                if (retired.id) sc03e_direct_scanout_invalidate(retired.id);
+                result = kIOReturnSuccess;
+                zcPresented = true;
+            }
+        }
+    }
+#endif
+    if (!zcPresented && ios7i9100_display_zc_enabled()) {
         uint32_t zcPhys = 0, zcLen = 0, zcRow = 0, zcFmt = 0;
         uint64_t zcAcquire = 0;
         bool zcEligible = false;
@@ -771,6 +829,9 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
         }
     }
     IOLockUnlock(primaryLock);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (retired.id) sc03e_direct_scanout_invalidate(retired.id);
+#endif
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     }
     if (previousReleasedID && gI9100DisplayReleaseFence) {
@@ -779,7 +840,7 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
 #endif
     if(retired.kernelPixels)retired.kernelPixels->release();
     if(retired.kernelControl)retired.kernelControl->release();
-    if(retired.pixels){if(retired.preparedUserBuffer)retired.pixels->complete(kIODirectionInOut);retired.pixels->release();}
+    if(retired.pixels){if(retired.preparedUserBuffer)retired.pixels->complete(retired.userBufferDirection ? retired.userBufferDirection : kIODirectionInOut);retired.pixels->release();}
     if(retired.control)retired.control->release();
     return result;
 }
@@ -854,6 +915,7 @@ static void ios7lab_release_offscreen_ref(uint32_t id)
     IOMemoryMap *kernelPixels = 0;
     IOMemoryMap *kernelControl = 0;
     bool preparedUserBuffer = false;
+    IODirection userBufferDirection = kIODirectionInOut;
     IOLockLock(primaryLock);
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
         IOS7LabOffscreenSurface *surface = &offscreenSurfaces[i];
@@ -865,6 +927,7 @@ static void ios7lab_release_offscreen_ref(uint32_t id)
             kernelPixels = surface->kernelPixels;
             kernelControl = surface->kernelControl;
             preparedUserBuffer = surface->preparedUserBuffer;
+            userBufferDirection = surface->userBufferDirection ? surface->userBufferDirection : kIODirectionInOut;
             if (!surface->scanoutPhysical) offscreenHeapBytes -= surface->chargedBytes;
             bzero(surface, sizeof(*surface));
         }
@@ -874,7 +937,7 @@ static void ios7lab_release_offscreen_ref(uint32_t id)
     if (kernelPixels) kernelPixels->release();
     if (kernelControl) kernelControl->release();
     if (pixels) {
-        if (preparedUserBuffer) pixels->complete(kIODirectionInOut);
+        if (preparedUserBuffer) pixels->complete(userBufferDirection);
         pixels->release();
     }
     if (control) control->release();
@@ -976,6 +1039,7 @@ void IOS7LabSurfaceClient::releaseOffscreen(unsigned index)
     IOMemoryMap *kernelPixels = 0;
     IOMemoryMap *kernelControl = 0;
     bool preparedUserBuffer = false;
+    IODirection userBufferDirection = kIODirectionInOut;
     IOLockLock(primaryLock);
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
         IOS7LabOffscreenSurface *surface = &offscreenSurfaces[i];
@@ -987,6 +1051,7 @@ void IOS7LabSurfaceClient::releaseOffscreen(unsigned index)
             kernelPixels = surface->kernelPixels;
             kernelControl = surface->kernelControl;
             preparedUserBuffer = surface->preparedUserBuffer;
+            userBufferDirection = surface->userBufferDirection ? surface->userBufferDirection : kIODirectionInOut;
             if (!surface->scanoutPhysical) offscreenHeapBytes -= surface->chargedBytes;
             bzero(surface, sizeof(*surface));
         }
@@ -996,7 +1061,7 @@ void IOS7LabSurfaceClient::releaseOffscreen(unsigned index)
     if (kernelPixels) kernelPixels->release();
     if (kernelControl) kernelControl->release();
     if (pixels) {
-        if (preparedUserBuffer) pixels->complete(kIODirectionInOut);
+        if (preparedUserBuffer) pixels->complete(userBufferDirection);
         pixels->release();
     }
     if (control) control->release();
@@ -1020,6 +1085,7 @@ IOReturn IOS7LabSurfaceClient::describeOffscreen(uint32_t id,
     IOMemoryMap *kernelControl = 0;
     IOS7LabSimpleSurfaceRequest geometry;
     bzero(&geometry, sizeof(geometry));
+    bool readOnlyUser = false;
     IOLockLock(primaryLock);
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
         if (offscreenSurfaces[i].id != id) continue;
@@ -1031,6 +1097,9 @@ IOReturn IOS7LabSurfaceClient::describeOffscreen(uint32_t id,
         geometry.bytesPerRow = offscreenSurfaces[i].rowBytes;
         geometry.allocationSize = offscreenSurfaces[i].allocationSize;
         geometry.pixelFormat = offscreenSurfaces[i].pixelFormat;
+        geometry.bytesPerElement = offscreenSurfaces[i].bytesPerElement ? offscreenSurfaces[i].bytesPerElement : 4U;
+        readOnlyUser = offscreenSurfaces[i].preparedUserBuffer &&
+                       offscreenSurfaces[i].userBufferDirection == kIODirectionOut;
         if (acquireReference) ++offscreenSurfaces[i].references;
         break;
     }
@@ -1041,7 +1110,8 @@ IOReturn IOS7LabSurfaceClient::describeOffscreen(uint32_t id,
     ClientOffscreenMap *mapping = &offscreenMaps[mapIndex];
     if (!mapping->id) mapping->id = id;
     if (!mapping->pixels)
-        mapping->pixels = pixels->createMappingInTask(ownerTask, 0, kIOMapAnywhere | kIOMapCopybackCache);
+        mapping->pixels = pixels->createMappingInTask(ownerTask, 0,
+            kIOMapAnywhere | kIOMapCopybackCache | (readOnlyUser ? kIOMapReadOnly : 0));
     if (!mapping->control)
         mapping->control = control->createMappingInTask(ownerTask, 0, kIOMapAnywhere | kIOMapCopybackCache);
     if (!mapping->pixels || !mapping->control || !mapping->pixels->getAddress() ||
@@ -1062,7 +1132,7 @@ IOReturn IOS7LabSurfaceClient::describeOffscreen(uint32_t id,
     info[7] = geometry.height;
     info[8] = geometry.bytesPerRow;
     info[10] = geometry.pixelFormat;
-    info[14] = 0x01010004U; /* uint16 bytes=4, uint8 elementWidth=1, uint8 elementHeight=1 */
+    info[14] = 0x01010000U | (geometry.bytesPerElement & 0xFFFFU); /* uint16 bytes=bpe, uint8 elementWidth=1, uint8 elementHeight=1 */
     info[15] = 1;
     info[16] = ((uint32_t *)kernelControl->getAddress())[2];
     memcpy(args->structureOutput, info, sizeof(info));
@@ -1118,38 +1188,73 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
     IOLockLock(primaryLock);
     uint32_t physical = 0;
     uint64_t covered=(uint64_t)(userBuffer?(geometry->memoryAddressLow&4095U):0U)+geometry->allocationSize;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* Borrowed client images (IOSurfaceWrapClientImage) wrap existing userspace pages
+     * rather than allocating new kernel pixel buffers; only the 4 KiB control page is new. */
+    uint32_t charge = userBuffer ? 4096U : (uint32_t)((covered + 4095U) & ~4095ULL) + 4096U;
+#else
     uint32_t charge=(uint32_t)((covered+4095U)&~4095ULL)+4096U;
+#endif
     uint64_t total=(uint64_t)primaryBytes+4096U+offscreenHeapBytes+charge+65536U;
     if (total > displayBudget || !ios7leo_memory_room(charge)) {
         IOLockUnlock(primaryLock);return kIOReturnNoMemory;
     }
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
         if (offscreenSurfaces[i].id) continue;
+        IODirection userDir = kIODirectionInOut;
         IOMemoryDescriptor *pixels = userBuffer ? IOMemoryDescriptor::withAddressRange(
             (mach_vm_address_t)geometry->memoryAddressLow, geometry->allocationSize,
             kIODirectionInOut, ownerTask) :
             IOBufferMemoryDescriptor::withOptions(kIODirectionInOut | kIOMemoryKernelUserShared,
                                                  geometry->allocationSize, 4096);
         IOMemoryDescriptor *control = IOBufferMemoryDescriptor::withOptions(kIODirectionInOut | kIOMemoryKernelUserShared, 4096, 4096);
-        bool preparedUserBuffer = userBuffer && pixels && pixels->prepare(kIODirectionInOut) == kIOReturnSuccess;
+        bool preparedUserBuffer = false;
+        if (userBuffer && pixels) {
+            if (pixels->prepare(kIODirectionInOut) == kIOReturnSuccess) {
+                preparedUserBuffer = true;
+                userDir = kIODirectionInOut;
+            }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+            else {
+                /* Read-only mmapped .artwork/image buffers lack VM_PROT_WRITE;
+                 * wrap them read-only (kIODirectionOut) so QuartzCore never falls
+                 * back to glTexImage2D without rowbytes! */
+                pixels->release();
+                pixels = IOMemoryDescriptor::withAddressRange(
+                    (mach_vm_address_t)geometry->memoryAddressLow, geometry->allocationSize,
+                    kIODirectionOut, ownerTask);
+                if (pixels && pixels->prepare(kIODirectionOut) == kIOReturnSuccess) {
+                    preparedUserBuffer = true;
+                    userDir = kIODirectionOut;
+                }
+            }
+#endif
+        }
         if (userBuffer && !preparedUserBuffer) {
             if (pixels) pixels->release();
             if (control) control->release();
             break;
         }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        /* Borrowed client images are never scanned out by CPU display_present;
+         * skip mapping them into kernel_map to avoid exhausting ARM32 kernel VA space. */
+        IOMemoryMap *kernelPixels = (!userBuffer && pixels) ? pixels->map(kIOMapCopybackCache) : 0;
+#else
         IOMemoryMap *kernelPixels = pixels ? pixels->map(kIOMapCopybackCache) : 0;
+#endif
         IOMemoryMap *kernelControl = control ? control->map(kIOMapCopybackCache) : 0;
-        if (!pixels || !control || !kernelPixels || !kernelControl ||
-            !kernelPixels->getAddress() || !kernelControl->getAddress() ||
+        if (!pixels || !control || (!userBuffer && (!kernelPixels || !kernelPixels->getAddress())) ||
+            !kernelControl || !kernelControl->getAddress() ||
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
             (uint64_t)vm_page_free_count < (sane_size>>17)+(uint64_t)vm_page_free_reserved+vm_page_free_target) {
 #else
+            !kernelPixels || !kernelPixels->getAddress() ||
             (uint64_t)vm_page_free_count < (sane_size>>14)+(uint64_t)vm_page_free_reserved+vm_page_free_target) {
 #endif
             if (kernelPixels) kernelPixels->release();
             if (kernelControl) kernelControl->release();
             if (pixels) {
-                if (preparedUserBuffer) pixels->complete(kIODirectionInOut);
+                if (preparedUserBuffer) pixels->complete(userDir);
                 pixels->release();
             }
             if (control) control->release();
@@ -1168,8 +1273,10 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
         offscreenSurfaces[i].allocationSize = geometry->allocationSize;
         offscreenSurfaces[i].chargedBytes = charge;
         offscreenSurfaces[i].pixelFormat = geometry->pixelFormat;
+        offscreenSurfaces[i].bytesPerElement = geometry->bytesPerElement ? geometry->bytesPerElement : 4U;
         offscreenSurfaces[i].scanoutPhysical = physical;
         offscreenSurfaces[i].preparedUserBuffer = preparedUserBuffer;
+        offscreenSurfaces[i].userBufferDirection = userDir;
         offscreenSurfaces[i].scanoutNonCacheable = false;
         offscreenSurfaces[i].acquireFence = 0;
         offscreenSurfaces[i].releaseFence = 0;
@@ -1178,9 +1285,12 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
         offscreenSurfaces[i].kernelPixels = kernelPixels;
         offscreenSurfaces[i].kernelControl = kernelControl;
         offscreenHeapBytes += charge;
-        if (userBuffer)
-            IOLog("IOS7LAB surface wraps client image id=%u width=%u height=%u row=%u bytes=%u\n",
-                  id, geometry->width, geometry->height, geometry->bytesPerRow, geometry->allocationSize);
+        static unsigned wrapLogs;
+        if (userBuffer && wrapLogs++ < 16)
+            IOLog("IOS7LAB surface wraps client image id=%u %ux%u fmt=%x bpe=%u row=%u bytes=%u ro=%u\n",
+                  id, geometry->width, geometry->height, geometry->pixelFormat,
+                  offscreenSurfaces[i].bytesPerElement, geometry->bytesPerRow,
+                  geometry->allocationSize, (userDir == kIODirectionOut) ? 1U : 0U);
         break;
     }
     IOLockUnlock(primaryLock);
@@ -1292,6 +1402,8 @@ IOReturn IOS7LabSurfaceClient::externalMethod(uint32_t selector, IOExternalMetho
             } else {
                 if (primaryUseCount) --primaryUseCount;
             }
+            if (primaryControl && primaryControl->getBytesNoCopy())
+                ((uint32_t *)primaryControl->getBytesNoCopy())[3] = primaryUseCount;
             result = kIOReturnSuccess;
         } else {
             result = kIOReturnNotFound;
@@ -1302,11 +1414,27 @@ IOReturn IOS7LabSurfaceClient::externalMethod(uint32_t selector, IOExternalMetho
                 } else {
                     if (offscreenSurfaces[i].useCount) --offscreenSurfaces[i].useCount;
                 }
+                if (offscreenSurfaces[i].kernelControl && offscreenSurfaces[i].kernelControl->getAddress())
+                    ((uint32_t *)offscreenSurfaces[i].kernelControl->getAddress())[3] = offscreenSurfaces[i].useCount;
                 result = kIOReturnSuccess;
                 break;
             }
         }
         IOLockUnlock(primaryLock);
+    } else if (selector == 24 && args->scalarInputCount == 2 && args->scalarInput &&
+               !args->structureInputSize && !args->scalarOutputCount && !args->structureOutputSize) {
+        /* Native IOSurfaceClientSetTiled(id, tiled): linear backing accepts cleanly so
+         * QuartzCore does not abandon & reallocate 720x1280 scanout surfaces. */
+        uint64_t id = args->scalarInput[0];
+        uint64_t tiled = args->scalarInput[1];
+        bool owned = id == primarySurfaceID && pixelsMap;
+        for (unsigned i = 0; !owned && i < IOS7LAB_MAX_OFFSCREEN; ++i)
+            owned = offscreenMaps[i].id == id && offscreenMaps[i].pixels;
+        result = owned ? kIOReturnSuccess : kIOReturnNotFound;
+        static unsigned int setTiledLogs;
+        if (setTiledLogs++ < 12)
+            IOLog("IOS7LAB surface set-tiled id=%u tiled=%u result=%x\n",
+                  (unsigned)id, (unsigned)tiled, (unsigned)result);
     } else if (selector == 25 && args->scalarInputCount == 1 && args->scalarInput &&
                !args->structureInputSize && args->scalarOutputCount == 1 &&
                args->scalarOutput && !args->structureOutputSize) {
@@ -2185,7 +2313,7 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
         } else {
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
             if (surface == 0 &&
-                ((words[67] == 1U && words[68] == 1U) ||
+                ((words[67] == 1U && (words[68] == 1U || words[68] == 0U)) ||
                  (words[67] == 0x80000007U && words[68] == 0x80000007U)) &&
                 words[13] == 0 && words[14] == 0 &&
                 words[53] == 0 && words[54] == 0) {
@@ -2244,10 +2372,10 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
             metadataBegin, metadataBackendBegin, metadataEnd, kIOReturnSuccess);
         note->reason=IOS7LabSwapMetaCompleted;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-        /* Yield CPU0 briefly outside all locks so backboardd RenderServer (pri=54)
-         * cannot starve IOHIDEventService, BKDigitizer, SpringBoard, or Setup
-         * during single-core QuartzCore software compositing. */
-        IOSleep(10);
+        /* Brief yield outside all locks on legacy copy path; direct FIMD0 VSYNC
+         * path already yields via IOSleep(1) inside ios7i9100_display_present_phys. */
+        if (!sc03e_direct_scanout_lookup(surface, 0, 0, 0))
+            IOSleep(2);
 #endif
         return kIOReturnSuccess;
     }
@@ -2880,7 +3008,15 @@ IOReturn AppleDiagnosticDataAccessReadOnly::newUserClient(task_t t, void *s2, UI
 { IOLog("I9STUB AppleDiagnosticDataAccessReadOnly open\n"); return kIOReturnUnsupported; }
 IOReturn IOSurfaceAccelerator::newUserClient(task_t t, void *s2, UInt32 ty,
     OSDictionary *p, IOUserClient **h)
-{ IOLog("I9STUB IOSurfaceAccelerator open type=%u\n",(unsigned)ty); return i9stub_client(t, h, this); }
+{
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    (void)t; (void)s2; (void)p; (void)h;
+    IOLog("SC03E IOSurfaceAccelerator open type=%u -> unsupported\n", (unsigned)ty);
+    return kIOReturnUnsupported;
+#else
+    IOLog("I9STUB IOSurfaceAccelerator open type=%u\n",(unsigned)ty); return i9stub_client(t, h, this);
+#endif
+}
 IOReturn IOAVController::newUserClient(task_t t, void *s2, UInt32 ty,
     OSDictionary *p, IOUserClient **h)
 { IOLog("I9STUB IOAVController open type=%u\n",(unsigned)ty); return i9stub_client(t, h, this); }
@@ -2904,7 +3040,15 @@ IOReturn IONetworkStack::newUserClient(task_t t, void *s2, UInt32 ty,
 #endif
 IOReturn AppleM2ScalerCSCDriver::newUserClient(task_t t, void *s2, UInt32 ty,
     OSDictionary *p, IOUserClient **h)
-{ IOLog("I9STUB AppleM2ScalerCSCDriver open type=%u\n",(unsigned)ty); return i9stub_client(t, h, this); }
+{
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    (void)t; (void)s2; (void)p; (void)h;
+    IOLog("SC03E AppleM2ScalerCSCDriver open type=%u -> unsupported\n", (unsigned)ty);
+    return kIOReturnUnsupported;
+#else
+    IOLog("I9STUB AppleM2ScalerCSCDriver open type=%u\n",(unsigned)ty); return i9stub_client(t, h, this);
+#endif
+}
 IOReturn AppleRGBOUT::newUserClient(task_t t, void *s2, UInt32 ty,
     OSDictionary *p, IOUserClient **h)
 { IOLog("I9STUB AppleRGBOUT open type=%u\n",(unsigned)ty); return i9stub_client(t, h, this); }
@@ -2954,9 +3098,16 @@ public:
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
         /* Set IOGLESBundleName before registerService() so libGFXShared's
          * IOService matching never races an unset bundle name property. */
+        unsigned sc03eLima = 0U;
         unsigned maliGlShim = 0U;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        PE_parse_boot_argn("sc03elima", &sc03eLima, sizeof(sc03eLima));
+#endif
         PE_parse_boot_argn("mali_gl_shim", &maliGlShim, sizeof(maliGlShim));
-        if (maliGlShim == 1U) {
+        if (sc03eLima == 1U) {
+            setProperty("IOGLESBundleName", "Mali400GLDriverEX");
+            IOLog("IOS7ACC sc03elima=1 -> IOGLESBundleName=Mali400GLDriverEX\n");
+        } else if (maliGlShim == 1U) {
             i9100_mali_gl_shim_diag.enabled = 1U;
             i9100_mali_gl_shim_diag.bundle_switched = 1U;
             setProperty("IOGLESBundleName", "I9100MaliGLDriver");
@@ -3012,11 +3163,13 @@ void ios7leo_register_display(IOService *platform)
     uint64_t managed=sane_size>>12,freePages=vm_page_free_count;
     uint64_t guard=(managed>>2)+(uint64_t)vm_page_free_reserved+vm_page_free_target;
     if(freePages<=guard)return;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    uint64_t budget=(managed>>2)*4096U,available=((freePages-guard)/2U)*4096U;
+    if(budget>available)budget=available;
+    if(budget>128U*1024U*1024U)budget=128U*1024U*1024U;
+#else
     uint64_t budget=(managed>>3)*4096U,available=((freePages-guard)/2U)*4096U;
     if(budget>available)budget=available;
-#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    if(budget>48U*1024U*1024U)budget=48U*1024U*1024U;
-#else
     if(budget>16U*1024U*1024U)budget=16U*1024U*1024U;
 #endif
     displayBudget=(uint32_t)budget;

@@ -270,12 +270,13 @@ static void i9100_fimd_program_win0_unlocked(uint32_t phys_addr, uint32_t stride
  uint32_t w = sc03e_active_win < 5U ? sc03e_active_win : 0U;
  uint32_t prot = 1U << (10U + w);
  uint32_t ch = 1U << w;
- *(volatile unsigned int *)(i9100_fimd_map + 0x34) = prot | ch;
+ uint32_t sc = (*(volatile unsigned int *)(i9100_fimd_map + 0x34)) | ch;
+ *(volatile unsigned int *)(i9100_fimd_map + 0x34) = sc | prot;
  *(volatile unsigned int *)(i9100_fimd_map + 0xA0 + 8U * w) = phys_addr;
  *(volatile unsigned int *)(i9100_fimd_map + 0xD0 + 8U * w) = phys_addr + stride * I9100_PANEL_H;
  *(volatile unsigned int *)(i9100_fimd_map + 0x100 + 4U * w) = I9100_PANEL_ROW | ((offsize & 0x1FFFU) << 13);
  __asm__ volatile("dsb sy" ::: "memory");
- *(volatile unsigned int *)(i9100_fimd_map + 0x34) = ch;
+ *(volatile unsigned int *)(i9100_fimd_map + 0x34) = sc & ~prot;
 #else
  *(volatile unsigned int *)(i9100_fimd_map + 0x34) = (1U << 10) | 1U;
  *(volatile unsigned int *)(i9100_fimd_map + 0xA0) = phys_addr;
@@ -1131,6 +1132,7 @@ static void sc03e_blank_fb_black(void)
 void sc03e_display_power_hook(uint32_t st)
 {
     if (st == 0U) {
+        i9100_fimd_restore_fb_locked();
         sc03e_blank_fb_black();
     } else if (sc03e_fb_shadow && sc03e_fb_shadow_valid && i9100_pixels) {
         i9100_frame_copy((void *)(uintptr_t)i9100_pixels, sc03e_fb_shadow, I9100_COPY_FB_BYTES);
@@ -1366,14 +1368,113 @@ void ios7i9100_display_zc_note_fallback(void)
     i9100_fimd_restore_fb_locked();
 }
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+static struct {
+    uint32_t pa;
+    vm_offset_t va;
+} sc03e_zc_va_cache[16];
+static unsigned sc03e_zc_va_count;
+
+static vm_offset_t sc03e_ensure_zc_va(uint32_t phys_addr)
+{
+    for (unsigned i = 0; i < sc03e_zc_va_count; i++) {
+        if (sc03e_zc_va_cache[i].pa == phys_addr)
+            return sc03e_zc_va_cache[i].va;
+    }
+    if (sc03e_zc_va_count >= 16U || !i9100_fb_map)
+        return 0;
+    vm_offset_t va = io_map_spec((vm_map_offset_t)phys_addr, I9100_PANEL_BYTES, VM_WIMG_WTHRU);
+    if (!va)
+        va = ml_io_map(phys_addr, I9100_PANEL_BYTES);
+    if (va) {
+        sc03e_zc_va_cache[sc03e_zc_va_count].pa = phys_addr;
+        sc03e_zc_va_cache[sc03e_zc_va_count].va = va;
+        __asm__ volatile("dmb ish" ::: "memory");
+        sc03e_zc_va_count++;
+    }
+    return va;
+}
+
+vm_offset_t sc03e_active_scanout_va(void)
+{
+    uint32_t pa = i9100_scanout_pa;
+    if (pa && pa != i9100_fb_physical) {
+        unsigned n = sc03e_zc_va_count;
+        for (unsigned i = 0; i < n && i < 16U; i++) {
+            if (sc03e_zc_va_cache[i].pa == pa && sc03e_zc_va_cache[i].va)
+                return sc03e_zc_va_cache[i].va;
+        }
+    }
+    return i9100_fb_map;
+}
+#endif
+
 int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
                                    uint32_t stride, uint32_t fmt, uint64_t *seq)
 {
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    /* Continuous RGB Video Mode over MIPI-DSI has no I80 SWTRGCMD handshake;
-     * fall back to the direct burst-copy present path into S-Boot's scanout. */
-    (void)phys_addr; (void)bytes; (void)stride; (void)fmt; (void)seq;
-    return 0;
+    /* Zero-copy direct FIMD0 RGB Video Mode flip (SHADOWCON protect + VIDW0xADD0B0/1B0/2;
+     * NEVER touches I80 trigger FIMD+0x1A4) with hardware VSYNC shadow-latch wait via IOSleep(1). */
+    if (!seq || !i9100_fimd_map || !ios7i9100_display_ready()) return 0;
+    if (ios7i9100_display_refresh_blocked() || i9100_display_power_guard) return 0;
+    if (fmt != 0x42475241U) return 0;
+    if (stride != I9100_PANEL_ROW || bytes < I9100_PANEL_BYTES) return 0;
+    if ((phys_addr & 0xfffU) != 0U) return 0;
+    if (phys_addr < 0x71400000U || (uint64_t)phys_addr + I9100_PANEL_BYTES > 0x7EC00000ULL) return 0;
+
+    uint64_t began = I9100_get_timebase();
+    (void)sc03e_ensure_zc_va(phys_addr);
+    uint32_t w = sc03e_active_win < 5U ? sc03e_active_win : 0U;
+    int changed = (i9100_scanout_pa != phys_addr || i9100_scanout_stride != stride);
+    if (changed) {
+        boolean_t irq = ml_set_interrupts_enabled(FALSE);
+        i9100_fimd_program_win0_unlocked(phys_addr, stride);
+        *(volatile unsigned int *)(i9100_fimd_map + 0x130U) = (1U << 15) | (1U << 12) | 1U;
+        *(volatile unsigned int *)(i9100_fimd_map + 0x134U) = (1U << 1);
+        __asm__ volatile("dsb sy" ::: "memory");
+        ml_set_interrupts_enabled(irq);
+    }
+    uint64_t flip_done = I9100_get_timebase();
+
+    /* Yield CPU0 while FIMD0 latches the new scanout buffer at VSYNC (~16.67 ms max)
+     * and guarantee at least 4 ms yield per frame so SpringBoard (pri=31) and
+     * IOHIDEventService (125 Hz touch + power/home keys) never starve on CPU0. */
+    if (changed) {
+        unsigned waited = 0;
+        for (unsigned ms = 0; ms < 22U; ms++) {
+            uint32_t shd = *(volatile unsigned int *)(i9100_fimd_map + 0x40A0U + 8U * w);
+            uint32_t pend = *(volatile unsigned int *)(i9100_fimd_map + 0x134U) & (1U << 1);
+            if (shd == phys_addr || pend)
+                break;
+            IOSleep(1);
+            waited++;
+        }
+        while (waited < 4U) {
+            IOSleep(1);
+            waited++;
+        }
+    } else {
+        IOSleep(4);
+    }
+
+    struct I9100TimerSnapshot timer;
+    I9100_timer_snapshot(&timer);
+    i9100_frame_performance.frames++;
+    i9100_frame_performance.copy_us = (uint32_t)((flip_done - began) / 24ULL);
+    i9100_frame_performance.gap_ms = i9100_perf_last_ticks ?
+        (uint32_t)((began - i9100_perf_last_ticks) / 24000ULL) : 0;
+    i9100_frame_performance.irq_delta = i9100_perf_last_ticks ?
+        timer.irq_count - i9100_perf_last_irqs : 0;
+    i9100_perf_last_ticks = began;
+    i9100_irq_frame_tick = (uint32_t)began;
+    i9100_irq_frame_seen = 1;
+    i9100_perf_last_irqs = timer.irq_count;
+    i9100_zc_presents++;
+    i9100_panel_console_enabled = 0;
+    sc03e_fb_shadow_valid = 0;
+    *seq = i9100_graphics_seq++;
+    if (!i9100_graphics_seq) i9100_graphics_seq = 1;
+    return 1;
 #else
     uint32_t render_width = 0, render_height = 0, render_row = 0;
     uint64_t footprint, start_ticks, timeout_ticks;
