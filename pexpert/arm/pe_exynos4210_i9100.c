@@ -160,8 +160,14 @@ int ios7leo_display_power(uint32_t state)
 {
  if(state>2 || !i9100_fimd_map)return 1;
  if(!__sync_bool_compare_and_swap(&i9100_display_power_guard,0,1))return 2;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ uint32_t win_off = (sc03e_active_win < 5U) ? (4U * sc03e_active_win) : 0U;
+ struct i9100_display_power_io io={(void *)(i9100_fimd_map+0x180U+win_off),
+  i9100_display_map_read,i9100_display_map_write,i9100_display_map_sync};
+#else
  struct i9100_display_power_io io={(void *)(i9100_fimd_map+0x180),
   i9100_display_map_read,i9100_display_map_write,i9100_display_map_sync};
+#endif
  uint32_t before=io.read(io.cookie);
  int result=0;
  if(i9100_panel_sleep_enabled==1){
@@ -1117,6 +1123,72 @@ int ios7i9100_display_render_size(uint32_t *width,uint32_t *height,uint32_t *row
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
 static uint8_t *sc03e_fb_shadow;
 static int sc03e_fb_shadow_valid;
+static uint32_t sc03e_brightness_level = 255U;
+static int sc03e_display_blanked;
+/* [0]=magic 0x42525431, [1]=level(0..255), [2]=dark_alpha, [3]=set_count,
+ * [4]=prop_calls, [5]=gamma_calls, [6]=last_raw, [7]=win4_active */
+volatile uint32_t sc03e_brightness_diag[8] = { 0x42525431U, 255U, 0U, 0U, 0U, 0U, 255U, 0U };
+
+static void sc03e_fimd_apply_brightness_unlocked(uint32_t level, int blanked)
+{
+    if (!i9100_fimd_map || sc03e_active_win >= 4U)
+        return;
+    /* Exynos 4412 FIMD0 Window 4 sits strictly above active scanout (WIN2):
+     * WIN4MAP bit 24 selects hardware solid black (0 DRAM bandwidth), blended
+     * via 8-bit VIDW4ALPHA0 (0x023C) + 4-bit VIDOSD4C (0x0088) plane alpha.
+     * On Super AMOLED (s6e8aa0), dimming RGB linearly reduces real OLED power! */
+    const uint32_t c4_en = 1U << 4;
+    const uint32_t c4_prot = 1U << 14;
+    uint32_t sc = *(volatile unsigned int *)(i9100_fimd_map + 0x34U);
+
+    if (blanked || level >= 255U) {
+        *(volatile unsigned int *)(i9100_fimd_map + 0x34U) = sc | c4_prot;
+        *(volatile unsigned int *)(i9100_fimd_map + 0x30U) &= ~1U; /* WINCON4 off */
+        *(volatile unsigned int *)(i9100_fimd_map + 0x190U) = 0U;  /* WIN4MAP off */
+        __asm__ volatile("dsb sy" ::: "memory");
+        *(volatile unsigned int *)(i9100_fimd_map + 0x34U) = (sc & ~(c4_en | c4_prot));
+        __asm__ volatile("dsb sy" ::: "memory");
+        sc03e_brightness_diag[2] = 0U;
+        sc03e_brightness_diag[7] = 0U;
+        return;
+    }
+
+    uint32_t eff = level < 24U ? 24U : level;
+    uint32_t dark = 255U - eff; /* 1..231 */
+    uint32_t a4 = (dark + 8U) >> 4;
+    if (a4 > 15U) a4 = 15U;
+    uint32_t fb_pa = i9100_fb_physical ? i9100_fb_physical : 0x5EC00000U;
+
+    *(volatile unsigned int *)(i9100_fimd_map + 0x34U) = sc | c4_prot;
+    /* Safe DRAM backing address even though WIN4MAP overrides pixel fetch */
+    *(volatile unsigned int *)(i9100_fimd_map + 0xC0U) = fb_pa;
+    *(volatile unsigned int *)(i9100_fimd_map + 0xF0U) = fb_pa + I9100_PANEL_BYTES;
+    *(volatile unsigned int *)(i9100_fimd_map + 0x110U) = I9100_PANEL_ROW;
+    /* Full-panel 720x1280 solid black overlay */
+    *(volatile unsigned int *)(i9100_fimd_map + 0x80U) = 0U;
+    *(volatile unsigned int *)(i9100_fimd_map + 0x84U) = ((I9100_PANEL_W - 1U) << 11) | (I9100_PANEL_H - 1U);
+    *(volatile unsigned int *)(i9100_fimd_map + 0x88U) = (a4 << 20) | (a4 << 16) | (a4 << 12);
+    *(volatile unsigned int *)(i9100_fimd_map + 0x23CU) = (dark << 16) | (dark << 8) | dark;
+    *(volatile unsigned int *)(i9100_fimd_map + 0x190U) = (1U << 24); /* WIN4MAP solid black */
+    /* WINCON4: 24bpp 888, WSWP=1, BLD_PIX=0 (plane alpha), ALPHA_SEL=0 (ALPHA0), ENWIN_F=1 */
+    *(volatile unsigned int *)(i9100_fimd_map + 0x30U) = (11U << 2) | (1U << 15) | 1U;
+    __asm__ volatile("dsb sy" ::: "memory");
+    *(volatile unsigned int *)(i9100_fimd_map + 0x34U) = (sc | c4_en) & ~c4_prot;
+    __asm__ volatile("dsb sy" ::: "memory");
+    sc03e_brightness_diag[2] = dark;
+    sc03e_brightness_diag[7] = 1U;
+}
+
+void sc03e_display_set_brightness(uint32_t level_0_255)
+{
+    if (level_0_255 > 255U) level_0_255 = 255U;
+    boolean_t irq = ml_set_interrupts_enabled(FALSE);
+    sc03e_brightness_level = level_0_255;
+    sc03e_brightness_diag[1] = level_0_255;
+    sc03e_brightness_diag[3]++;
+    sc03e_fimd_apply_brightness_unlocked(sc03e_brightness_level, sc03e_display_blanked);
+    ml_set_interrupts_enabled(irq);
+}
 
 static void sc03e_blank_fb_black(void)
 {
@@ -1132,13 +1204,23 @@ static void sc03e_blank_fb_black(void)
 void sc03e_display_power_hook(uint32_t st)
 {
     if (st == 0U) {
+        boolean_t irq = ml_set_interrupts_enabled(FALSE);
+        sc03e_display_blanked = 1;
+        sc03e_fimd_apply_brightness_unlocked(sc03e_brightness_level, 1);
+        ml_set_interrupts_enabled(irq);
         i9100_fimd_restore_fb_locked();
         sc03e_blank_fb_black();
-    } else if (sc03e_fb_shadow && sc03e_fb_shadow_valid && i9100_pixels) {
-        i9100_frame_copy((void *)(uintptr_t)i9100_pixels, sc03e_fb_shadow, I9100_COPY_FB_BYTES);
-        __asm__ volatile("dsb sy" ::: "memory");
     } else {
-        sc03e_fb_shadow_valid = 0;
+        if (sc03e_fb_shadow && sc03e_fb_shadow_valid && i9100_pixels) {
+            i9100_frame_copy((void *)(uintptr_t)i9100_pixels, sc03e_fb_shadow, I9100_COPY_FB_BYTES);
+            __asm__ volatile("dsb sy" ::: "memory");
+        } else {
+            sc03e_fb_shadow_valid = 0;
+        }
+        boolean_t irq = ml_set_interrupts_enabled(FALSE);
+        sc03e_display_blanked = 0;
+        sc03e_fimd_apply_brightness_unlocked(sc03e_brightness_level, 0);
+        ml_set_interrupts_enabled(irq);
     }
 }
 
@@ -1409,6 +1491,11 @@ vm_offset_t sc03e_active_scanout_va(void)
 }
 #endif
 
+/* [0]=magic 'FPS1', [1]=ring_idx, [2]=last_fimd_wait_us, [3]=changed_cnt,
+ * [4]=unchanged_cnt, [5]=shd_hits, [6]=pend_hits, [7]=timeout_hits,
+ * [8..23]=rolling last-16 frame timestamps (us) for exact live FPS calculation */
+volatile uint32_t sc03e_fps_diag[24] = { 0x46505331U };
+
 int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
                                    uint32_t stride, uint32_t fmt, uint64_t *seq)
 {
@@ -1433,28 +1520,42 @@ int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
         *(volatile unsigned int *)(i9100_fimd_map + 0x134U) = (1U << 1);
         __asm__ volatile("dsb sy" ::: "memory");
         ml_set_interrupts_enabled(irq);
+        sc03e_fps_diag[3]++;
+    } else {
+        sc03e_fps_diag[4]++;
     }
     uint64_t flip_done = I9100_get_timebase();
 
     /* Yield CPU0 while FIMD0 latches the new scanout buffer at VSYNC (~16.67 ms max)
-     * and guarantee at least 4 ms yield per frame so SpringBoard (pri=31) and
-     * IOHIDEventService (125 Hz touch + power/home keys) never starve on CPU0. */
+     * and guarantee at least 2 ms yield per frame so SpringBoard (pri=31) and
+     * IOHIDEventService (125 Hz touch + power/home keys) stay responsive on CPU0. */
     if (changed) {
         unsigned waited = 0;
+        int hit_shd = 0, hit_pend = 0;
         for (unsigned ms = 0; ms < 22U; ms++) {
             uint32_t shd = *(volatile unsigned int *)(i9100_fimd_map + 0x40A0U + 8U * w);
             uint32_t pend = *(volatile unsigned int *)(i9100_fimd_map + 0x134U) & (1U << 1);
-            if (shd == phys_addr || pend)
-                break;
+            if (shd == phys_addr) { hit_shd = 1; break; }
+            if (pend) { hit_pend = 1; break; }
             IOSleep(1);
             waited++;
         }
-        while (waited < 4U) {
+        if (hit_shd) sc03e_fps_diag[5]++;
+        else if (hit_pend) sc03e_fps_diag[6]++;
+        else sc03e_fps_diag[7]++;
+        while (waited < 2U) {
             IOSleep(1);
             waited++;
         }
     } else {
-        IOSleep(4);
+        IOSleep(2);
+    }
+    uint64_t wait_done = I9100_get_timebase();
+    sc03e_fps_diag[2] = (uint32_t)((wait_done - flip_done) / 24ULL);
+    {
+        uint32_t idx = sc03e_fps_diag[1];
+        sc03e_fps_diag[8U + (idx & 15U)] = (uint32_t)(wait_done / 24ULL);
+        sc03e_fps_diag[1] = idx + 1U;
     }
 
     struct I9100TimerSnapshot timer;

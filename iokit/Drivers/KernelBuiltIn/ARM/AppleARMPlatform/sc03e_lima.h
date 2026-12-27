@@ -23,10 +23,10 @@ extern "C" {
 #define SC03E_MALI_POOL_END_PA   0x7EC00000u
 #define SC03E_MALI_FB_PA         0x5EC00000u /* 720x1280x4 live FIMD0 scanout */
 
-/* Per-client pool slices (all 4 MiB DTE-aligned, sum = 208 MiB inside 216 MiB) */
-#define SC03E_MALI_BB_POOL_SIZE  0x04000000u /* slot 0 (backboardd):  64 MiB */
+/* Per-client pool slices (all 4 MiB DTE-aligned, sum = 216 MiB inside 216 MiB) */
+#define SC03E_MALI_BB_POOL_SIZE  0x06800000u /* slot 0 (backboardd): 104 MiB */
 #define SC03E_MALI_SB_POOL_SIZE  0x02000000u /* slot 1 (SpringBoard): 32 MiB */
-#define SC03E_MALI_APP_POOL_SIZE 0x01C00000u /* slots 2..5 (apps): 4x 28 MiB */
+#define SC03E_MALI_APP_POOL_SIZE 0x01400000u /* slots 2..5 (apps): 4x 20 MiB */
 #define SC03E_MALI_MAX_CLIENTS   6u
 
 /* Non-colliding IOUserClient selectors (v1/v2 use 0..5) */
@@ -38,6 +38,7 @@ extern "C" {
 #define SC03E_MALI_CMD_BIND_SCANOUT 107u /* in:  [0]=surface_id, [1]=direct_pa, [2]=stride */
 #define SC03E_MALI_CMD_SUBMIT_GP_PP 108u /* struct_in: struct sc03e_mali_gp_pp_submit */
 #define SC03E_MALI_CMD_WAIT_IDLE    109u /* scalar: drain async worker & wait PP */
+#define SC03E_MALI_CMD_MAP_IOSURF   110u /* in: [0]=uva,[1]=sz,[2]=create -> out:[0]=gva */
 #define SC03E_MALI_CMD_WAIT_SEQ     120u /* scalar_in[0]=target_seq */
 
 #define MALI_PP_FRAME_REGS       23
@@ -155,6 +156,7 @@ extern uint32_t sc03e_mali_last_status;
 extern uint32_t sc03e_mali_clock_mhz;
 extern uint32_t sc03e_mali_gp_ver;
 extern uint32_t sc03e_mali_pp_ver;
+extern volatile uint32_t sc03e_mali_perf[8];
 
 int sc03e_mali_init(const struct mali_env *env);
 int sc03e_mali_pp_clear(const struct mali_env *env, const struct mali_fb *fb, uint32_t rgba);

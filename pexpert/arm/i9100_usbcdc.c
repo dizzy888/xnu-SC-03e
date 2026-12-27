@@ -615,6 +615,16 @@ static void uctl_command(void)
 				answer = hdr;
 			}
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_USB_SIM)
+		} else if (!strncmp(verb, "brightness ", 11)) {
+			const char *p = verb + 11;
+			unsigned int lvl = uctl_hex(&p);
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (p == verb + 11 || *p || lvl > 255U) answer = "ERR brightness-args";
+			else {
+				extern void sc03e_display_set_brightness(uint32_t level_0_255);
+				sc03e_display_set_brightness(lvl);
+				answer = "OK brightness";
+			}
 		} else if (!strcmp(verb, "lima-test")) {
 			if (!uctl_enabled) answer = "ERR disabled";
 			else if (uctl_doff < uctl_dlen) answer = "ERR busy";

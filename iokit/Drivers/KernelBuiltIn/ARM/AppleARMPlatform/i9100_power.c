@@ -246,7 +246,7 @@ int i9100_power_init(struct i9100_power_state *s,const struct i9100_power_io *io
  /* Probe MAX17047 fuel gauge (@0x36) + snapshot initial MAX77693 (@0x66) state before writes. */
  uint16_t fg_ver=0;
  s->current_ma=s->avg_current_ma=0;
- s->sc03e_soft_reg=s->sc03e_soft_reg_ma=0;
+ s->sc03e_soft_reg=s->sc03e_soft_reg_ma=s->sc03e_soft_reg_good=0;
  s->sc03e_last_cable=7;s->sc03e_cv_reg=M77693_CV_4_35V;
  if(!io->fuel_read(io->cookie,0x21,&fg_ver) || !fg_ver || fg_ver==0xffffU)goto failure;
  uint8_t c6_before=0;
@@ -322,7 +322,7 @@ int i9100_power_poll(struct i9100_power_state *s)
  if(!s->connected){
   s->full=s->timeout=s->thermal_block=0;
   s->recharging=s->recharge_low_count=0;
-  s->sc03e_soft_reg=s->sc03e_soft_reg_ma=0;
+  s->sc03e_soft_reg=s->sc03e_soft_reg_ma=s->sc03e_soft_reg_good=0;
   s->sc03e_last_cable=7;
   s->charge_start=s->charge_refresh=0;
   s->charge_elapsed_base=s->refresh_elapsed_base=0;
@@ -375,10 +375,11 @@ int i9100_power_poll(struct i9100_power_state *s)
 
  /* Reset soft-reg state if cable type changed (e.g. re-negotiated SDP->CDP/DCP). */
  if(chgtyp!=s->sc03e_last_cable){
-  s->sc03e_soft_reg=0;s->sc03e_soft_reg_ma=0;s->sc03e_last_cable=chgtyp;
+  s->sc03e_soft_reg=0;s->sc03e_soft_reg_ma=0;s->sc03e_soft_reg_good=0;s->sc03e_last_cable=chgtyp;
  }
- unsigned target_in_ma=M77693_USB_IN_MA,target_cc_ma=M77693_USB_CC_MA;
- sc03e_cable_limits(chgtyp,&target_in_ma,&target_cc_ma);
+ unsigned base_in_ma=M77693_USB_IN_MA,target_cc_ma=M77693_USB_CC_MA;
+ sc03e_cable_limits(chgtyp,&base_in_ma,&target_cc_ma);
+ unsigned target_in_ma=base_in_ma;
  if(s->sc03e_soft_reg && s->sc03e_soft_reg_ma>=M77693_SOFT_MIN_MA && s->sc03e_soft_reg_ma<target_in_ma){
   target_in_ma=s->sc03e_soft_reg_ma;
  }
@@ -408,7 +409,9 @@ int i9100_power_poll(struct i9100_power_state *s)
  if(!s->charge_start)s->charge_start=now;
  s->charge_refresh=now;s->refresh_elapsed_base=0;
 
- /* Software input current regulation if VBUS drops WEAK or CHGIN loop activates. */
+ /* Software input current regulation if VBUS drops WEAK or CHGIN loop activates,
+  * with gradual recovery (+100 mA after 6 clean GOOD polls) so transient VBUS dips
+  * never permanently lock charging at 100 mA. */
  if(s->io.pmic_read(s->io.cookie,M77693_REG_CHG_CNFG_09,&cnfg09)){
   unsigned cur_in_ma=(unsigned)(cnfg09&0x7fU)*20U;
   if(cur_in_ma>M77693_SOFT_MIN_MA && chg_dtls!=8U &&
@@ -416,8 +419,22 @@ int i9100_power_poll(struct i9100_power_state *s)
    unsigned next_ma=cur_in_ma>M77693_SOFT_STEP_MA+M77693_SOFT_MIN_MA
                     ? cur_in_ma-M77693_SOFT_STEP_MA : M77693_SOFT_MIN_MA;
    if(sc03e_set_in_ma(s,next_ma,0)){
-    s->sc03e_soft_reg=1;s->sc03e_soft_reg_ma=next_ma;
+    s->sc03e_soft_reg=1;s->sc03e_soft_reg_ma=next_ma;s->sc03e_soft_reg_good=0;
    }
+  }else if(s->sc03e_soft_reg && chg_dtls!=8U && chgin_dtls==3U && !(byp_dtls&0x08U)){
+   if(++s->sc03e_soft_reg_good>=6U){
+    unsigned next_ma=s->sc03e_soft_reg_ma+M77693_SOFT_STEP_MA;
+    if(next_ma>=base_in_ma){
+     next_ma=base_in_ma;
+     if(sc03e_set_in_ma(s,next_ma,0)){
+      s->sc03e_soft_reg=0;s->sc03e_soft_reg_ma=0;s->sc03e_soft_reg_good=0;
+     }
+    }else if(sc03e_set_in_ma(s,next_ma,0)){
+     s->sc03e_soft_reg_ma=next_ma;s->sc03e_soft_reg_good=0;
+    }
+   }
+  }else{
+   s->sc03e_soft_reg_good=0;
   }
  }
 

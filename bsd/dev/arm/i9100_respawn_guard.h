@@ -65,6 +65,13 @@ static int i9100_respawn_guard_check(proc_t p, const char *path)
     i9100_respawn_guard_diag[6] = (uint32_t)p->p_pid;
     i9100_respawn_guard_diag[7] = kind;
     OSMemoryBarrier();
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* Back off inside the already-forked child before failing execve so launchd
+     * does not spin fork+exec+reap thousands of times on throttled BTServer/CommCenter. */
+    assert_wait_timeout((event_t)&i9100_respawn_guard_diag,
+        THREAD_UNINT, 1500, 1000000U);
+    thread_block(THREAD_CONTINUE_NULL);
+#endif
     return ENOENT;
 }
 #endif

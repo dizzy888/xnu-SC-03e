@@ -21,7 +21,13 @@
 #include "sc03e_lima.h"
 extern "C" {
 #include <kern/thread.h>
+#include <kern/task.h>
 void proc_selfname(char *buf, int size);
+extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+extern void flush_dcache(vm_offset_t va, unsigned length, boolean_t phys);
+/* [0]=magic 'MLP1', [1]=gp_jobs, [2]=pp_jobs, [3]=gp_us, [4]=pp_us,
+ * [5]=zc_hits, [6]=zc_creates, [7]=zc_fails */
+volatile uint32_t sc03e_mali_perf[8] = { 0x4D4C5031U };
 }
 #endif
 extern "C" {
@@ -89,7 +95,16 @@ class IOS7I9100Mali : public IOService {
   struct sc03e_mali_gp_pp_submit req;
  } limaQ[16];
  struct { void *uc; uint32_t pa; uint32_t size; } limaClients[SC03E_MALI_MAX_CLIENTS];
- struct { uint32_t surface_id; uint32_t pa; uint32_t stride; uint32_t seq; } limaDirectFb[8];
+#define SC03E_LIMA_DIRECT_FB_SLOTS 64U
+ struct { uint32_t surface_id; uint32_t pa; uint32_t stride; uint32_t seq; uint32_t last_used; } limaDirectFb[SC03E_LIMA_DIRECT_FB_SLOTS];
+ uint32_t limaDirectFbUseSeq;
+#define SC03E_MALI_ZC_SLOTS       8U
+#define SC03E_MALI_ZC_BASE        0x80000000U
+#define SC03E_MALI_ZC_SLOT_STRIDE 0x00800000U
+#define SC03E_MALI_ZC_MAX_SIZE    0x00500000U
+ struct { uint32_t pa0; uint32_t pam; uint32_t pae; uint32_t sz; uint32_t lru; } limaZcSlots[SC03E_MALI_ZC_SLOTS];
+ volatile uint32_t limaZcActive;
+ uint32_t limaZcLruClock;
  static void limaUdelay(unsigned us);
  static void limaFlush(void *p, uint32_t len);
  static int limaPmicRead(void *c, unsigned r, uint8_t *v);
@@ -171,6 +186,8 @@ bool IOS7I9100Mali::init(void)
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
  limaLock=IOLockAlloc();
  bzero(limaDirectFb,sizeof(limaDirectFb));
+ bzero(limaZcSlots,sizeof(limaZcSlots));
+ limaZcActive=0;limaZcLruClock=0;
  limaWorkDesc=0;limaWorkMap=0;limaStatusDesc=0;limaStatusMap=0;limaStatusVa=0;
  bzero(&limaEnv,sizeof(limaEnv));
  limaReady=false;limaWorkerStarted=false;limaLastErr=0;
@@ -933,12 +950,15 @@ unsigned IOS7I9100Mali::limaFormatLiveDiag(char *out, unsigned cap)
  for(unsigned i=0;i<SC03E_MALI_MAX_CLIENTS;i++)
   if(limaClients[i].uc)cl++;
  int m=snprintf(out,cap,
-  "LIVE open=%u/%u cl=%u enq=%u done=%u infl=%u q=%u/%u err=%d last=%08x\n",
+  "LIVE open=%u/%u cl=%u enq=%u done=%u infl=%u q=%u/%u err=%d last=%08x gp=%u/%uus pp=%u/%uus zc=%u/%u/%u\n",
   (unsigned)i9100_mali_gl_shim_diag.uc_open_ok,
   (unsigned)i9100_mali_gl_shim_diag.uc_open_fail,
   cl,(unsigned)limaEnqSeq,(unsigned)limaPpDoneSeq,
   (unsigned)limaPpInFlight,(unsigned)limaQHead,(unsigned)limaQTail,
-  limaLastErr,sc03e_mali_last_status);
+  limaLastErr,sc03e_mali_last_status,
+  (unsigned)sc03e_mali_perf[1],(unsigned)sc03e_mali_perf[3],
+  (unsigned)sc03e_mali_perf[2],(unsigned)sc03e_mali_perf[4],
+  (unsigned)sc03e_mali_perf[5],(unsigned)sc03e_mali_perf[6],(unsigned)sc03e_mali_perf[7]);
  return (m>0 && (unsigned)m<cap)?(unsigned)m:(m>0?cap-1:0);
 }
 
@@ -960,11 +980,12 @@ int IOS7I9100Mali::limaDirectScanoutLookup(uint32_t surface_id, uint32_t *out_pa
  if(!surface_id || !limaLock || !limaReady)return 0;
  int found=0;
  IOLockLock(limaLock);
- for(unsigned i=0;i<8U;i++){
+ for(unsigned i=0;i<SC03E_LIMA_DIRECT_FB_SLOTS;i++){
   if(limaDirectFb[i].surface_id==surface_id && limaDirectFb[i].pa){
    if(out_pa)*out_pa=limaDirectFb[i].pa;
    if(out_stride)*out_stride=limaDirectFb[i].stride;
    if(out_seq)*out_seq=limaDirectFb[i].seq;
+   limaDirectFb[i].last_used=++limaDirectFbUseSeq;
    found=1;break;
   }
  }
@@ -976,10 +997,11 @@ void IOS7I9100Mali::limaDirectScanoutInvalidate(uint32_t surface_id)
 {
  if(!surface_id || !limaLock)return;
  IOLockLock(limaLock);
- for(unsigned i=0;i<8U;i++){
+ for(unsigned i=0;i<SC03E_LIMA_DIRECT_FB_SLOTS;i++){
   if(limaDirectFb[i].surface_id==surface_id){
    limaDirectFb[i].surface_id=0;limaDirectFb[i].pa=0;
    limaDirectFb[i].stride=0;limaDirectFb[i].seq=0;
+   limaDirectFb[i].last_used=0;
   }
  }
  IOLockUnlock(limaLock);
@@ -1148,10 +1170,20 @@ int IOS7I9100Mali::limaPpHardResetParallel(unsigned n)
   sc03e_wr(pp+PP_CTRL,PP_CTRL_STOP_BUS);
  }
  uint64_t t0=sc03e_now_us();
+ bool stop_ok=true;
  for(uint32_t ok=0,want=(1U<<n)-1U;ok!=want;){
   for(unsigned i=0;i<n;i++)
    if(!(ok&(1U<<i)) && (sc03e_rd(limaEnv.gpu+M_PP(i)+PP_STATUS)&(1U<<4)))ok|=(1U<<i);
-  if(sc03e_now_us()-t0>1000ULL)return MALI_ERR_RESET;
+  if(sc03e_now_us()-t0>1000ULL){stop_ok=false;break;}
+ }
+ if(!stop_ok){
+  /* Recover any stalled PP MMUs before issuing FORCE_RESET so a page fault
+   * never wedges Mali PP permanently in MALI_ERR_RESET (-5). */
+  for(unsigned i=0;i<n;i++){
+   uintptr_t mmu=limaEnv.gpu+M_MMU(1U+i);
+   sc03e_wr(mmu+0x18U,3U);
+   (void)sc03e_mali_mmu_init(&limaEnv,mmu);
+  }
  }
  for(unsigned i=0;i<n;i++)sc03e_wr(limaEnv.gpu+M_PP(i)+PP_CTRL,PP_CTRL_FORCE_RESET);
  t0=sc03e_now_us();
@@ -1166,7 +1198,7 @@ int IOS7I9100Mali::limaPpHardResetParallel(unsigned n)
     ok|=(1U<<i);
    }
   }
-  if(sc03e_now_us()-t0>1000ULL)return MALI_ERR_RESET;
+  if(sc03e_now_us()-t0>2000ULL)return MALI_ERR_RESET;
  }
  return MALI_OK;
 }
@@ -1227,10 +1259,12 @@ int IOS7I9100Mali::limaSubmitGpLocked(const uint32_t gp_regs[6])
   sc03e_mali_last_status=s;
   if(s&GP_IRQ_ERROR){err=MALI_ERR_JOB;break;}
   if((s&want)==want)break;
-  if(sc03e_now_us()-t0<120ULL){for(unsigned d=0;d<16;d++)__asm__ volatile("nop");continue;}
+  if(sc03e_now_us()-t0<800ULL){for(unsigned d=0;d<64;d++)__asm__ volatile("nop");continue;}
   if(++sleeps>2000U){err=MALI_ERR_TIMEOUT;break;}
   IOSleep(1);
  }
+ sc03e_mali_perf[1]++;
+ sc03e_mali_perf[3]+=(uint32_t)(sc03e_now_us()-t0);
  sc03e_wr(gp+GP_INT_CLEAR,GP_IRQ_ALL);
  if(err!=MALI_OK){
   uintptr_t mmu=gp+M_MMU(0);
@@ -1261,10 +1295,12 @@ int IOS7I9100Mali::limaWaitPpLocked(void)
    if(s&PP_IRQ_END_OF_FRAME){sc03e_wr(pp+PP_INT_CLEAR,PP_IRQ_ALL);done|=(1U<<i);}
   }
   if(err!=MALI_OK || done==want)break;
-  if(sc03e_now_us()-t0<150ULL){for(unsigned d=0;d<16;d++)__asm__ volatile("nop");continue;}
+  if(sc03e_now_us()-t0<600ULL){for(unsigned d=0;d<64;d++)__asm__ volatile("nop");continue;}
   if(++sleeps>2000U){err=MALI_ERR_TIMEOUT;for(unsigned i=0;i<n;i++)if(!(done&(1U<<i))){err_pp=i;break;}break;}
   IOSleep(1);
  }
+ sc03e_mali_perf[2]++;
+ sc03e_mali_perf[4]+=(uint32_t)(sc03e_now_us()-t0);
  limaPpInFlight=0;
  if(err!=MALI_OK){
   limaPpNeedsHardReset=1;
@@ -1288,8 +1324,8 @@ int IOS7I9100Mali::limaStartPpLocked(const struct sc03e_mali_pp_submit *req,int 
  for(unsigned i=0;i<MALI_PP_FRAME_REGS;i++)f[i]=req->frame[i];
  int rerr=limaPpNeedsHardReset?limaPpHardResetParallel(4U)
           :(pp_reset_started?limaPpSoftResetFinish(n):limaPpSoftResetParallel(n));
- if(need_l2_flush && sc03e_poll(limaEnv.gpu+M_L2+L2_STATUS,1U,0U,1000U))return MALI_ERR_L2;
- if(rerr!=MALI_OK)return MALI_ERR_RESET;
+ if(need_l2_flush && sc03e_poll(limaEnv.gpu+M_L2+L2_STATUS,1U,0U,1000U)){limaPpNeedsHardReset=1;return MALI_ERR_L2;}
+ if(rerr!=MALI_OK){limaPpNeedsHardReset=1;return MALI_ERR_RESET;}
  limaPpNeedsHardReset=0;limaPpInFlightN=n;
  for(unsigned i=0;i<n;i++){
   uintptr_t pp=limaEnv.gpu+M_PP(i);
@@ -1481,6 +1517,16 @@ IOReturn IOS7I9100Mali::limaExternalMethod(void *uc,uint32_t selector,IOExternal
   IOLockUnlock(limaLock);
   return err==MALI_OK?kIOReturnSuccess:kIOReturnIOError;
  }
+ case SC03E_MALI_CMD_MAP_IOSURF: {
+  /* Disabled on SC-03E: iOS 7 apps (e.g. VoiceMemos) create >8 IOSurfaces;
+   * LRU eviction of an active 0x80000000 ZC VA triggers a PP MMU fault/stall.
+   * Return 0 cleanly so apps use their dedicated 20 MiB Mali pool BOs safely. */
+  if(!a->scalarOutput || a->scalarOutputCount<1)
+   return kIOReturnBadArgument;
+  a->scalarOutput[0]=0ULL;
+  a->scalarOutputCount=1;
+  return kIOReturnSuccess;
+ }
  case SC03E_MALI_CMD_WAIT_SEQ: {
   if(!a->scalarInput || a->scalarInputCount<1)return kIOReturnBadArgument;
   uint32_t target=(uint32_t)a->scalarInput[0];
@@ -1508,15 +1554,22 @@ IOReturn IOS7I9100Mali::limaExternalMethod(void *uc,uint32_t selector,IOExternal
    IOLockUnlock(limaLock);return kIOReturnBadArgument;
   }
   int slot=-1;
-  for(unsigned i=0;i<8U;i++){
+  uint32_t oldest_use=0xffffffffU;
+  int oldest_slot=0;
+  for(unsigned i=0;i<SC03E_LIMA_DIRECT_FB_SLOTS;i++){
    if(limaDirectFb[i].surface_id==sid){slot=(int)i;break;}
    if(!limaDirectFb[i].surface_id && slot<0)slot=(int)i;
+   if(limaDirectFb[i].last_used<oldest_use){
+    oldest_use=limaDirectFb[i].last_used;
+    oldest_slot=(int)i;
+   }
   }
-  if(slot<0)slot=(int)(sid&7U);
+  if(slot<0)slot=oldest_slot;
   limaDirectFb[slot].surface_id=sid;
   limaDirectFb[slot].pa=direct_pa;
   limaDirectFb[slot].stride=stride;
   limaDirectFb[slot].seq=limaEnqSeq;
+  limaDirectFb[slot].last_used=++limaDirectFbUseSeq;
   IOLockUnlock(limaLock);
   if(a->scalarOutput && a->scalarOutputCount>=1){
    a->scalarOutput[0]=(uint64_t)direct_pa;a->scalarOutputCount=1;
@@ -1567,10 +1620,11 @@ void IOS7I9100Mali::limaClientClose(void *uc)
   if(limaClients[i].uc==uc){
    uint32_t pa=limaClients[i].pa,sz=limaClients[i].size;
    if(limaReady)(void)limaDrainIdleLocked();
-   for(unsigned k=0;k<8U;k++){
+   for(unsigned k=0;k<SC03E_LIMA_DIRECT_FB_SLOTS;k++){
     if(limaDirectFb[k].pa && limaDirectFb[k].pa>=pa && limaDirectFb[k].pa<pa+sz){
      limaDirectFb[k].surface_id=0;limaDirectFb[k].pa=0;
      limaDirectFb[k].stride=0;limaDirectFb[k].seq=0;
+     limaDirectFb[k].last_used=0;
      restore_fb=true;
     }
    }

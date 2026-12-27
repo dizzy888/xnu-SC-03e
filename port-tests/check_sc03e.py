@@ -222,12 +222,17 @@ int main(void) {
     assert(m.pmic[0xc0] == 50);          /* 1000 mA */
     assert((m.pmic[0xb9] & 0x3f) == 30); /* 1000 mA */
 
-    /* 4. Soft-regulation backs off input current by 100mA when CHGIN is WEAK */
+    /* 4. Soft-regulation backs off input current by 100mA when CHGIN is WEAK,
+     *    then steps back up to 1000mA after 6 consecutive GOOD polls. */
     m.pmic[0xb3] = 0x20; /* WEAK */
     m.pmic[0xb4] = 0x01;
     assert(i9100_power_poll(&s) == 0);
     assert(m.pmic[0xc0] == 45); /* 900 mA */
     assert(s.sc03e_soft_reg == 1 && s.sc03e_soft_reg_ma == 900);
+    m.pmic[0xb3] = 0x60; /* GOOD */
+    for (int g = 0; g < 6; g++) assert(i9100_power_poll(&s) == 0);
+    assert(m.pmic[0xc0] == 50); /* recovered to 1000 mA */
+    assert(s.sc03e_soft_reg == 0 && s.sc03e_soft_reg_ma == 0);
 
     /* 5. Over-temperature disables CHGR while keeping BUCK */
     m.fg[0x08] = 48 * 256; /* 48 C */

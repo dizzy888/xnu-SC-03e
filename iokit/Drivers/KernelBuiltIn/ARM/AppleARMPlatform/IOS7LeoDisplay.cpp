@@ -621,6 +621,15 @@ enum {
     IOS7LabSwapMetaCompleted = 9
 };
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern "C" {
+/* [0]=magic 'SWP1', [1]=ok, [2]=rejected, [3]=noop, [4]=extra_word_hits,
+ * [5]=last_extra_idx, [6]=last_extra_val, [7]=last_masks0, [8]=last_masks1,
+ * [9]=last_surf, [10]=last_tx, [11]=last_gpu_wait_us, [12]=last_present_us */
+volatile uint32_t sc03e_swap_diag[16] = { 0x53575031U };
+}
+#endif
+
 static bool ios7lab_fullframe_scanout_layout(const uint32_t *words, uint32_t surfaceID,
     uint32_t *metadataReason, uint32_t *metadataMismatch)
 {
@@ -640,6 +649,32 @@ static bool ios7lab_fullframe_scanout_layout(const uint32_t *words, uint32_t sur
         *metadataReason = IOS7LabSwapMetaMask;
         return false;
     }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* On SC-03E iOS 7.1.2, CARenderServer can leave stale/metadata values in
+     * disabled layer slots (e.g. words[33] after VoiceMemos/brightness/overlay
+     * transitions) while Layer 0 (masks=1,1) carries the valid full-frame
+     * 720x1280 composited surface. Rejecting those caused FIMD0 to freeze on
+     * surface=1 while Mali overwrote live scanout (icon flashing + half FPS). */
+    bool sc03eOk = (words[7] == surfaceID || words[8] == surfaceID || words[9] == surfaceID) &&
+                   words[53] == leoWidth && words[54] == leoHeight &&
+                   ((words[13] == leoWidth && words[14] == leoHeight) ||
+                    (words[13] == 0U && words[14] == 0U));
+    if (!sc03eOk) {
+        *metadataReason = IOS7LabSwapMetaLayout;
+        if (words[13] != leoWidth) *metadataMismatch = 13U;
+        else if (words[14] != leoHeight) *metadataMismatch = 14U;
+        else if (words[53] != leoWidth) *metadataMismatch = 53U;
+        else if (words[54] != leoHeight) *metadataMismatch = 54U;
+        else *metadataMismatch = 7U;
+        return false;
+    }
+    if (words[33] != 0U) {
+        sc03e_swap_diag[4]++;
+        sc03e_swap_diag[5] = 33U;
+        sc03e_swap_diag[6] = words[33];
+    }
+    return true;
+#else
     uint32_t expected[0x138 / 4];
     bzero(expected, sizeof(expected));
     memcpy(expected, words, 6 * sizeof(uint32_t)); /* Three original UInt64 timestamp pairs, not a synthetic physical-vblank event. */
@@ -659,6 +694,7 @@ static bool ios7lab_fullframe_scanout_layout(const uint32_t *words, uint32_t sur
             if (expected[i] != words[i]) { *metadataMismatch = i; break; }
     }
     return originalResult;
+#endif
 }
 
 static bool ios7lab_primary_ready(void)
@@ -712,10 +748,15 @@ static IOReturn ios7lab_present_owned_scanout(uint32_t id)
     {
         uint32_t directPa = 0, directStride = 0, directSeq = 0;
         if (sc03e_direct_scanout_lookup(id, &directPa, &directStride, &directSeq)) {
+            uint64_t tg0 = mach_absolute_time();
             if (directSeq)
                 sc03e_lima_wait_seq_global(directSeq);
+            uint64_t tg1 = mach_absolute_time();
             unsigned long long zcCompleted = 0;
             if (ios7i9100_display_present_phys(directPa, 3686400U, directStride, 0x42475241U, &zcCompleted)) {
+                uint64_t tg2 = mach_absolute_time();
+                sc03e_swap_diag[11] = (uint32_t)((tg1 - tg0) / 1000ULL);
+                sc03e_swap_diag[12] = (uint32_t)((tg2 - tg1) / 1000ULL);
                 IOLockLock(primaryLock);
                 uint32_t previous = activeScanoutSurfaceID;
                 activeScanoutSurfaceID = id;
@@ -915,6 +956,7 @@ static void ios7lab_release_offscreen_ref(uint32_t id)
     IOMemoryMap *kernelPixels = 0;
     IOMemoryMap *kernelControl = 0;
     bool preparedUserBuffer = false;
+    bool destroyed = false;
     IODirection userBufferDirection = kIODirectionInOut;
     IOLockLock(primaryLock);
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
@@ -930,10 +972,16 @@ static void ios7lab_release_offscreen_ref(uint32_t id)
             userBufferDirection = surface->userBufferDirection ? surface->userBufferDirection : kIODirectionInOut;
             if (!surface->scanoutPhysical) offscreenHeapBytes -= surface->chargedBytes;
             bzero(surface, sizeof(*surface));
+            destroyed = true;
         }
         break;
     }
     IOLockUnlock(primaryLock);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (destroyed) sc03e_direct_scanout_invalidate(id);
+#else
+    (void)destroyed;
+#endif
     if (kernelPixels) kernelPixels->release();
     if (kernelControl) kernelControl->release();
     if (pixels) {
@@ -1039,6 +1087,7 @@ void IOS7LabSurfaceClient::releaseOffscreen(unsigned index)
     IOMemoryMap *kernelPixels = 0;
     IOMemoryMap *kernelControl = 0;
     bool preparedUserBuffer = false;
+    bool destroyed = false;
     IODirection userBufferDirection = kIODirectionInOut;
     IOLockLock(primaryLock);
     for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
@@ -1054,10 +1103,16 @@ void IOS7LabSurfaceClient::releaseOffscreen(unsigned index)
             userBufferDirection = surface->userBufferDirection ? surface->userBufferDirection : kIODirectionInOut;
             if (!surface->scanoutPhysical) offscreenHeapBytes -= surface->chargedBytes;
             bzero(surface, sizeof(*surface));
+            destroyed = true;
         }
         break;
     }
     IOLockUnlock(primaryLock);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (destroyed) sc03e_direct_scanout_invalidate(id);
+#else
+    (void)destroyed;
+#endif
     if (kernelPixels) kernelPixels->release();
     if (kernelControl) kernelControl->release();
     if (pixels) {
@@ -1649,6 +1704,10 @@ public:
         IOMemoryDescriptor **memory);
     virtual IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
         IOExternalMethodDispatch *dispatch = 0, OSObject *target = 0, void *reference = 0);
+    virtual IOReturn setProperties(OSObject *properties) {
+        IOService *p = getProvider();
+        return p ? p->setProperties(properties) : kIOReturnSuccess;
+    }
 };
 
 class IOMobileFramebuffer : public IOService {
@@ -1661,11 +1720,94 @@ public:
 /* Original CreateDisplayList uses IOServiceMatching("AppleCLCD") first. */
 class AppleCLCD : public IOMobileFramebuffer {
     OSDeclareDefaultStructors(AppleCLCD);
+public:
+    virtual IOReturn setProperties(OSObject *properties);
 };
 
 OSDefineMetaClassAndStructors(IOS7LabFramebufferClient, IOUserClient);
 OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
 OSDefineMetaClassAndStructors(AppleCLCD, IOMobileFramebuffer);
+
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern "C" {
+void sc03e_display_set_brightness(uint32_t level_0_255);
+extern volatile uint32_t sc03e_brightness_diag[8];
+}
+static bool sc03e_extract_brightness(OSObject *obj, uint32_t *out_level, uint32_t *out_raw)
+{
+    if (!obj) return false;
+    if (OSNumber *num = OSDynamicCast(OSNumber, obj)) {
+        uint64_t v = num->unsigned64BitValue();
+        *out_raw = (uint32_t)v;
+        if (v <= 255ULL) {
+            *out_level = (uint32_t)v;
+        } else if (v <= 0x10000ULL) {
+            /* 16.16 fixed-point [0.0..1.0] */
+            *out_level = (uint32_t)((v * 255ULL + 0x8000ULL) >> 16);
+        } else {
+            *out_level = 255U;
+        }
+        return true;
+    }
+    if (OSDictionary *d = OSDynamicCast(OSDictionary, obj)) {
+        if (OSObject *v = d->getObject("value"))
+            return sc03e_extract_brightness(v, out_level, out_raw);
+    }
+    return false;
+}
+#endif
+
+IOReturn AppleCLCD::setProperties(OSObject *properties)
+{
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
+    if (!dict)
+        return kIOReturnSuccess;
+    uint32_t level = 255U, raw = 255U;
+    bool found = false;
+    const char *hitKey = 0;
+    static const char *const keys[] = { "brightness", "backlight-level", "DisplayBrightness" };
+    for (unsigned i = 0; i < 3 && !found; i++) {
+        if (OSObject *val = dict->getObject(keys[i])) {
+            if (sc03e_extract_brightness(val, &level, &raw)) {
+                found = true;
+                hitKey = keys[i];
+            }
+        }
+    }
+    if (!found) {
+        if (OSDictionary *dp = OSDynamicCast(OSDictionary, dict->getObject("IODisplayParameters"))) {
+            if (OSObject *val = dp->getObject("brightness")) {
+                if (sc03e_extract_brightness(val, &level, &raw)) {
+                    found = true;
+                    hitKey = "IODisplayParameters.brightness";
+                }
+            }
+        }
+    }
+    sc03e_brightness_diag[4]++;
+    if (found) {
+        sc03e_brightness_diag[6] = raw;
+        sc03e_display_set_brightness(level);
+        static unsigned logN = 0;
+        if (logN++ < 16U)
+            IOLog("SC03E CLCD brightness key=%s raw=%u -> %u/255\n", hitKey, raw, level);
+    } else {
+        static unsigned missN = 0;
+        if (missN++ < 8U) {
+            OSCollectionIterator *it = OSCollectionIterator::withCollection(dict);
+            if (it) {
+                if (OSSymbol *k = OSDynamicCast(OSSymbol, it->getNextObject()))
+                    IOLog("SC03E CLCD setProperties unhandled key=%s\n", k->getCStringNoCopy());
+                it->release();
+            }
+        }
+    }
+    return kIOReturnSuccess;
+#else
+    return IOService::setProperties(properties);
+#endif
+}
 
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
 /* One physical panel has one power domain. All its client configuration,
@@ -1795,7 +1937,9 @@ IOReturn IOS7LabFramebufferClient::applyVsyncTimer(bool enabled,uint64_t generat
         uint64_t now=mach_absolute_time();
         AbsoluteTime intervalTime;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-        clock_interval_to_absolutetime_interval(leoWidth==360U?16667U:33333U,NSEC_PER_USEC,&intervalTime);
+        /* SC-03E uses Mali-400 MP4 (440 MHz) + zero-copy FIMD0 direct scanout on single-core CPU0:
+         * pace at steady 40 Hz (25 ms) so frames hit consistent 35-40 FPS without CPU0/GPU backlog. */
+        clock_interval_to_absolutetime_interval(25000U,NSEC_PER_USEC,&intervalTime);
 #else
         clock_interval_to_absolutetime_interval(16667,NSEC_PER_USEC,&intervalTime);
 #endif
@@ -1810,6 +1954,14 @@ IOReturn IOS7LabFramebufferClient::applyVsyncTimer(bool enabled,uint64_t generat
                 vsyncNextDeadline+=missed*period;
             }
         }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        /* On single-core CPU0, never schedule the next VSYNC < 6 ms away after a
+         * heavy blur/compositing frame so SpringBoard (pri=31) and 125 Hz touch/key
+         * HID workloops never starve, while normal frames stay locked to 40 Hz. */
+        uint64_t minGap = period / 4ULL;
+        if (vsyncNextDeadline < now + minGap)
+            vsyncNextDeadline = now + minGap;
+#endif
         AbsoluteTime deadline={0};
         bcopy(&vsyncNextDeadline,&deadline,sizeof(deadline));
         result=vsyncTimer->wakeAtTime(deadline);
@@ -1959,7 +2111,7 @@ void IOS7LabFramebufferClient::emitVsyncGated(IOTimerEventSource *sender)
     uint64_t now = mach_absolute_time();
     AbsoluteTime intervalTime;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    clock_interval_to_absolutetime_interval(leoWidth==360U?16667U:33333U, NSEC_PER_USEC, &intervalTime);
+    clock_interval_to_absolutetime_interval(leoWidth==360U?16667U:25000U, NSEC_PER_USEC, &intervalTime);
 #else
     clock_interval_to_absolutetime_interval(16667, NSEC_PER_USEC, &intervalTime);
 #endif
@@ -2312,18 +2464,31 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
             }
         } else {
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-            if (surface == 0 &&
-                ((words[67] == 1U && (words[68] == 1U || words[68] == 0U)) ||
-                 (words[67] == 0x80000007U && words[68] == 0x80000007U)) &&
-                words[13] == 0 && words[14] == 0 &&
-                words[53] == 0 && words[54] == 0) {
+            if (surface == 0) {
+                for (unsigned layer = 1U; layer < 4U; ++layer) {
+                    if ((words[67] & (1U << layer)) && words[7U + layer] != 0U) {
+                        surface = words[7U + layer];
+                        note->surface = surface;
+                        break;
+                    }
+                }
+            }
+            sc03e_swap_diag[7] = words[67];
+            sc03e_swap_diag[8] = words[68];
+            sc03e_swap_diag[9] = surface;
+            sc03e_swap_diag[10] = transaction;
+            if (surface == 0 && ((words[67] & ~0x8000000fU) == 0U)) {
                 ios6NoopCommit = true;
+                sc03e_swap_diag[3]++;
             } else
 #endif
             originalLayout = ios7lab_fullframe_scanout_layout(words, surface,
                 &metadataReason, &metadataMismatch);
         }
         if (!originalLayout || !ios7lab_primary_ready()) {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+            sc03e_swap_diag[2]++;
+#endif
             if (originalLayout) metadataReason = IOS7LabSwapMetaPrimaryReady;
             note->reason=metadataReason;note->mismatch=metadataMismatch;
             static unsigned int rejected;
@@ -2364,6 +2529,9 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
         completion->surface = surface;
         completion->completed = true; /* CPUconversion + new realMDP31 DMA_P_DONE, not physicalVSYNC. */
         IOLockUnlock(transactionLock);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        sc03e_swap_diag[1]++;
+#endif
         static unsigned int presented;
         if (presented++ < 24)
             IOLog("IOS7LAB framebuffer presented transaction=%u surface=%u actualCPU-conversion-MDP31-DMA-done %s\n",
@@ -2478,10 +2646,30 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
     /* Input-bearing selectors MUST precede the scalar-input gate below —
      * every call CA ran on the RGBOUT stub (which accepted all) should also
      * succeed on the real provider. */
-    /* 0x11 SetGammaTable: 0xC00 struct-in, accept and ignore (linear panel). */
+    /* 0x11 SetGammaTable: 0xC00 struct-in (256*3 IEEE-754 float ramp).
+     * On SC-03E, if backboardd fades/dims via gamma scale without having called
+     * AppleCLCD::setProperties, decode the peak float [0..1] in integer math. */
     if (selector == 17 && args->structureInput &&
-        args->structureInputSize == 0xC00)
+        args->structureInputSize == 0xC00) {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        const uint32_t *tbl = (const uint32_t *)args->structureInput;
+        uint32_t fbits = tbl[255 * 3];
+        sc03e_brightness_diag[5]++;
+        if (sc03e_brightness_diag[4] == 0U && !(fbits & 0x80000000U)) {
+            uint32_t exp = (fbits >> 23) & 0xffU;
+            uint32_t level = 255U;
+            if (exp < 119U) {
+                level = 0U;
+            } else if (exp < 127U) {
+                uint32_t mant = (1U << 23) | (fbits & 0x7fffffU);
+                uint32_t shift = 127U - exp;
+                level = (uint32_t)(((uint64_t)mant * 255ULL) >> (23U + shift));
+            }
+            sc03e_display_set_brightness(level);
+        }
+#endif
         return kIOReturnSuccess;
+    }
     /* Scalar setters from the QuartzCore display-config sequence:
      * 0x01 SwapSurface(2), 0x02 SwapSetTimestamp(2), 0x0C(1),
      * 0x0F(2in/1out), 0x13 SetWhiteOnBlackMode(1), 0x15(2),
@@ -2934,9 +3122,11 @@ public:
     virtual IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
         IOExternalMethodDispatch *dispatch = 0, OSObject *target = 0, void *reference = 0)
     {
-        IOLog("I9AKSC method=%u si=%u so=%u sti=%u sto=%u\n", selector,
-            args ? args->scalarInputCount : 0, args ? args->scalarOutputCount : 0,
-            args ? args->structureInputSize : 0, args ? args->structureOutputSize : 0);
+        static unsigned aksLogs = 0;
+        if (aksLogs++ < 8U)
+            IOLog("I9AKSC method=%u si=%u so=%u sti=%u sto=%u\n", selector,
+                args ? args->scalarInputCount : 0, args ? args->scalarOutputCount : 0,
+                args ? args->structureInputSize : 0, args ? args->structureOutputSize : 0);
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
         int stateDevelopment=0;
         PE_parse_boot_argn("i9100aksdev",&stateDevelopment,sizeof(stateDevelopment));
@@ -3310,8 +3500,16 @@ void ios7leo_register_display(IOService *platform)
         }
         /* /chosen software-behavior also withheld — wrong content is worse
          * than absent (see above). */
-        /* Backlight-bring-up queries observed on AppleCLCD. */
+        /* Backlight-bring-up queries observed on AppleCLCD.
+         * On SC-03E (iOS 7.1.2 IOKitUser-920.10.34 __IOHIDDisplayCreate), setting
+         * new-backlight-architecture=true without backlight-marketing-table aborts
+         * IOHIDDisplayCreate (returns NULL), disabling brightness control and wake fades.
+         * Classic architecture (false) uses IODisplayParameters.brightness directly! */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        display->setProperty("new-backlight-architecture", kOSBooleanFalse);
+#else
         display->setProperty("new-backlight-architecture", kOSBooleanTrue);
+#endif
         display->setProperty("use-AAP", kOSBooleanFalse);
     }
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)

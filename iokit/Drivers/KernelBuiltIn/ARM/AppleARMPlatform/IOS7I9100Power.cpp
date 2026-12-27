@@ -424,7 +424,7 @@ bool IOS7I9100Power::start(IOService *provider)
     clock_get_system_microtime(&ds,&du);
     dvfsLastWallNs=(uint64_t)ds*1000000000ULL+(uint64_t)du*1000ULL;
     dvfsLastIdleTicks=(uint64_t)i9100_idle_wait_diag[3] | ((uint64_t)i9100_idle_wait_diag[4]<<32);
-    (void)dvfsTimer->setTimeoutMS(2000);
+    (void)dvfsTimer->setTimeoutMS(400);
    }
   }
   IOLog("SC03E CPUFREQ probe ok=%d/%d BUCK2CTRL1=%02x BUCK2DVS1=%02x (%umV) cur=%uMHz dvfs=%u\n",
@@ -590,11 +590,11 @@ void IOS7I9100Power::dvfsStep(void)
  i9100_sc03e_cpufreq_diag.last_busy_pct=busy_pct;
  uint32_t cur_mhz=i9100_sc03e_cpufreq_diag.cur_mhz?i9100_sc03e_cpufreq_diag.cur_mhz:800U;
  uint32_t next_mhz=i9100_sc03e_cpufreq_pick_mhz(busy_pct,cur_mhz);
- /* Scale up immediately; require 2 consecutive idle windows before scaling down
-  * to avoid I2C/APLL thrashing on brief pauses. */
+ /* Scale up immediately; require 5 consecutive idle windows (~2 s at 400 ms)
+  * before scaling down to avoid I2C/APLL thrashing on brief pauses. */
  if(next_mhz<cur_mhz){
   dvfsDownStreak++;
-  if(dvfsDownStreak<2U)return;
+  if(dvfsDownStreak<5U)return;
  }
  dvfsDownStreak=0U;
  if(next_mhz!=cur_mhz){
@@ -613,7 +613,7 @@ void IOS7I9100Power::dvfsTick(OSObject *owner,IOTimerEventSource *t)
  IOS7I9100Power *s=OSDynamicCast(IOS7I9100Power,owner);
  if(!s || s->supervisionStopped || !s->dvfsEnabled)return;
  s->dvfsStep();
- (void)t->setTimeoutMS(2000);
+ (void)t->setTimeoutMS(400);
 }
 #endif
 IOReturn IOS7I9100Power::stopShared(OSObject *owner,void *,void *,void *,void *)

@@ -564,6 +564,7 @@ static void i9100_render_boundary_record(const char *stage,int id,
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
 extern volatile uint32_t i9100_respawn_guard_diag[16];
 static ipc_port_t sc03e_dead_launchd_ports[8];
+static uint64_t sc03e_dead_launchd_last_drop[8];
 
 static int
 sc03e_is_dead_launchd_port(ipc_port_t port)
@@ -585,9 +586,30 @@ sc03e_mark_dead_launchd_port(ipc_port_t port)
     for (int i = 0; i < 8; i++) {
         if (sc03e_dead_launchd_ports[i] == IP_NULL) {
             sc03e_dead_launchd_ports[i] = port;
+            sc03e_dead_launchd_last_drop[i] = 0ULL;
             return;
         }
     }
+}
+
+/* Rate-limit SpringBoard libxpc reconnect storms on dead launchd ports:
+ * first drop proceeds immediately (0 ms), repeated drops within 500 ms
+ * back off 250 ms so a dead hardware daemon never pegs CPU0 at 100%. */
+static int
+sc03e_dead_port_should_backoff(ipc_port_t port)
+{
+    if (!IP_VALID(port))
+        return 0;
+    uint64_t now = mach_absolute_time();
+    for (int i = 0; i < 8; i++) {
+        if (sc03e_dead_launchd_ports[i] == port) {
+            uint64_t prev = sc03e_dead_launchd_last_drop[i];
+            sc03e_dead_launchd_last_drop[i] = now;
+            /* 24 MHz MCT ticks: 500 ms = 12,000,000 ticks */
+            return (prev != 0ULL && now >= prev && (now - prev) < 12000000ULL) ? 1 : 0;
+        }
+    }
+    return 0;
 }
 
 static int
@@ -1506,6 +1528,7 @@ mach_msg_overwrite_trap(
          * dead launchd port so subsequent 'w00t' handshakes never fill
          * qlimit=5 and libxpc unblocks immediately via DEAD_NAME/SEND_ONCE. */
         int sc03e_fail_xpc_dest = 0;
+        ipc_port_t sc03e_fail_root = IP_NULL;
         {
             uint32_t mid = (uint32_t)kmsg->ikm_header->msgh_id;
             int known_throttled =
@@ -1534,8 +1557,13 @@ mach_msg_overwrite_trap(
                                         if (sc03e_is_dead_launchd_port(root_port) && msgcnt >= 1) {
                                             sc03e_fail_xpc_dest = 1;
                                         } else {
+                                            /* On single-core Exynos 4412, healthy on-demand daemons
+                                             * (medialibraryd, calaccessd, remindd) can take 3-5s to
+                                             * spawn during boot; wait up to 6s before branding a
+                                             * launchd service port dead so SpringBoard's NSXPCConnection
+                                             * (ML3DatabaseValidationClient) is never falsely dropped. */
                                             int still_stuck = 1;
-                                            for (int tries = 0; tries < 40; tries++) {
+                                            for (int tries = 0; tries < 120; tries++) {
                                                 assert_wait_timeout((event_t)&i9100_respawn_guard_diag,
                                                     THREAD_UNINT, 50, 1000 * NSEC_PER_USEC);
                                                 thread_block(THREAD_CONTINUE_NULL);
@@ -1554,7 +1582,7 @@ mach_msg_overwrite_trap(
                                             sc03e_fail_xpc_dest = 1;
                                         } else if (msgcnt >= 3) {
                                             int still_full = 1;
-                                            for (int tries = 0; tries < 20; tries++) {
+                                            for (int tries = 0; tries < 60; tries++) {
                                                 assert_wait_timeout((event_t)&i9100_respawn_guard_diag,
                                                     THREAD_UNINT, 50, 1000 * NSEC_PER_USEC);
                                                 thread_block(THREAD_CONTINUE_NULL);
@@ -1569,6 +1597,8 @@ mach_msg_overwrite_trap(
                                             }
                                         }
                                     }
+                                    if (sc03e_fail_xpc_dest)
+                                        sc03e_fail_root = root_port;
                                 }
                             }
                         } else if (known_throttled || in_transit || msgcnt >= 2) {
@@ -1591,6 +1621,11 @@ mach_msg_overwrite_trap(
             if (sc03e_xpc_drops++ < 24)
                 printf("SC03E XPC-DROP pid=%d id=%x -> ipc_kmsg_destroy\n",
                     proc_selfpid(), (unsigned)kmsg->ikm_header->msgh_id);
+            if (sc03e_dead_port_should_backoff(sc03e_fail_root)) {
+                assert_wait_timeout((event_t)&i9100_respawn_guard_diag,
+                    THREAD_UNINT, 250, 1000 * NSEC_PER_USEC);
+                thread_block(THREAD_CONTINUE_NULL);
+            }
             ipc_kmsg_destroy(kmsg);
             mr = MACH_MSG_SUCCESS;
         } else

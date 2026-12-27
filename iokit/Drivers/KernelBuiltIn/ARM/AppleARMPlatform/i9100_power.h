@@ -39,6 +39,7 @@ struct i9100_power_state {
  int avg_current_ma;
  unsigned sc03e_soft_reg;
  unsigned sc03e_soft_reg_ma;
+ unsigned sc03e_soft_reg_good;
  unsigned sc03e_last_cable;
  unsigned sc03e_cv_reg;
 #endif

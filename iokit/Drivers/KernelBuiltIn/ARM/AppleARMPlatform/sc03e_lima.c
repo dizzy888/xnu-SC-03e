@@ -85,10 +85,10 @@ static int sc03e_g3d_clock_on(const struct mali_env *e)
 				parent = (uint32_t)hz;
 		}
 	}
-	/* Target <= 300 MHz from MPLL (e.g., 880/3 = 293 MHz at stock 1.000V BUCK4) */
-	unsigned div = (parent + 299999999u) / 300000000u;
+	/* Target <= 440 MHz from MPLL (880/2 = 440 MHz at stock 1.025V BUCK4) */
+	unsigned div = (parent + 439999999u) / 440000000u;
 	if (!div || div > 16u)
-		div = 4u;
+		div = 3u;
 
 	wr(e->cmu + CMU_GATE_BLOCK, rd(e->cmu + CMU_GATE_BLOCK) | (1u << 3));
 	wr(e->cmu + CMU_GATE_IP_G3D, rd(e->cmu + CMU_GATE_IP_G3D) & ~1u);
@@ -232,14 +232,14 @@ int sc03e_mali_init(const struct mali_env *e)
 	uintptr_t g = e->gpu;
 	int err;
 
-	/* Power up MAX77686 BUCK4 (vdd_g3d) to 1.000V (0x20) if callbacks supplied */
+	/* Power up MAX77686 BUCK4 (vdd_g3d) to 1.075V (0x26, Exynos 4412 440 MHz OPP) */
 	if (e->pmic_read && e->pmic_write) {
 		uint8_t ctrl = 0, volt = 0;
 		if (!e->pmic_read(e->pmic_cookie, 0x26u, &ctrl) ||
 		    !e->pmic_read(e->pmic_cookie, 0x28u, &volt))
 			return MALI_ERR_POWER;
-		if (volt < 0x20u || volt > 0x30u) {
-			if (!e->pmic_write(e->pmic_cookie, 0x28u, 0x20u))
+		if (volt < 0x26u || volt > 0x30u) {
+			if (!e->pmic_write(e->pmic_cookie, 0x28u, 0x26u))
 				return MALI_ERR_POWER;
 		}
 		if ((ctrl & 0x30u) != 0x30u) {
