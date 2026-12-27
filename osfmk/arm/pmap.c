@@ -557,8 +557,50 @@ char *pv_hash_lock_table;
  * Locking protocols
  */
 
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100) && defined(__arm__)
+static inline void i9100_pmap_word_lock(uint32_t idx, void *table)
+{
+    if (!table)
+        return;
+    volatile uint32_t *slot = ((volatile uint32_t *)table) + idx;
+    uint32_t tmp, one = 1U;
+    __asm__ __volatile__(
+        "1: ldrex %0, [%1]\n\t"
+        "   cmp   %0, #0\n\t"
+        "   beq   2f\n\t"
+        "   wfe\n\t"
+        "   b     1b\n\t"
+        "2: strex %0, %2, [%1]\n\t"
+        "   cmp   %0, #0\n\t"
+        "   bne   1b\n\t"
+        "   dmb   ish\n\t"
+        : "=&r"(tmp)
+        : "r"(slot), "r"(one)
+        : "memory", "cc");
+}
+
+static inline void i9100_pmap_word_unlock(uint32_t idx, void *table)
+{
+    if (!table)
+        return;
+    volatile uint32_t *slot = ((volatile uint32_t *)table) + idx;
+    uint32_t zero = 0U;
+    __asm__ __volatile__(
+        "dmb ish\n\t"
+        "str %0, [%1]\n\t"
+        "dsb ishst\n\t"
+        "sev\n\t"
+        :
+        : "r"(zero), "r"(slot)
+        : "memory");
+}
+
+#define bit_lock(idx, l)    i9100_pmap_word_lock((uint32_t)(idx), (l))
+#define bit_unlock(idx, l)  i9100_pmap_word_unlock((uint32_t)(idx), (l))
+#else
 #define bit_lock(pai, l)    //lck_spin_lock((uint32_t*)(l) + pai);
 #define bit_unlock(pai, l)  //lck_spin_unlock((uint32_t*)(l) + pai);
+#endif
 
 #define lock_pvh_pai(pai)       bit_lock(pai - atop(gPhysBase), (void *)pv_lock_table)
 #define unlock_pvh_pai(pai)     bit_unlock(pai - atop(gPhysBase), (void *)pv_lock_table)
@@ -1906,6 +1948,10 @@ retry:
     }
     if(old&2U){
         oldpn=(old&L2_ADDR_MASK)>>PAGE_SHIFT;managed=pmap_valid_page(oldpn);if(managed)LOCK_PVH(oldpn);
+        if(*pte!=old){
+            if(managed)UNLOCK_PVH(oldpn);
+            PMAP_UNLOCK(map);goto retry;
+        }
         entry=leo_mapping_find(map,va,oldpn);
         if(oldpn==pn&&entry){
             leo_mapping_wire(entry,wired);if(managed)leo_physical_wire_refresh(oldpn);
@@ -1954,7 +2000,9 @@ retry:
         map,(unsigned)va,(unsigned)wired,pte,(unsigned)value,__builtin_return_address(0));
     pn=(value&L2_ADDR_MASK)>>PAGE_SHIFT;
     if(!pmap_initialized){if(map!=kernel_pmap||!leo_boot_match(va,pn))panic("pmap preinit wiring provenance missing");PMAP_UNLOCK(map);return;}
-    managed=pmap_valid_page(pn);if(managed)LOCK_PVH(pn);entry=leo_mapping_find(map,va,pn);
+    managed=pmap_valid_page(pn);if(managed)LOCK_PVH(pn);
+    if(*pte!=value){if(managed)UNLOCK_PVH(pn);PMAP_UNLOCK(map);goto retry;}
+    entry=leo_mapping_find(map,va,pn);
     if(!entry){
         if(map!=kernel_pmap||!leo_boot_match(va,pn))panic("pmap_change_wiring tracked PV missing");
         entry=leo_mapping_add(map,va,pn,&spare);
@@ -1970,17 +2018,21 @@ static void leo_remove_range(pmap_t map,vm_map_offset_t start,pt_entry_t *first,
     pt_entry_t *p;vm_map_offset_t va;ppnum_t pn;boolean_t managed;
     assert(!sect);if((vm_offset_t)last-(vm_offset_t)first>L2_SIZE)panic("pmap_remove_range exceeds256 entries");
     for(p=first,va=start;p<last;p++,va+=PAGE_SIZE){
-        if(!*p)continue;if(!(*p&2U))panic("pmap_remove_range unsupported PTE");pn=(*p&L2_ADDR_MASK)>>PAGE_SHIFT;
+        pt_entry_t cur=*p;
+        if(!cur)continue;if(!(cur&2U))panic("pmap_remove_range unsupported PTE");pn=(cur&L2_ADDR_MASK)>>PAGE_SHIFT;
         if(!pmap_initialized){if(map!=kernel_pmap||!leo_boot_forget(va,pn))panic("pmap bootstrap removal provenance missing");*p=0;
 #if BOARD_CONFIG_EXYNOS4210_I9100
         pte_sync(p);
 #endif
 continue;}
-        managed=pmap_valid_page(pn);if(managed)LOCK_PVH(pn);(void)leo_mapping_remove(map,va,pn,p);*p=0;
+        managed=pmap_valid_page(pn);if(managed)LOCK_PVH(pn);
+        if(*p==cur){
+            (void)leo_mapping_remove(map,va,pn,p);*p=0;
 #if BOARD_CONFIG_EXYNOS4210_I9100
-        pte_sync(p);
+            pte_sync(p);
 #endif
-if(managed)UNLOCK_PVH(pn);
+        }
+        if(managed)UNLOCK_PVH(pn);
     }
     pmap_flush_tlbs(map,start,va);
 }
@@ -4822,11 +4874,18 @@ void pmap_protect(pmap_t map, vm_map_offset_t sva, vm_map_offset_t eva, vm_prot_
                 if (*spte & ARM_PTE_DESCRIPTOR_4K) {
                     assert(*spte & ARM_PTE_DESCRIPTOR_4K);
 #if BOARD_CONFIG_EXYNOS4210_I9100
-                    ppnum_t pn = (*spte & L2_ADDR_MASK) >> PAGE_SHIFT;
-                    if (pmap_valid_page(pn)) {
+                    pt_entry_t cur_pte = *spte;
+                    ppnum_t pn = (cur_pte & L2_ADDR_MASK) >> PAGE_SHIFT;
+                    boolean_t pvh_locked = pmap_valid_page(pn);
+                    if (pvh_locked) {
                         LOCK_PVH(pn);
+                        if (!(*spte & ARM_PTE_DESCRIPTOR_4K) ||
+                            (((*spte & L2_ADDR_MASK) >> PAGE_SHIFT) != pn)) {
+                            UNLOCK_PVH(pn);
+                            spte++;
+                            continue;
+                        }
                         i9100_refmod_preserve(pn, *spte);
-                        UNLOCK_PVH(pn);
                     }
 #endif
 
@@ -4850,6 +4909,8 @@ void pmap_protect(pmap_t map, vm_map_offset_t sva, vm_map_offset_t eva, vm_prot_
                     if ((prot & VM_PROT_EXECUTE) &&
                         i9100_cache_policy(*spte & L2_ADDR_MASK, 0))
                         i9100_sync_executable((*spte & L2_ADDR_MASK) >> PAGE_SHIFT);
+                    if (pvh_locked)
+                        UNLOCK_PVH(pn);
 #endif
                     num_found++;
                 }
