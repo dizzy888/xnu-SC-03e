@@ -268,6 +268,16 @@ static volatile unsigned int i9100_zc_quarantined;
 static volatile unsigned int i9100_zc_presents;
 static volatile unsigned int i9100_zc_fallbacks;
 static volatile unsigned int i9100_zc_timeouts;
+static volatile uint32_t sc03e_fimd_spinlock;
+static inline void sc03e_fimd_lock(void)
+{
+ while (__sync_lock_test_and_set(&sc03e_fimd_spinlock, 1U))
+  __asm__ volatile("yield" ::: "memory");
+}
+static inline void sc03e_fimd_unlock(void)
+{
+ __sync_lock_release(&sc03e_fimd_spinlock);
+}
 
 static void i9100_fimd_program_win0_unlocked(uint32_t phys_addr, uint32_t stride)
 {
@@ -301,7 +311,9 @@ static void i9100_fimd_restore_fb_locked(void)
  if (!i9100_fimd_map || !i9100_fb_physical) return;
  if (i9100_scanout_pa == i9100_fb_physical && i9100_scanout_stride == I9100_PANEL_ROW) return;
  boolean_t irq = ml_set_interrupts_enabled(FALSE);
+ sc03e_fimd_lock();
  i9100_fimd_program_win0_unlocked(i9100_fb_physical, I9100_PANEL_ROW);
+ sc03e_fimd_unlock();
  ml_set_interrupts_enabled(irq);
 }
 static volatile unsigned int i9100_graphics_owner, i9100_fatal_active;
@@ -1183,10 +1195,12 @@ void sc03e_display_set_brightness(uint32_t level_0_255)
 {
     if (level_0_255 > 255U) level_0_255 = 255U;
     boolean_t irq = ml_set_interrupts_enabled(FALSE);
+    sc03e_fimd_lock();
     sc03e_brightness_level = level_0_255;
     sc03e_brightness_diag[1] = level_0_255;
     sc03e_brightness_diag[3]++;
     sc03e_fimd_apply_brightness_unlocked(sc03e_brightness_level, sc03e_display_blanked);
+    sc03e_fimd_unlock();
     ml_set_interrupts_enabled(irq);
 }
 
@@ -1205,8 +1219,10 @@ void sc03e_display_power_hook(uint32_t st)
 {
     if (st == 0U) {
         boolean_t irq = ml_set_interrupts_enabled(FALSE);
+        sc03e_fimd_lock();
         sc03e_display_blanked = 1;
         sc03e_fimd_apply_brightness_unlocked(sc03e_brightness_level, 1);
+        sc03e_fimd_unlock();
         ml_set_interrupts_enabled(irq);
         i9100_fimd_restore_fb_locked();
         sc03e_blank_fb_black();
@@ -1218,8 +1234,10 @@ void sc03e_display_power_hook(uint32_t st)
             sc03e_fb_shadow_valid = 0;
         }
         boolean_t irq = ml_set_interrupts_enabled(FALSE);
+        sc03e_fimd_lock();
         sc03e_display_blanked = 0;
         sc03e_fimd_apply_brightness_unlocked(sc03e_brightness_level, 0);
+        sc03e_fimd_unlock();
         ml_set_interrupts_enabled(irq);
     }
 }
@@ -1507,7 +1525,7 @@ int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
     if (fmt != 0x42475241U) return 0;
     if (stride != I9100_PANEL_ROW || bytes < I9100_PANEL_BYTES) return 0;
     if ((phys_addr & 0xfffU) != 0U) return 0;
-    if (phys_addr < 0x71400000U || (uint64_t)phys_addr + I9100_PANEL_BYTES > 0x7EC00000ULL) return 0;
+    if (phys_addr < 0x90400000U || (uint64_t)phys_addr + I9100_PANEL_BYTES > 0x9DC00000ULL) return 0;
 
     uint64_t began = I9100_get_timebase();
     (void)sc03e_ensure_zc_va(phys_addr);
@@ -1515,10 +1533,12 @@ int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
     int changed = (i9100_scanout_pa != phys_addr || i9100_scanout_stride != stride);
     if (changed) {
         boolean_t irq = ml_set_interrupts_enabled(FALSE);
+        sc03e_fimd_lock();
         i9100_fimd_program_win0_unlocked(phys_addr, stride);
         *(volatile unsigned int *)(i9100_fimd_map + 0x130U) = (1U << 15) | (1U << 12) | 1U;
         *(volatile unsigned int *)(i9100_fimd_map + 0x134U) = (1U << 1);
         __asm__ volatile("dsb sy" ::: "memory");
+        sc03e_fimd_unlock();
         ml_set_interrupts_enabled(irq);
         sc03e_fps_diag[3]++;
     } else {

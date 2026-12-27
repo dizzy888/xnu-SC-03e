@@ -315,7 +315,8 @@ j1_uda_pg_once(unsigned int pg)
 }
 #endif
 
-static int __abort_count = 0;
+#include <arm/mp.h>
+static volatile int __abort_count[MAX_CPUS];
 #if BOARD_CONFIG_EXYNOS4210_I9100
 #include <libkern/OSAtomic.h>
 /* Copy only the faulting UI thread's own frame links after IRQs are enabled.
@@ -516,12 +517,17 @@ void sleh_abort(void *context, int reason)
     }
 
     /*
-     * We do not want anything entering sleh_abort recursively.
+     * We do not want anything entering sleh_abort recursively on the same CPU.
+     * Index per-CPU (IRQs are masked until vm_fault) so CPU0 and CPU1 can
+     * service independent page faults concurrently under SMP.
      */
-    if (__abort_count != 0) {
+    int abort_cpu = cpu_number();
+    if (abort_cpu < 0 || abort_cpu >= MAX_CPUS)
+        abort_cpu = 0;
+    if (__abort_count[abort_cpu] != 0) {
         sleh_fatal_exception(arm_ctx, "sleh_abort: recursive abort");
     }
-    __abort_count++;
+    __abort_count[abort_cpu]++;
 
     /*
      * Panic if it's an alignment fault?
@@ -571,7 +577,7 @@ void sleh_abort(void *context, int reason)
                 /*
                  * Attempt to fault the page.
                  */
-                __abort_count--;
+                __abort_count[abort_cpu]--;
                 code =
                     vm_fault(map, vm_map_trunc_page(arm_ctx->pc),
                              (VM_PROT_EXECUTE | VM_PROT_READ), FALSE,
@@ -627,7 +633,7 @@ void sleh_abort(void *context, int reason)
 #endif
                  * Attempt to fault the page.
                  */
-                __abort_count--;
+                __abort_count[abort_cpu]--;
                 code =
                     vm_fault(map, vm_map_trunc_page(dfar),
                              (dfsr & 0x800) ? (VM_PROT_READ | VM_PROT_WRITE)
@@ -722,7 +728,7 @@ void sleh_abort(void *context, int reason)
                  * Attempt to fault the page.
                  */
                 assert(get_preemption_level() == 0);
-                __abort_count--;
+                __abort_count[abort_cpu]--;
                 code =
                     vm_fault(map, vm_map_trunc_page(arm_ctx->pc),
                              (VM_PROT_EXECUTE | VM_PROT_READ), FALSE,
@@ -852,7 +858,7 @@ void sleh_abort(void *context, int reason)
                  * Attempt to fault the page.
                  */
                 assert(get_preemption_level() == 0);
-                __abort_count--;
+                __abort_count[abort_cpu]--;
                 code =
                     vm_fault(map, vm_map_trunc_page(dfar),
                              (dfsr & 0x800) ? (VM_PROT_READ | VM_PROT_WRITE)

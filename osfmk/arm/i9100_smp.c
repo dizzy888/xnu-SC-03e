@@ -85,11 +85,17 @@ volatile struct i9100_smp_diag i9100_smp_diag = {
 static uint32_t i9100_smp_boot_arg_parsed = 0U;
 static uintptr_t i9100_smp_gic_dist_va = 0U;
 
-/* 16 KiB-aligned Stage S3-a CPU1 boot L1 translation table (cloned kernel_pmap + identity sections). */
-static uint32_t i9100_smp_cpu1_ttb[4096] __attribute__((aligned(16384)));
+/* 32 KiB backing buffer so we always obtain a 16 KiB-aligned Stage S3-a L1 TTB
+ * even when Mach-O __DATA is only 4 KiB-aligned (e.g. vmaddr=0x804e2000). */
+static uint32_t i9100_smp_cpu1_ttb_raw[8192] __attribute__((aligned(4096)));
+
+static inline uint32_t *smp_cpu1_ttb_ptr(void)
+{
+	return (uint32_t *)(((uintptr_t)i9100_smp_cpu1_ttb_raw + 0x3FFFU) & ~(uintptr_t)0x3FFFU);
+}
 
 #if defined(I9100_SMP_HOST_TEST)
-uint32_t *i9100_smp_test_get_boot_ttb(void) { return i9100_smp_cpu1_ttb; }
+uint32_t *i9100_smp_test_get_boot_ttb(void) { return smp_cpu1_ttb_ptr(); }
 #endif
 
 /*
@@ -573,12 +579,19 @@ void i9100_smp_stage1_init(void)
 static int smp_write_sysram_vector(uint32_t sysram_pa, uint32_t tramp_pa, uint32_t *rb_out)
 {
 	uintptr_t va = smp_io_map(sysram_pa, I9100_SYSRAM_SIZE);
+	uint32_t off = 0U;
 	uint32_t rb;
 	if (!va)
 		return -1;
-	smp_w32(va, 0U, tramp_pa);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	/* Exynos 4412 Samsung TrustZone uses Non-Secure SYSRAM 0x0204F000 + 0x1C + 4*cpu
+	 * (CPU1 = 0x0204F020); 0x02020000 is Secure-only and triggers Synchronous External Abort. */
+	if (sysram_pa == I9100_SYSRAM_NS_PA)
+		off = I9100_SYSRAM_NS_BOOT_OFF;
+#endif
+	smp_w32(va, off, tramp_pa);
 	smp_dsb();
-	rb = smp_r32(va, 0U);
+	rb = smp_r32(va, off);
 	if (rb_out)
 		*rb_out = rb;
 	return (rb == tramp_pa) ? 1 : 0;
@@ -598,13 +611,19 @@ static void smp_signal_cpu1(uintptr_t gic_base)
 void i9100_smp_send_sgi(uint32_t target_cpu, uint32_t sgi_id)
 {
 	uint32_t val;
+	uintptr_t dist;
 	if (!i9100_smp_gic_dist_va)
 		i9100_smp_gic_dist_va = smp_io_map(I9100_SMP_GIC_DIST_PA, I9100_SMP_GIC_DIST_SIZE);
 	if (!i9100_smp_gic_dist_va)
 		return;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	dist = i9100_smp_gic_dist_va + ((uintptr_t)(smp_read_mpidr() & 3U) * 0x4000U);
+#else
+	dist = i9100_smp_gic_dist_va;
+#endif
 	val = (1U << (16U + (target_cpu & 7U))) | (sgi_id & 0xFU);
 	smp_dsb();
-	smp_w32(i9100_smp_gic_dist_va, I9100_SMP_GIC_DIST_SOFTINT, val);
+	smp_w32(dist, I9100_SMP_GIC_DIST_SOFTINT, val);
 	smp_dsb();
 }
 
@@ -779,22 +798,23 @@ static int smp_prepare_s3a_boot_ttb(uint32_t tramp_pa,
 	if (!smp_get_kernel_l1(&kernel_l1, &kernel_l1_phys) || !kernel_l1 || kernel_l1_phys == 0U)
 		return I9100_SMP_ERR_S3A_KERNEL_PMAP_NULL;
 
-	boot_ttb_pa = smp_kvtophys((uintptr_t)i9100_smp_cpu1_ttb);
+	uint32_t *boot_ttb = smp_cpu1_ttb_ptr();
+	boot_ttb_pa = smp_kvtophys((uintptr_t)boot_ttb);
 	if (boot_ttb_pa == 0U || (boot_ttb_pa & 0x3FFFU) != 0U)
 		return I9100_SMP_ERR_S3A_TTB_PA_FAIL;
 
 	for (i = 0U; i < 4096U; i++)
-		i9100_smp_cpu1_ttb[i] = kernel_l1[i];
+		boot_ttb[i] = kernel_l1[i];
 
 	/* Install temporary 1 MiB identity sections covering trampoline_pa and s3a_phys_entry. */
 	sec_idx = tramp_pa >> 20;
-	i9100_smp_cpu1_ttb[sec_idx] = (tramp_pa & 0xFFF00000U) | I9100_SMP_S3A_L1_SECTION_ATTR;
+	boot_ttb[sec_idx] = (tramp_pa & 0xFFF00000U) | I9100_SMP_S3A_L1_SECTION_ATTR;
 	if (s3a_phys_entry != 0U) {
 		uint32_t phys_idx = s3a_phys_entry >> 20;
-		i9100_smp_cpu1_ttb[phys_idx] = (s3a_phys_entry & 0xFFF00000U) | I9100_SMP_S3A_L1_SECTION_ATTR;
+		boot_ttb[phys_idx] = (s3a_phys_entry & 0xFFF00000U) | I9100_SMP_S3A_L1_SECTION_ATTR;
 	}
 
-	smp_clean_range((uintptr_t)i9100_smp_cpu1_ttb, boot_ttb_pa, sizeof(i9100_smp_cpu1_ttb));
+	smp_clean_range((uintptr_t)boot_ttb, boot_ttb_pa, 4096U * sizeof(uint32_t));
 	smp_dsb();
 
 	*boot_ttb_pa_out = boot_ttb_pa;
@@ -893,7 +913,13 @@ void i9100_smp_stage2_wake_cpu1(void)
 	smp_clean_range((uintptr_t)i9100_smp_cpu1_page, tramp_pa, I9100_SMP_CPU1_MAILBOX_OFF + sizeof(*mbox));
 	smp_dsb();
 
-	/* Determine Exynos 4210 revision for primary SYSRAM vector (Rev 1.1: 0x02025000). */
+	/* Determine primary SYSRAM vector:
+	 * Exynos 4412 TZ (SC-03E): NS SYSRAM 0x0204F000 + 0x20 (NEVER touch Secure 0x02020000).
+	 * Exynos 4210 Rev 1.1: 0x02025000 (Rev 1.0: 0x02020000). */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	primary_sysram = I9100_SYSRAM_NS_PA;
+	(void)chipid_base; (void)pro_id;
+#else
 	primary_sysram = I9100_SYSRAM_REV11_PA;
 	chipid_base = smp_io_map(I9100_CHIPID_PA, I9100_CHIPID_SIZE);
 	if (chipid_base) {
@@ -901,6 +927,7 @@ void i9100_smp_stage2_wake_cpu1(void)
 		if ((pro_id & 0xFFU) == 0x10U)
 			primary_sysram = I9100_SYSRAM_REV10_PA;
 	}
+#endif
 
 	/* Write trampoline PA to primary SYSRAM; fallback to NS_SYSRAM if TZ blocks. */
 	sr_rc = smp_write_sysram_vector(primary_sysram, tramp_pa, &rb);
@@ -981,7 +1008,15 @@ void i9100_smp_stage2_wake_cpu1(void)
 		smp_dsb();
 	}
 
-	/* Step A (Warm wake / INFORM5 fast path): SEV + GIC SGI0 -> CPU1 + bounded poll. */
+	/* Step A (Warm wake / TZ SMC_CMD_CPU1BOOT fast path on Exynos 4412): */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_SMP_HOST_TEST)
+	/* Samsung Exynos 4412 platsmp.c: write 0x0204F020, call SMC_CMD_CPU1BOOT(1), raise SGI0. */
+	i9100_smp_diag.ns_sysram_readback = i9100_smp_diag.sysram_readback;
+	smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_ENTER, I9100_SMC_CMD_CPU1BOOT);
+	i9100_smp_diag.smc_attempted = 1U;
+	i9100_smp_diag.smc_ret = smp_exynos_smc(I9100_SMC_CMD_CPU1BOOT, 1U, 0U, 0U);
+	smp_write_trace_stage(inform_base, I9100_SMP_TRACE_STAGE_SMC_EXIT, i9100_smp_diag.smc_ret);
+#endif
 	smp_signal_cpu1(gic_base);
 	awake = smp_poll_cpu1_mailbox(mbox, mbox_pa, mct_base, &step_a_polls);
 	i9100_smp_diag.step_a_polls = step_a_polls;
@@ -1055,9 +1090,8 @@ void i9100_smp_stage2_wake_cpu1(void)
 		ns_va = smp_io_map(I9100_SYSRAM_NS_PA, I9100_SYSRAM_SIZE);
 		if (ns_va) {
 			ns_before = smp_r32(ns_va, I9100_SYSRAM_NS_BOOT_OFF);
+#if !defined(BOARD_CONFIG_EXYNOS4412_SC03E)
 			smp_w32(ns_va, 0U, tramp_pa);
-#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-			smp_w32(ns_va, 0x1CU, tramp_pa);
 #endif
 			smp_w32(ns_va, I9100_SYSRAM_NS_BOOT_OFF, tramp_pa);
 			smp_dsb();
@@ -1094,9 +1128,8 @@ void i9100_smp_stage2_wake_cpu1(void)
 				i9100_smp_diag.pmu_core1_status_after = smp_r32(pmu_base, I9100_PMU_ARM_CORE1_STATUS);
 			}
 			if (ns_va) {
+#if !defined(BOARD_CONFIG_EXYNOS4412_SC03E)
 				smp_w32(ns_va, 0U, tramp_pa);
-#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-				smp_w32(ns_va, 0x1CU, tramp_pa);
 #endif
 				smp_w32(ns_va, I9100_SYSRAM_NS_BOOT_OFF, tramp_pa);
 				smp_dsb();

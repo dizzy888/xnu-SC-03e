@@ -73,9 +73,14 @@ extern "C" {
 #define I9100_SMP_TRACE_STAGE_SMC_EXIT  0x00C3U
 #define I9100_SMP_TRACE_STAGE_SMC_SKIP  0x00C4U
 
-/* Exynos 4210 GIC Distributor SGI0 -> CPU1 */
+/* Exynos 4210/4412 GIC Distributor SGI0 -> CPU1 */
 #define I9100_SMP_GIC_DIST_PA           0x10490000U
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+/* Map all 4 per-CPU GIC Distributor banks (+0x4000 * cpu) on Exynos 4412. */
+#define I9100_SMP_GIC_DIST_SIZE         0x00010000U
+#else
 #define I9100_SMP_GIC_DIST_SIZE         0x00001000U
+#endif
 #define I9100_SMP_GIC_DIST_CTRL         0x000U
 #define I9100_SMP_GIC_DIST_CTRL_ENABLE  (1U << 0)
 #define I9100_SMP_GIC_DIST_SOFTINT      0xF00U

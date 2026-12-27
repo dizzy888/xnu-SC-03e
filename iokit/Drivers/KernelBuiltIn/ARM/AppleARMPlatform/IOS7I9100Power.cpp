@@ -281,8 +281,20 @@ void IOS7I9100Power::write32(void *cookie,unsigned region,unsigned off,uint32_t 
  __asm__ volatile("dsb sy" ::: "memory");
 }
 void IOS7I9100Power::delay(void *,unsigned us){IODelay(us);}
-void IOS7I9100Power::enter(void *){_disable_preemption();}
-void IOS7I9100Power::leave(void *){_enable_preemption();}
+extern "C" {
+volatile uint32_t sc03e_pmic_bus_lock = 0U;
+}
+void IOS7I9100Power::enter(void *)
+{
+ _disable_preemption();
+ while(__sync_lock_test_and_set(&sc03e_pmic_bus_lock, 1U))
+  __asm__ volatile("yield" ::: "memory");
+}
+void IOS7I9100Power::leave(void *)
+{
+ __sync_lock_release(&sc03e_pmic_bus_lock);
+ _enable_preemption();
+}
 uint64_t IOS7I9100Power::now(void *){return mach_absolute_time();}
 bool IOS7I9100Power::start(IOService *provider)
 {

@@ -333,13 +333,10 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
     gPhysBase = args->physBase;
     gVirtBase = args->virtBase;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    /* Reserve top 224 MiB (0x71000000..0x7F000000) for Mali-400 MP4 Lima/m0xnu
-     * work/status/pool memory, leaving 784 MiB (minus 5 MiB FB/trace) for XNU. */
-    if (gPhysBase == 0x40000000U && args->memSize > 0x31000000U) {
-        gMemSize = 0x31000000U;
-    } else {
-        gMemSize = args->memSize;
-    }
+    /* Mali-400 MP4 Lima VRAM carve-out lives in SC-03E upper 1 GiB LPDDR2
+     * (0x90000000..0x9E000000), freeing the full 1008 MiB direct-map window
+     * (0x40000000..0x7F000000, minus 5 MiB FB/trace = 1003 MiB usable) for XNU. */
+    gMemSize = args->memSize;
 #else
     gMemSize = args->memSize;
 #endif

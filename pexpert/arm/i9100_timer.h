@@ -6,8 +6,14 @@
 #define I9100_MCT_HZ 24000000U
 /* MCT global comparator 0 on Exynos 4210 is SPI 57 -> INTID 89 (SPI + 32). */
 #define I9100_MCT_IRQ 89U /* SPI 57 + 32. */
-/* MCT local timer L1 (0x10050400) on Exynos 4210 is SPI 48 -> INTID 80 (SPI + 32). */
+/* MCT local timer L1 (0x10050400):
+ *   Exynos 4412 (SC-03E): PPI 12 -> INTID 28 (per-CPU banked GIC Distributor)
+ *   Exynos 4210 (i9100):  SPI 48 -> INTID 80 (SPI + 32) */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+#define I9100_MCT_L1_IRQ 28U
+#else
 #define I9100_MCT_L1_IRQ 80U /* SPI 48 + 32 (verified from exynos4210.dtsi). */
+#endif
 #define I9100_MCT_WRITE_DELAY_TICKS 64U
 #define I9100_MCT_MIN_MATCH_TICKS (I9100_MCT_WRITE_DELAY_TICKS+4U)
 

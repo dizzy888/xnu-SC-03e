@@ -338,7 +338,12 @@ void I9100_timer_init_secondary(void)
     (void)mct_l1_write(0U, I9100_MCT_L1_TCON, I9100_MCT_L_WSTAT_TCON);
     write_reg(i9100_mct, I9100_MCT_L1_INT_ENB, 0U);
     write_reg(i9100_mct, I9100_MCT_L1_INT_CSTAT, 1U);
-    write_reg(i9100_gic_dist, I9100_GIC_DIST_PENDING_CLEAR + (irq / 32U) * 4U, 1U << (irq % 32U));
+    if (irq < 32U) {
+        vm_offset_t dist = i9100_gic_dist_percpu_base(i9100_gic_cpu_id());
+        write_reg(dist, I9100_GIC_DIST_PENDING_CLEAR, 1U << irq);
+    } else {
+        write_reg(i9100_gic_dist, I9100_GIC_DIST_PENDING_CLEAR + (irq / 32U) * 4U, 1U << (irq % 32U));
+    }
     drain();
 
     /* Configure 24 MHz / (1 + 1) = 12 MHz base, 10ms periodic interval (120,000 ticks). */
@@ -347,16 +352,25 @@ void I9100_timer_init_secondary(void)
                        I9100_MCT_L1_ICNTB, I9100_MCT_L_WSTAT_ICNTB);
     write_reg(i9100_mct, I9100_MCT_L1_INT_ENB, 1U);
 
-    /* Route MCT L1 SPI 48 (INTID 80) exclusively to CPU1 (target mask 0x02), level-high. */
-    write_reg(i9100_gic_dist, I9100_GIC_DIST_TARGET + (irq / 4U) * 4U,
-              (read_reg(i9100_gic_dist, I9100_GIC_DIST_TARGET + (irq / 4U) * 4U) & ~(0xffU << ((irq % 4U) * 8U)))
-              | (0x02U << ((irq % 4U) * 8U)));
-    write_reg(i9100_gic_dist, I9100_GIC_DIST_PRI + (irq / 4U) * 4U,
-              (read_reg(i9100_gic_dist, I9100_GIC_DIST_PRI + (irq / 4U) * 4U) & ~(0xffU << ((irq % 4U) * 8U)))
-              | (0x80U << ((irq % 4U) * 8U)));
-    write_reg(i9100_gic_dist, I9100_GIC_DIST_CONFIG + (irq / 16U) * 4U,
-              read_reg(i9100_gic_dist, I9100_GIC_DIST_CONFIG + (irq / 16U) * 4U) & ~(3U << ((irq % 16U) * 2U)));
-    write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_SET + (irq / 32U) * 4U, 1U << (irq % 32U));
+    if (irq < 32U) {
+        /* Exynos 4412 MCT Local Timer is PPI 12 (INTID 28) on this CPU's banked GIC Dist. */
+        vm_offset_t dist = i9100_gic_dist_percpu_base(i9100_gic_cpu_id());
+        write_reg(dist, I9100_GIC_DIST_PRI + (irq / 4U) * 4U,
+                  (read_reg(dist, I9100_GIC_DIST_PRI + (irq / 4U) * 4U) & ~(0xffU << ((irq % 4U) * 8U)))
+                  | (0x80U << ((irq % 4U) * 8U)));
+        write_reg(dist, I9100_GIC_DIST_ENABLE_SET, 1U << irq);
+    } else {
+        /* Route MCT L1 SPI 48 (INTID 80) exclusively to CPU1 (target mask 0x02), level-high. */
+        write_reg(i9100_gic_dist, I9100_GIC_DIST_TARGET + (irq / 4U) * 4U,
+                  (read_reg(i9100_gic_dist, I9100_GIC_DIST_TARGET + (irq / 4U) * 4U) & ~(0xffU << ((irq % 4U) * 8U)))
+                  | (0x02U << ((irq % 4U) * 8U)));
+        write_reg(i9100_gic_dist, I9100_GIC_DIST_PRI + (irq / 4U) * 4U,
+                  (read_reg(i9100_gic_dist, I9100_GIC_DIST_PRI + (irq / 4U) * 4U) & ~(0xffU << ((irq % 4U) * 8U)))
+                  | (0x80U << ((irq % 4U) * 8U)));
+        write_reg(i9100_gic_dist, I9100_GIC_DIST_CONFIG + (irq / 16U) * 4U,
+                  read_reg(i9100_gic_dist, I9100_GIC_DIST_CONFIG + (irq / 16U) * 4U) & ~(3U << ((irq % 16U) * 2U)));
+        write_reg(i9100_gic_dist, I9100_GIC_DIST_ENABLE_SET + (irq / 32U) * 4U, 1U << (irq % 32U));
+    }
     drain();
 
     (void)mct_l1_write(I9100_MCT_L_TCON_TIMER_START | I9100_MCT_L_TCON_INT_START | I9100_MCT_L_TCON_INTERVAL_MODE,
@@ -473,6 +487,7 @@ void I9100_handle_interrupt(void *context)
      * touching CPU0 global MCT/WDT/USB-CDC state. */
     if(cpu!=0U){
         if(irq==I9100_MCT_L1_IRQ){
+            write_reg(i9100_mct, I9100_MCT_L1_INT_CSTAT, 1U);
             write_reg(i9100_mct, I9100_MCT_L1_INT_CSTAT, 1U);
             write_reg(cpu_if, I9100_GIC_CPU_EOI, ack);
             drain();

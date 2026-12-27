@@ -27,6 +27,12 @@ static inline unsigned i9100_ram_cache_policy_smp(uint32_t pa, uint32_t ram_star
      * (WC) so framebuffer blits burst cleanly and no cache alias exists. */
     if (pa >= 0x5EC00000U && pa < 0x5F100000U)
         return I9100_L2_NORMAL_NC | s_bit;
+    /* SC-03E Mali-400 MP4 VRAM carve-out in upper 1 GiB (0x90000000..0x9E000000):
+     * map as Normal Non-Cacheable (Write-Combining) so CPU texture uploads,
+     * vertex writes, and screenshot readbacks use full LPDDR2 burst transfers
+     * with zero cache aliasing against Mali-400 DMA. */
+    if (pa >= 0x90000000U && pa < 0x9E000000U)
+        return I9100_L2_NORMAL_NC | s_bit;
 #endif
     /* Subtraction avoids an overflowing RAM end address. MMIO stays ordered. */
     if (pa < ram_start || pa - ram_start >= ram_bytes) return 0;

@@ -14,13 +14,13 @@
 extern "C" {
 #endif
 
-/* Physical memory carve-out (outside XNU managed RAM) */
-#define SC03E_MALI_CARVE_BASE    0x71000000u
-#define SC03E_MALI_CARVE_END     0x7F000000u
-#define SC03E_MALI_WORK_PA       0x71000000u /* 1.5 MiB: DTE + 144 PTs + clear + pool */
-#define SC03E_MALI_STATUS_PA     0x71200000u /* 4 KiB uncached shared done_seq page */
-#define SC03E_MALI_POOL_BASE_PA  0x71400000u /* 216 MiB per-client GPU pool */
-#define SC03E_MALI_POOL_END_PA   0x7EC00000u
+/* Physical memory carve-out (in SC-03E upper 1 GiB LPDDR2, outside XNU RAM) */
+#define SC03E_MALI_CARVE_BASE    0x90000000u
+#define SC03E_MALI_CARVE_END     0x9E000000u
+#define SC03E_MALI_WORK_PA       0x90000000u /* 1.5 MiB: DTE + 144 PTs + clear + pool */
+#define SC03E_MALI_STATUS_PA     0x90200000u /* 4 KiB uncached shared done_seq page */
+#define SC03E_MALI_POOL_BASE_PA  0x90400000u /* 216 MiB per-client GPU pool */
+#define SC03E_MALI_POOL_END_PA   0x9DC00000u
 #define SC03E_MALI_FB_PA         0x5EC00000u /* 720x1280x4 live FIMD0 scanout */
 
 /* Per-client pool slices (all 4 MiB DTE-aligned, sum = 216 MiB inside 216 MiB) */

@@ -1392,9 +1392,12 @@ static void i9100_sync_executable(ppnum_t pn)
 {
     /* Clean via the PIPT data cache, invalidate every VIPT instruction alias.
      * A kernel-VA-only I-cache invalidation can miss the userspace color. */
-    arm_dcache_wb_range(phys_to_virt((vm_offset_t)pn << PAGE_SHIFT), PAGE_SIZE);
+    uint32_t pa = (uint32_t)pn << PAGE_SHIFT;
+    if (pa < i9100_ram_start || pa - i9100_ram_start >= i9100_ram_bytes)
+        return;
+    arm_dcache_wb_range(phys_to_virt((vm_offset_t)pa), PAGE_SIZE);
     if (__builtin_expect(i9100_pl310_enabled != 0U, 0))
-        i9100_pl310_clean_range((uint32_t)pn << PAGE_SHIFT, PAGE_SIZE);
+        i9100_pl310_clean_range(pa, PAGE_SIZE);
     uint32_t zero = 0;
     if (__builtin_expect(i9100_smp_enabled != 0U, 0)) {
         __asm__ volatile("dsb sy\n\tmcr p15, 0, %0, c7, c1, 0\n\t"
@@ -1464,19 +1467,25 @@ pmap_flush_tlbs(pmap_t  pmap, vm_map_offset_t startv, vm_map_offset_t endv)
     if (flush_self) {
         if (pmap_asid_ncpus) {
             pmap_asid_validate_cpu(pmap, my_cpu);
+#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+            if (pmap_is_shared || (i9100_smp_enabled != 0U && real_ncpus > 1U))
+                arm_tlb_flushID();
+            else
+                arm_tlb_flushID_ASID(pmap->pm_asid & 0xFF);
+#else
             if (pmap_is_shared)
                 arm_tlb_flushID();
             else
                 arm_tlb_flushID_ASID(pmap->pm_asid & 0xFF);
+#endif
         }
         else
             arm_tlb_flushID();
     }
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
-    else if (i9100_smp_enabled != 0U && real_ncpus > 1U && !pmap_is_shared && pmap->pm_asid != 0) {
-        /* Hardware Inner-Shareable TLBIASIDIS broadcast to flush stale user
-         * TLB entries on CPU1 even when this pmap is not active on my_cpu. */
-        arm_tlb_flushID_ASID(pmap->pm_asid & 0xFF);
+    else if (i9100_smp_enabled != 0U && real_ncpus > 1U) {
+        /* Per-CPU ASIDs can differ across CPUs; broadcast Inner-Shareable TLBIALLIS. */
+        arm_tlb_flushID();
     }
 #endif
 
@@ -2835,7 +2844,8 @@ void pmap_switch(pmap_t new_pmap)
             pmap_asid_activate(new_pmap, cpu_number());
         }
         current_cpu_datap()->user_pmap = new_pmap;
-        arm_set_context_id(new_pmap->pm_asid & 0xFF);
+        arm_set_context_id(pmap_asid_ncpus ? (current_cpu_datap()->cpu_active_asid & 0xFF)
+                                           : (new_pmap->pm_asid & 0xFF));
         arm_context_switch(new_pmap->pm_l1_phys);
     }
 

@@ -50,6 +50,8 @@ extern "C" void ios7i9100_display_zc_note_fallback(void);
 int sc03e_direct_scanout_lookup(uint32_t surface_id, uint32_t *out_pa, uint32_t *out_stride, uint32_t *out_seq);
 void sc03e_direct_scanout_invalidate(uint32_t surface_id);
 void sc03e_lima_wait_seq_global(uint32_t target_seq);
+int sc03e_direct_scanout_readback_pa(uint32_t direct_pa, void *dst_va, uint32_t dst_bytes);
+void proc_selfname(char *buf, int size);
 #endif
 
 typedef int (*ios7i9100_mali_fence_wait_fn)(uint64_t fence_seq,uint32_t timeout_ms);
@@ -1524,6 +1526,62 @@ IOReturn IOS7LabSurfaceClient::externalMethod(uint32_t selector, IOExternalMetho
         if (request[1] & ~3U) result = kIOReturnUnsupported;
         else if (selector == 2) {
             __sync_synchronize(); /* CPU-only backing has no outstanding GPU work. */
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+            {
+                /* Power+Home screenshots & CARenderServer snapshots lock a direct-scanout
+                 * IOSurface (or primarySurfaceID) to read pixels on the CPU. Because Fast Path A
+                 * renders straight into Mali VRAM without copying back to IOSurface CPU memory,
+                 * synchronize the GPU framebuffer into kernelPixels on demand here. */
+                uint32_t targetId = request[0];
+                uint32_t directPa = 0, directStride = 0, directSeq = 0;
+                int found = sc03e_direct_scanout_lookup(targetId, &directPa, &directStride, &directSeq);
+                if (!found && targetId == primarySurfaceID) {
+                    IOLockLock(primaryLock);
+                    uint32_t activeId = activeScanoutSurfaceID;
+                    IOLockUnlock(primaryLock);
+                    if (activeId && activeId != targetId)
+                        found = sc03e_direct_scanout_lookup(activeId, &directPa, &directStride, &directSeq);
+                }
+                if (found && directPa) {
+                    bool doReadback = ((request[1] & 1U) != 0U);
+                    if (!doReadback) {
+                        char pname[24];
+                        pname[0] = '\0';
+                        proc_selfname(pname, (int)sizeof(pname));
+                        if (strncmp(pname, "backboardd", 10) != 0)
+                            doReadback = true;
+                    }
+                    if (doReadback) {
+                        if (directSeq)
+                            sc03e_lima_wait_seq_global(directSeq);
+                        void *dstVa = 0;
+                        uint32_t dstBytes = 0;
+                        bool heldRef = false;
+                        IOLockLock(primaryLock);
+                        if (targetId == primarySurfaceID && primaryKernelPixels) {
+                            dstVa = (void *)primaryKernelPixels->getAddress();
+                            dstBytes = primaryBytes;
+                        } else {
+                            for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i) {
+                                if (offscreenSurfaces[i].id == targetId && offscreenSurfaces[i].kernelPixels) {
+                                    offscreenSurfaces[i].references++;
+                                    heldRef = true;
+                                    dstVa = (void *)offscreenSurfaces[i].kernelPixels->getAddress();
+                                    dstBytes = offscreenSurfaces[i].allocationSize;
+                                    break;
+                                }
+                            }
+                        }
+                        IOLockUnlock(primaryLock);
+                        if (dstVa && dstBytes >= 3686400U) {
+                            (void)sc03e_direct_scanout_readback_pa(directPa, dstVa, 3686400U);
+                        }
+                        if (heldRef)
+                            ios7lab_release_offscreen_ref(targetId);
+                    }
+                }
+            }
+#endif
             result = request[0] == primarySurfaceID ? describe(args) :
                 describeOffscreen(request[0], args, false);
         } else if (args->structureOutput && args->structureOutputSize >= 4) {

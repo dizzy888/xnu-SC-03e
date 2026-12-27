@@ -237,10 +237,19 @@ int IOS7I9100Mali::pmicWrite(void *c,unsigned r,uint8_t v)
 }
 void IOS7I9100Mali::delay(void *,unsigned us){IODelay(us);}
 void IOS7I9100Mali::barrier(void *){__asm__ volatile("dsb sy" ::: "memory");}
-/* Same UP exclusion as the existing MAX8997 driver: GPIO transactions cannot
- * interleave with its power workloop, and IRQ state remains unchanged. */
-void IOS7I9100Mali::enter(void *){_disable_preemption();}
-void IOS7I9100Mali::leave(void *){_enable_preemption();}
+/* Cross-CPU exclusion for shared GPIO I2C PMIC bus (Power + Mali). */
+extern "C" volatile uint32_t sc03e_pmic_bus_lock;
+void IOS7I9100Mali::enter(void *)
+{
+ _disable_preemption();
+ while(__sync_lock_test_and_set(&sc03e_pmic_bus_lock, 1U))
+  __asm__ volatile("yield" ::: "memory");
+}
+void IOS7I9100Mali::leave(void *)
+{
+ __sync_lock_release(&sc03e_pmic_bus_lock);
+ _enable_preemption();
+}
 int IOS7I9100Mali::pmPowerOn(void *){return I9100_MALI_PM_OK;}
 int IOS7I9100Mali::pmStopBus(void *){return I9100_MALI_PM_OK;}
 int IOS7I9100Mali::pmPowerOff(void *){return I9100_MALI_PM_OK;}
@@ -1032,6 +1041,27 @@ extern "C" void sc03e_direct_scanout_invalidate(uint32_t surface_id)
 extern "C" void sc03e_lima_wait_seq_global(uint32_t target_seq)
 {
  if(sc03e_lima_singleton)sc03e_lima_singleton->limaWaitSeqGlobal(target_seq);
+}
+extern "C" int sc03e_direct_scanout_readback_pa(uint32_t direct_pa, void *dst_va, uint32_t dst_bytes)
+{
+ if(!direct_pa || !dst_va || !dst_bytes)return 0;
+ if((direct_pa & 0xfffU)!=0U)return 0;
+ if(direct_pa<SC03E_MALI_POOL_BASE_PA || (uint64_t)direct_pa+dst_bytes>SC03E_MALI_POOL_END_PA)return 0;
+ IOMemoryDescriptor *md=IOMemoryDescriptor::withPhysicalAddress((IOPhysicalAddress)direct_pa,(IOByteCount)dst_bytes,kIODirectionIn);
+ if(!md)return 0;
+ IOMemoryMap *mm=md->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapWriteCombineCache);
+ if(!mm){md->release();return 0;}
+ const void *src=(const void *)mm->getVirtualAddress();
+ int ok=0;
+ if(src){
+  __asm__ volatile("dmb ish" ::: "memory");
+  memcpy(dst_va,src,dst_bytes);
+  __asm__ volatile("dsb sy" ::: "memory");
+  ok=1;
+ }
+ mm->release();
+ md->release();
+ return ok;
 }
 
 static inline uint32_t sc03e_rd(uintptr_t a){return *(volatile uint32_t *)a;}
