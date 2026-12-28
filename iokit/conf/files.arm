@@ -217,3 +217,11 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_irq.cpp optional ioki
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_bcm_worker.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_wifi_platform_owner.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/i9100_wifi_provider_bridge.cpp optional iokitcpp
+
+# SC-03E (Exynos 4412) native Audio (WM1811+IOAudio2), Wi-Fi (BCM4334+IO80211), and Bluetooth (UART0)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/sc03e_audio.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7SC03EAudio.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/sc03e_wifi.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7SC03EWiFi.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/sc03e_bt.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7SC03EBluetooth.cpp optional iokitcpp

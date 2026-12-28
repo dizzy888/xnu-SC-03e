@@ -42,6 +42,11 @@ extern void ios7j1_register_sd(IOService *platform);
 extern void ios7i9100_register_sd(IOService *platform);
 extern void ios7i9100_register_power(IOService *platform);
 extern void ios7i9100_register_mali(IOService *platform);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern void ios7sc03e_register_audio(IOService *platform);
+extern void ios7sc03e_register_wifi(IOService *platform);
+extern void ios7sc03e_register_bluetooth(IOService *platform);
+#endif
 #include "i9100_peripheral_parent_boot.h"
 extern "C" int i9100_als_provider_bridge_boot(IOService *platform);
 extern "C" int i9100_haptic_provider_bridge_boot(IOService *platform);
@@ -134,6 +139,11 @@ bool AppleARMPE::start(IOService * provider)
     ios7leo_register_hid_touch(this);
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
     ios7i9100_register_mali(this);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    ios7sc03e_register_audio(this);
+    ios7sc03e_register_wifi(this);
+    ios7sc03e_register_bluetooth(this);
+#endif
     (void)i9100_als_provider_bridge_boot(this);
     (void)i9100_haptic_provider_bridge_boot(this);
     (void)i9100_sensor_platform_owner_boot(this);

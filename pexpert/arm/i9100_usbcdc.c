@@ -640,6 +640,81 @@ static void uctl_command(void)
 				hdr[25] = '\0';
 				answer = hdr;
 			}
+		} else if (!strcmp(verb, "audio-test") || !strcmp(verb, "audio-beep")) {
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+				extern int sc03e_audio_beep(uint16_t hz, uint16_t ms);
+				extern unsigned sc03e_audio_format_diag(char *out, unsigned cap);
+				if (!strcmp(verb, "audio-beep")) (void)sc03e_audio_beep(440U, 180U);
+				unsigned used = sc03e_audio_format_diag((char *)uctl_data, sizeof(uctl_data));
+				static char hdr[26];
+				uctl_doff = 0; uctl_dlen = used;
+				memcpy(hdr, "OK DATA ", 8);
+				uctl_hex8(hdr + 8, 0);
+				hdr[16] = ' ';
+				uctl_hex8(hdr + 17, used);
+				hdr[25] = '\0';
+				answer = hdr;
+			}
+		} else if (!strcmp(verb, "wifi-test") || !strcmp(verb, "wifi-scan")) {
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+				extern void sc03e_wifi_trigger_scan(void);
+				extern unsigned sc03e_wifi_format_diag(char *out, unsigned cap);
+				if (!strcmp(verb, "wifi-scan")) sc03e_wifi_trigger_scan();
+				unsigned used = sc03e_wifi_format_diag((char *)uctl_data, sizeof(uctl_data));
+				static char hdr[26];
+				uctl_doff = 0; uctl_dlen = used;
+				memcpy(hdr, "OK DATA ", 8);
+				uctl_hex8(hdr + 8, 0);
+				hdr[16] = ' ';
+				uctl_hex8(hdr + 17, used);
+				hdr[25] = '\0';
+				answer = hdr;
+			}
+		} else if (!strncmp(verb, "wifi-join ", 10)) {
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+				extern int sc03e_wifi_join_psk(const char *ssid, const char *pass);
+				char ssid_buf[33], pass_buf[65];
+				const char *p = verb + 10;
+				const char *bar = p;
+				while (*bar && *bar != '|') bar++;
+				unsigned sl = (unsigned)(bar - p);
+				if (sl == 0U || sl > 32U) answer = "ERR wifi-join-args";
+				else {
+					memcpy(ssid_buf, p, sl); ssid_buf[sl] = '\0';
+					pass_buf[0] = '\0';
+					if (*bar == '|') {
+						const char *q = bar + 1;
+						unsigned pl = (unsigned)strlen(q);
+						if (pl > 64U) pl = 64U;
+						memcpy(pass_buf, q, pl); pass_buf[pl] = '\0';
+					}
+					answer = (sc03e_wifi_join_psk(ssid_buf, pass_buf) == 0)
+						? "OK wifi-join-queued" : "ERR wifi-not-ready";
+				}
+			}
+		} else if (!strcmp(verb, "bt-test") || !strcmp(verb, "bt-probe")) {
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+				extern void sc03e_bt_trigger_reprobe(void);
+				extern unsigned sc03e_bt_format_diag(char *out, unsigned cap);
+				if (!strcmp(verb, "bt-probe")) sc03e_bt_trigger_reprobe();
+				unsigned used = sc03e_bt_format_diag((char *)uctl_data, sizeof(uctl_data));
+				static char hdr[26];
+				uctl_doff = 0; uctl_dlen = used;
+				memcpy(hdr, "OK DATA ", 8);
+				uctl_hex8(hdr + 8, 0);
+				hdr[16] = ' ';
+				uctl_hex8(hdr + 17, used);
+				hdr[25] = '\0';
+				answer = hdr;
+			}
 #endif
 		} else answer = "ERR verb";
 	}

@@ -131,7 +131,9 @@ EnterARM(machine_idle)
     cpsie   if
 #else
     cpsid   if
+    dsb     sy
     wfi
+    isb
     cpsie   if
 #endif
 

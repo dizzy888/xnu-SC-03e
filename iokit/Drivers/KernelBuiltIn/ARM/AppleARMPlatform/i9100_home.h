@@ -13,6 +13,20 @@
 #define I9100_POWER_CON 0xc40U
 #define I9100_POWER_DAT 0xc44U
 #define I9100_POWER_PULL 0xc48U
+/* SC-03E Volume Up = GPX2(2) @0x11000C40 bit 2, active low;
+ * Volume Down = GPX3(3) @0x11000C60 bit 3, active low (verified from stock kernel). */
+#define SC03E_VOLUP_CON 0xc40U
+#define SC03E_VOLUP_DAT 0xc44U
+#define SC03E_VOLUP_PULL 0xc48U
+#define SC03E_VOLDN_CON 0xc60U
+#define SC03E_VOLDN_DAT 0xc64U
+#define SC03E_VOLDN_PULL 0xc68U
+static inline uint32_t sc03e_volup_input_con(uint32_t con){return con&~(15U<<8);}
+static inline uint32_t sc03e_volup_input_pull(uint32_t pull){return (pull&~(3U<<4))|(3U<<4);}
+static inline unsigned sc03e_volup_down(uint32_t dat){return (dat&(1U<<2))?0U:1U;}
+static inline uint32_t sc03e_voldn_input_con(uint32_t con){return con&~(15U<<12);}
+static inline uint32_t sc03e_voldn_input_pull(uint32_t pull){return (pull&~(3U<<6))|(3U<<6);}
+static inline unsigned sc03e_voldn_down(uint32_t dat){return (dat&(1U<<3))?0U:1U;}
 static inline uint32_t i9100_power_key_input_con(uint32_t con){return con&~(15U<<28);}
 static inline uint32_t i9100_power_key_input_pull(uint32_t pull){return (pull&~(3U<<14))|(3U<<14);}
 static inline uint32_t i9100_power_key_restore_con(uint32_t con,uint32_t saved){return (con&~(15U<<28))|(saved&(15U<<28));}
@@ -32,6 +46,20 @@ static inline unsigned i9100_home_down(uint32_t dat) {return (dat&(1U<<1))?0U:1U
 #define I9100_POWER_CON 0xc40U
 #define I9100_POWER_DAT 0xc44U
 #define I9100_POWER_PULL 0xc48U
+/* SC-03E Volume Up = GPX2(2) @0x11000C40 bit 2, active low;
+ * Volume Down = GPX3(3) @0x11000C60 bit 3, active low (verified from stock kernel). */
+#define SC03E_VOLUP_CON 0xc40U
+#define SC03E_VOLUP_DAT 0xc44U
+#define SC03E_VOLUP_PULL 0xc48U
+#define SC03E_VOLDN_CON 0xc60U
+#define SC03E_VOLDN_DAT 0xc64U
+#define SC03E_VOLDN_PULL 0xc68U
+static inline uint32_t sc03e_volup_input_con(uint32_t con){return con&~(15U<<8);}
+static inline uint32_t sc03e_volup_input_pull(uint32_t pull){return (pull&~(3U<<4))|(3U<<4);}
+static inline unsigned sc03e_volup_down(uint32_t dat){return (dat&(1U<<2))?0U:1U;}
+static inline uint32_t sc03e_voldn_input_con(uint32_t con){return con&~(15U<<12);}
+static inline uint32_t sc03e_voldn_input_pull(uint32_t pull){return (pull&~(3U<<6))|(3U<<6);}
+static inline unsigned sc03e_voldn_down(uint32_t dat){return (dat&(1U<<3))?0U:1U;}
 static inline uint32_t i9100_power_key_input_con(uint32_t con){return con&~(15U<<28);}
 static inline uint32_t i9100_power_key_input_pull(uint32_t pull){return (pull&~(3U<<14))|(3U<<14);}
 static inline uint32_t i9100_power_key_restore_con(uint32_t con,uint32_t saved){return (con&~(15U<<28))|(saved&(15U<<28));}
@@ -62,7 +90,7 @@ typedef char I9100HomePacket52[sizeof(I9100HomePacket)==52?1:-1];
 typedef char I9100HomeUsageOffset[__builtin_offsetof(I9100HomePacket,key.usagePage)==44?1:-1];
 static inline bool i9100_key_packet(unsigned usage,unsigned down,uint64_t time,uint64_t sender,I9100HomePacket *p)
 {
- if(!p || down>1 || !time || !sender || (usage!=0x30 && usage!=0x40))return false;
+ if(!p || down>1 || !time || !sender || (usage!=0x30 && usage!=0x40 && usage!=0xe9 && usage!=0xea))return false;
  p->header.attributeLength=0;p->key.depth=0;
  p->key.reserved[0]=p->key.reserved[1]=p->key.reserved[2]=0;
  p->header.timeStamp=time;p->header.senderID=sender;p->header.eventCount=1;

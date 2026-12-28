@@ -614,6 +614,29 @@ void sleh_abort(void *context, int reason)
                 vm_map_t map;
                 kern_return_t code;
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+                /* Exynos 4412 asynchronous imprecise external abort (DFSR FS[4:0]=0x16
+                 * -> 0x406): DFAR is NOT updated by hardware and holds a stale VA, so
+                 * passing DFAR to vm_fault always fails. Record telemetry and recover
+                 * cleanly (up to a bounded count) instead of taking down the whole SoC. */
+                if ((dfsr & 0x40FU) == 0x406U) {
+                    static volatile uint32_t sc03e_imp_ext_abt_cnt = 0;
+                    uint32_t cnt = __sync_add_and_fetch(&sc03e_imp_ext_abt_cnt, 1U);
+                    uint32_t actlr = 0;
+                    __asm__ __volatile__("mrc p15, 0, %0, c1, c0, 1" : "=r"(actlr));
+                    if (cnt <= 8U) {
+                        kprintf("SC03E IMP_EXT_ABORT #%u cpu=%d pc=0x%08x lr=0x%08x cpsr=0x%08x dfsr=0x%08x dfar=0x%08x actlr=0x%08x\n",
+                            (unsigned)cnt, abort_cpu, (unsigned)arm_ctx->pc, (unsigned)arm_ctx->lr,
+                            (unsigned)arm_ctx->cpsr, (unsigned)dfsr, (unsigned)dfar, (unsigned)actlr);
+                    }
+                    __abort_count[abort_cpu]--;
+                    if (cnt <= 32U) {
+                        __asm__ __volatile__("dsb sy\n\tisb sy" ::: "memory");
+                        return;
+                    }
+                }
+#endif
+
                 /*
                  * Get the current thread map.
                  */

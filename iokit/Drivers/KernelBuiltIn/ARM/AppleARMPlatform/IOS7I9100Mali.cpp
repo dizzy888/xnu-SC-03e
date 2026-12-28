@@ -25,6 +25,7 @@ extern "C" {
 void proc_selfname(char *buf, int size);
 extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
 extern void flush_dcache(vm_offset_t va, unsigned length, boolean_t phys);
+extern void i9100_pl310_sync(void);
 /* [0]=magic 'MLP1', [1]=gp_jobs, [2]=pp_jobs, [3]=gp_us, [4]=pp_us,
  * [5]=zc_hits, [6]=zc_creates, [7]=zc_fails */
 volatile uint32_t sc03e_mali_perf[8] = { 0x4D4C5031U };
@@ -1328,8 +1329,8 @@ int IOS7I9100Mali::limaWaitPpLocked(void)
   }
   if(err!=MALI_OK || done==want)break;
   uint64_t dt=sc03e_now_us()-t0;
-  if(dt<300ULL){for(unsigned d=0;d<64;d++)__asm__ volatile("nop");continue;}
-  if(dt<4000ULL){IODelay(20);continue;}
+  if(dt<400ULL){for(unsigned d=0;d<64;d++)__asm__ volatile("nop");continue;}
+  if(dt<2500ULL){IODelay(10);continue;}
   if(++sleeps>2000U){err=MALI_ERR_TIMEOUT;for(unsigned i=0;i<n;i++)if(!(done&(1U<<i))){err_pp=i;break;}break;}
   IOSleep(1);
  }
@@ -1406,10 +1407,11 @@ void IOS7I9100Mali::limaWorkerLoop(void)
     }
     int err=MALI_OK;
     if(is_gpp){
+     int has_gp=(req.gp[0]!=req.gp[1] || req.gp[2]!=req.gp[3]);
      int pre=(!limaPpNeedsHardReset && req.pp.num_pp>=1U && req.pp.num_pp<=4U);
      if(pre)limaPpSoftResetBegin(req.pp.num_pp);
-     err=limaSubmitGpLocked(req.gp);
-     if(err==MALI_OK)err=limaStartPpLocked(&req.pp,0,pre);
+     err=has_gp?limaSubmitGpLocked(req.gp):MALI_OK;
+     if(err==MALI_OK)err=limaStartPpLocked(&req.pp,has_gp?0:1,pre);
     }else{
      err=limaStartPpLocked(&req.pp,1,0);
     }
@@ -1512,6 +1514,8 @@ IOReturn IOS7I9100Mali::limaExternalMethod(void *uc,uint32_t selector,IOExternal
  }
  case SC03E_MALI_CMD_SUBMIT_GP: {
   if(!a->structureInput || a->structureInputSize!=6U*sizeof(uint32_t))return kIOReturnBadArgument;
+  __asm__ volatile("dsb sy" ::: "memory");
+  i9100_pl310_sync();
   IOLockLock(limaLock);
   (void)limaDrainIdleLocked();
   int err=limaSubmitGpLocked((const uint32_t *)a->structureInput);
@@ -1527,6 +1531,12 @@ IOReturn IOS7I9100Mali::limaExternalMethod(void *uc,uint32_t selector,IOExternal
    ?&((const struct sc03e_mali_gp_pp_submit *)a->structureInput)->pp
    :(const struct sc03e_mali_pp_submit *)a->structureInput;
   if(!pp->num_pp || pp->num_pp>4U)return kIOReturnBadArgument;
+  /* Drain this submitting CPU's Cortex-A9 write-combine buffer and PL310
+   * non-cacheable outer store buffer before waking limaWorkerLoop on another
+   * SMP core, so Mali-400 GP/PP never reads stale/half-written command streams,
+   * RSWs, texture descriptors, vertices, uniforms, or uploaded textures. */
+  __asm__ volatile("dsb sy" ::: "memory");
+  i9100_pl310_sync();
   IOLockLock(limaLock);
   limaEnsureWorkerLocked();
   while(limaQHead-limaQTail>=16U){limaQWaiters=1;IOLockSleep(limaLock,(void *)&limaQTail,THREAD_UNINT);}

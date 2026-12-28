@@ -163,13 +163,61 @@ int i9100_touch_decode(struct i9100_touch_state *s,const uint8_t *message,uint32
  }
  return emit(s,1,message,bytes,out);
 }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_TOUCH_HOST_TEST)
+static void sc03e_mt_commit_frame(struct i9100_touch_state *s,const uint8_t *raw,
+ unsigned raw_len,uint8_t has_edge)
+{
+ struct i9100_touch_report item;
+ struct sc03e_touch_slot slots[SC03E_MT_MAX_FINGERS];
+ unsigned i,k=0,any_down=0,first_active=0,have_active=0;
+ bzero(slots,sizeof(slots));
+ for(i=0;i<10U;i++){
+  struct sc03e_touch_slot *st=&s->sc03e_mt_state[i];
+  if(st->down || st->prev_down){
+   if(k<SC03E_MT_MAX_FINGERS){
+    slots[k].x=st->x;
+    slots[k].y=st->y;
+    slots[k].id=(uint8_t)(i+1U);
+    slots[k].down=st->down;
+    slots[k].prev_down=st->prev_down;
+    slots[k].valid=1U;
+    if(st->down){
+     any_down=1U;
+     if(!have_active){first_active=k;have_active=1U;}
+    }
+    k++;
+   }
+   st->prev_down=st->down;
+  }
+ }
+ if(!k)return;
+ s->last_x=slots[first_active].x;
+ s->last_y=slots[first_active].y;
+ (void)emit(s,any_down,raw,raw_len<9U?raw_len:8U,&item);
+ memcpy(item.sc03e_slots,slots,sizeof(slots));
+ item.sc03e_slot_count=(uint8_t)k;
+ item.sc03e_has_edge=has_edge;
+ if(!has_edge && s->sc03e_pcount>0U){
+  unsigned last_idx=(s->sc03e_phead+s->sc03e_pcount-1U)&15U;
+  if(!s->sc03e_pending[last_idx].sc03e_has_edge &&
+     s->sc03e_pending[last_idx].sc03e_slot_count==item.sc03e_slot_count){
+   s->sc03e_pending[last_idx]=item;
+   return;
+  }
+ }
+ if(s->sc03e_pcount<16U){
+  s->sc03e_pending[(s->sc03e_phead+s->sc03e_pcount)&15U]=item;
+  s->sc03e_pcount++;
+ }
+}
+#endif
 int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
 {
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_TOUCH_HOST_TEST)
- /* SC-03E Melfas MMS114/MMS144 event packet protocol (mms_ts.c):
-  * reg 0x0F = packet size (multiple of 8 bytes, <= 80); reg 0x10 = events.
-  * Buffer every primary Down/Move/Up transition so multi-event packets never
-  * overwrite an earlier edge in the same I2C read. */
+ /* SC-03E Melfas MMS114/MMS144 multi-touch packet protocol (mms_ts.c):
+  * reg 0x0F = packet size (multiple of 6 or 8 bytes, <= 80); reg 0x10 = events.
+  * Tracks up to 10 contact IDs and emits coherent 1..5-finger HID frames while
+  * coalescing consecutive move-only frames within a single I2C burst. */
  uint8_t sz=0,buf[80];int rc;unsigned off;
  if(!s || !out)return I9100_TOUCH_ARGUMENT;
  if(!s->ready)return I9100_TOUCH_NOT_READY;
@@ -191,6 +239,9 @@ int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
  if(buf[0]==0x0FU || buf[0]==0x0EU){inc(&s->other_messages);return 0;}
  {
   unsigned step=(sz%8U)==0U?8U:((sz%6U)==0U?6U:0U);
+  uint32_t frame_seen=0U;
+  uint8_t frame_has_edge=0U;
+  const uint8_t *last_e=buf;
   if(!step)return 0;
   for(off=0;off+step<=sz;off+=step) {
    const uint8_t *e=buf+off;
@@ -198,46 +249,37 @@ int i9100_touch_poll(struct i9100_touch_state *s,struct i9100_touch_report *out)
    unsigned down=(e[0]&0x80U)?1U:0U;
    unsigned x=(unsigned)e[2]|(((unsigned)(e[1]&0x0fU))<<8);
    unsigned y=(unsigned)e[3]|(((unsigned)((e[1]>>4)&0x0fU))<<8);
-   struct i9100_touch_report item;
    if(id_raw<1U || id_raw>10U)continue;
    uint32_t bit=1U<<(id_raw-1U);
-   uint32_t prior=s->active_mask;
+   if(frame_seen & bit) {
+    sc03e_mt_commit_frame(s,last_e,step,frame_has_edge);
+    frame_seen=0U;frame_has_edge=0U;
+   }
+   struct sc03e_touch_slot *st=&s->sc03e_mt_state[id_raw-1U];
+   if(x>719U)x=719U;
+   if(y>1279U)y=1279U;
    if(!down) {
     s->active_mask&=~bit;s->last_contacts=(uint8_t)contacts(s->active_mask);
-    if(s->primary==id_raw) {
+    if(s->primary==id_raw){
      s->primary=0;
-     (void)emit(s,0,e,step<9U?step:8U,&item);
-     if(s->sc03e_pcount<16U){
-      s->sc03e_pending[(s->sc03e_phead+s->sc03e_pcount)&15U]=item;
-      s->sc03e_pcount++;
-     }
+     for(unsigned j=0;j<10U;j++)if(s->active_mask&(1U<<j)){s->primary=(uint8_t)(j+1U);break;}
     }
+    if(x || y){st->x=(uint16_t)x;st->y=(uint16_t)y;}
+    st->down=0U;
    } else {
-    if(x>719U)x=719U;
-    if(y>1279U)y=1279U;
     s->active_mask|=bit;s->last_contacts=(uint8_t)contacts(s->active_mask);
-    if(!s->primary && !prior)s->primary=(uint8_t)id_raw;
-    if(s->primary==id_raw) {
-     unsigned is_move = (prior & bit) ? 1U : 0U;
-     s->last_x=(uint16_t)x;s->last_y=(uint16_t)y;
-     (void)emit(s,1,e,step<9U?step:8U,&item);
-     if(is_move && s->sc03e_pcount>0U) {
-      /* Coalesce consecutive Move events within one I2C FIFO burst so UIScrollView
-       * never sees duplicate microsecond-spaced moves (which cause scroll twitching),
-       * while always preserving initial Down and Up transitions. */
-      unsigned last_idx=(s->sc03e_phead+s->sc03e_pcount-1U)&15U;
-      if(s->sc03e_pending[last_idx].down) {
-       s->sc03e_pending[last_idx]=item;
-       continue;
-      }
-     }
-     if(s->sc03e_pcount<16U){
-      s->sc03e_pending[(s->sc03e_phead+s->sc03e_pcount)&15U]=item;
-      s->sc03e_pcount++;
-     }
-    }
+    if(!s->primary)s->primary=(uint8_t)id_raw;
+    st->x=(uint16_t)x;st->y=(uint16_t)y;
+    st->down=1U;
    }
+   st->id=(uint8_t)id_raw;
+   st->valid=1U;
+   if(st->down!=st->prev_down)frame_has_edge=1U;
+   frame_seen|=bit;
+   last_e=e;
   }
+  if(frame_seen)
+   sc03e_mt_commit_frame(s,last_e,step,frame_has_edge);
   if(!s->sc03e_pcount)return 0;
   *out=s->sc03e_pending[s->sc03e_phead];
   s->sc03e_phead=(uint8_t)((s->sc03e_phead+1U)&15U);

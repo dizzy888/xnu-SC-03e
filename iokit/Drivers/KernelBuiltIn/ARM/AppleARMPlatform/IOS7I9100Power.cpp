@@ -89,6 +89,7 @@ static int i9100_boost_pmic_read(void *c, unsigned reg, uint8_t *val)
 static int i9100_boost_pmic_write(void *c, unsigned reg, uint8_t val)
 { return i9100_power_pmic_write(((struct i9100_cpu_boost_ctx *)c)->power_hw, reg, val); }
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern "C" volatile uint8_t sc03e_pmic_clk32_rb;
 static int sc03e_dvfs_pmic_read(void *c, unsigned reg, uint8_t *val)
 { return i9100_sc03e_max77686_read(((struct i9100_cpu_boost_ctx *)c)->power_hw, reg, val); }
 static int sc03e_dvfs_pmic_write(void *c, unsigned reg, uint8_t val)
@@ -340,17 +341,41 @@ bool IOS7I9100Power::start(IOService *provider)
   IOLog("SC03E MUIC AP_USB: CTRL1 %02x->%02x CTRL2 %02x->%02x (ok=%d/%d)\n",c1,c1a,c2,c2a,r1,r2);
  }
  /* Power up Melfas touchscreen rails via MAX77686 LDO23 (3.3V "touch", 0x56) and
-  * LDO24 (1.8V "touch_1.8v", 0x57) before IOS7LeoHIDTouch probes 0x48 on GPA1[2:3]. */
+  * LDO24 (1.8V "touch_1.8v", 0x57) before IOS7LeoHIDTouch probes 0x48 on GPA1[2:3].
+  * Also power WM1811 DBVDD1 (LDO3 1.8V, 0x42=0xd4) and MAX77686 32.768 kHz LPO
+  * (0x7f=0x07) required by WM1811 MCLK2 and BCM4334 Wi-Fi/BT! */
  {
-  uint8_t l23=0,l24=0,l23a=0,l24a=0;
+  uint8_t l23=0,l24=0,l23a=0,l24a=0,l3=0,clk32=0,r7e=0,l1=0,l4=0,l21=0;
+  extern volatile uint8_t sc03e_pmic_diag[8];
+  extern volatile uint8_t sc03e_pmic_ldos[26];
   int ok23=i9100_sc03e_max77686_read(&hw,0x56,&l23);
   int ok24=i9100_sc03e_max77686_read(&hw,0x57,&l24);
   if(ok23) (void)i9100_sc03e_max77686_write(&hw,0x56,0xf2U); /* 3.3V ON */
   if(ok24) (void)i9100_sc03e_max77686_write(&hw,0x57,0xd4U); /* 1.8V ON */
+  (void)i9100_sc03e_max77686_write(&hw,0x42,0xd4U); /* LDO3 1.8V WM1811 DBVDD1 */
+  (void)i9100_sc03e_max77686_write(&hw,0x54,0xe8U); /* LDO21 2.8V matching Stock Android */
+  /* Match exact Stock SC-03E Android MAX77686 REG_32KHZ (0x7F) = 0x0F!
+   * Bit 3 (0x08) MUST stay set alongside bits 0..2 (AP/CP/PMIC 32.768 kHz LPO),
+   * otherwise BCM4334 BT never receives 32kHz LPO and stays dead on BT_EN=1. */
+  (void)i9100_sc03e_max77686_write(&hw,0x7f,0x0fU);
+  for(unsigned li=0; li<26U; li++){
+   uint8_t lv=0;
+   if(i9100_sc03e_max77686_read(&hw,0x40U+li,&lv)) sc03e_pmic_ldos[li]=lv;
+  }
   (void)i9100_sc03e_max77686_read(&hw,0x56,&l23a);
   (void)i9100_sc03e_max77686_read(&hw,0x57,&l24a);
+  (void)i9100_sc03e_max77686_read(&hw,0x42,&l3);
+  (void)i9100_sc03e_max77686_read(&hw,0x7f,&clk32);
+  (void)i9100_sc03e_max77686_read(&hw,0x7e,&r7e);
+  (void)i9100_sc03e_max77686_read(&hw,0x40,&l1);
+  (void)i9100_sc03e_max77686_read(&hw,0x43,&l4);
+  (void)i9100_sc03e_max77686_read(&hw,0x54,&l21);
+  sc03e_pmic_clk32_rb = clk32;
+  sc03e_pmic_diag[0] = l1; sc03e_pmic_diag[1] = l3; sc03e_pmic_diag[2] = l4;
+  sc03e_pmic_diag[3] = l21; sc03e_pmic_diag[4] = r7e; sc03e_pmic_diag[5] = clk32;
   if(ok23 || ok24) IODelay(150000);
-  IOLog("SC03E TSP LDO: LDO23 %02x->%02x LDO24 %02x->%02x (ok=%d/%d)\n",l23,l23a,l24,l24a,ok23,ok24);
+  IOLog("SC03E PMIC LDO: L23 %02x->%02x L24 %02x->%02x L1=%02x L3=%02x L4=%02x L21=%02x 7E=%02x CLK32=%02x\n",
+   l23,l23a,l24,l24a,l1,l3,l4,l21,r7e,clk32);
  }
  IOLog("I9100 POWER rev=%u controller=MAX77693+MAX17047 init=%d (SC-03E USB/TA charging enabled)\n",
   revision,result);

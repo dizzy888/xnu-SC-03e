@@ -3168,6 +3168,60 @@ static const UInt8 i9_syscfg[] = {
  * loop: next client sees "system bag exists, unlocked" -> lock_status. */
 static uint64_t aks_sys_bag_id;
 static uint8_t  aks_sys_bag[3072];
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern "C" {
+volatile uint32_t sc03e_aks_wrap_cnt = 0;
+volatile uint32_t sc03e_aks_unwrap_cnt = 0;
+volatile uint32_t sc03e_aks_hist[8] = { 0 };
+volatile uint32_t sc03e_aks_idx = 0;
+}
+static IOReturn sc03e_aks_read_in(IOExternalMethodArguments *args, uint8_t *buf, uint32_t cap, uint32_t *outLen)
+{
+    if (!args || !buf || !outLen) return kIOReturnBadArgument;
+    *outLen = 0;
+    if (args->structureInput && args->structureInputSize > 0) {
+        if (args->structureInputSize > cap) return kIOReturnBadArgument;
+        memcpy(buf, args->structureInput, args->structureInputSize);
+        *outLen = args->structureInputSize;
+        return kIOReturnSuccess;
+    }
+    if (args->structureInputDescriptor) {
+        IOByteCount len = args->structureInputDescriptor->getLength();
+        if (len == 0 || len > cap) return kIOReturnBadArgument;
+        IOReturn pr = args->structureInputDescriptor->prepare();
+        if (pr != kIOReturnSuccess) return pr;
+        IOByteCount rd = args->structureInputDescriptor->readBytes(0, buf, len);
+        args->structureInputDescriptor->complete();
+        if (rd != len) return kIOReturnVMError;
+        *outLen = (uint32_t)len;
+        return kIOReturnSuccess;
+    }
+    return kIOReturnBadArgument;
+}
+static IOReturn sc03e_aks_write_out(IOExternalMethodArguments *args, const void *data, uint32_t len)
+{
+    if (!args || !data) return kIOReturnBadArgument;
+    if (args->structureOutput) {
+        if (args->structureOutputSize < len) return kIOReturnBadArgument;
+        memcpy(args->structureOutput, data, len);
+        args->structureOutputSize = len;
+        return kIOReturnSuccess;
+    }
+    if (args->structureOutputDescriptor) {
+        if (args->structureOutputDescriptorSize < len) return kIOReturnBadArgument;
+        IOReturn pr = args->structureOutputDescriptor->prepare();
+        if (pr != kIOReturnSuccess) return pr;
+        IOByteCount wr = args->structureOutputDescriptor->writeBytes(0, data, len);
+        args->structureOutputDescriptor->complete();
+        if (wr != len) return kIOReturnVMError;
+        args->structureOutputDescriptorSize = len;
+        return kIOReturnSuccess;
+    }
+    args->structureOutputSize = len;
+    args->structureOutputDescriptorSize = len;
+    return kIOReturnSuccess;
+}
+#endif
 #include "I9AksDevelopment.h"
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
 volatile uint32_t i9100_aks_development_diag[1+32*12];
@@ -3205,7 +3259,85 @@ public:
         }
 #endif
         if (!args) return kIOReturnSuccess;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        sc03e_aks_hist[sc03e_aks_idx & 7U] = selector;
+        sc03e_aks_idx++;
+#endif
         switch (selector) {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        case 10: /* aks_wrap_key: software wrap ("AKSW" + keyclass + masked key, in_len+8 B) */
+            {
+                uint8_t in_key[128], out_buf[136];
+                uint32_t in_len = 0;
+                uint32_t kc = (args->scalarInput && args->scalarInputCount >= 2)
+                    ? (uint32_t)args->scalarInput[1] : 0U;
+                IOReturn rr = sc03e_aks_read_in(args, in_key, sizeof(in_key), &in_len);
+                if (rr != kIOReturnSuccess || in_len == 0)
+                    return kIOReturnBadArgument;
+                out_buf[0] = 'A'; out_buf[1] = 'K'; out_buf[2] = 'S'; out_buf[3] = 'W';
+                out_buf[4] = (uint8_t)(kc & 0xFFU);
+                out_buf[5] = (uint8_t)((kc >> 8) & 0xFFU);
+                out_buf[6] = (uint8_t)((kc >> 16) & 0xFFU);
+                out_buf[7] = (uint8_t)((kc >> 24) & 0xFFU);
+                for (uint32_t i = 0; i < in_len; i++)
+                    out_buf[8U + i] = (uint8_t)(in_key[i] ^ (uint8_t)(0x5AU ^ (kc * 17U + i * 31U)));
+                rr = sc03e_aks_write_out(args, out_buf, in_len + 8U);
+                if (rr != kIOReturnSuccess)
+                    return rr;
+                if (args->scalarOutput && args->scalarOutputCount >= 1) {
+                    args->scalarOutput[0] = kc;
+                    args->scalarOutputCount = 1;
+                }
+                sc03e_aks_wrap_cnt++;
+                return kIOReturnSuccess;
+            }
+        case 11: /* aks_unwrap_key: software unwrap ("AKSW" + keyclass + masked key) */
+            {
+                uint8_t in_wrapped[136], out_buf[128];
+                uint32_t in_len = 0;
+                IOReturn rr = sc03e_aks_read_in(args, in_wrapped, sizeof(in_wrapped), &in_len);
+                if (rr != kIOReturnSuccess || in_len <= 8U)
+                    return kIOReturnBadArgument;
+                if (in_wrapped[0] != 'A' || in_wrapped[1] != 'K' ||
+                    in_wrapped[2] != 'S' || in_wrapped[3] != 'W')
+                    return kIOReturnError; /* cleanly reject legacy hw-wrapped blobs */
+                uint32_t kc = (uint32_t)in_wrapped[4] | ((uint32_t)in_wrapped[5] << 8) |
+                              ((uint32_t)in_wrapped[6] << 16) | ((uint32_t)in_wrapped[7] << 24);
+                uint32_t plen = in_len - 8U;
+                for (uint32_t i = 0; i < plen; i++)
+                    out_buf[i] = (uint8_t)(in_wrapped[8U + i] ^ (uint8_t)(0x5AU ^ (kc * 17U + i * 31U)));
+                rr = sc03e_aks_write_out(args, out_buf, plen);
+                if (rr != kIOReturnSuccess)
+                    return rr;
+                sc03e_aks_unwrap_cnt++;
+                return kIOReturnSuccess;
+            }
+        case 35: /* MKBGetDeviceLockState (ExtendedDeviceLockState) -> 3 (no passcode / unlocked) */
+            if (args->scalarOutput && args->scalarOutputCount >= 1) {
+                args->scalarOutput[0] = 3U;
+                args->scalarOutputCount = 1;
+            }
+            return kIOReturnSuccess;
+        case 23: /* MKBKeyBagCopyUUID -> deterministic 16-byte UUID */
+            {
+                static const uint8_t kBagUuid[16] = {
+                    0x53,0x43,0x30,0x33,0x45,0x2D,0x4B,0x42,
+                    0x41,0x47,0x2D,0x30,0x30,0x30,0x30,0x31
+                };
+                return sc03e_aks_write_out(args, kBagUuid, 16U);
+            }
+        case 24: /* MKBDeviceGetGracePeriod -> 0 */
+            if (args->scalarOutput && args->scalarOutputCount >= 1) {
+                args->scalarOutput[0] = 0U;
+                args->scalarOutputCount = 1;
+            }
+            return kIOReturnSuccess;
+        case 31: /* aks_get_config -> empty XML plist */
+            {
+                static const char kEmptyPlist[] = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>";
+                return sc03e_aks_write_out(args, kEmptyPlist, (uint32_t)(sizeof(kEmptyPlist) - 1U));
+            }
+#endif
         case 14: /* KeyBagGetSystem -> nonzero bag id once one is stored */
             if (args->scalarOutput && args->scalarOutputCount >= 1)
                 args->scalarOutput[0] = aks_sys_bag_id;

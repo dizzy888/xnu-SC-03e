@@ -48,10 +48,21 @@ struct i9100_touch_io {
  int (*write)(void *,uint16_t,const uint8_t *,uint32_t);
  int (*changed)(void *);
 };
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_TOUCH_HOST_TEST)
+#define SC03E_MT_MAX_FINGERS 5U
+struct sc03e_touch_slot {
+ uint16_t x,y;
+ uint8_t id,down,prev_down,valid;
+};
+#endif
 struct i9100_touch_report {
  uint32_t sequence;
  uint16_t x,y;
  uint8_t down,contacts,raw[9];
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_TOUCH_HOST_TEST)
+ struct sc03e_touch_slot sc03e_slots[SC03E_MT_MAX_FINGERS];
+ uint8_t sc03e_slot_count,sc03e_has_edge;
+#endif
 };
 struct i9100_touch_state {
  struct i9100_touch_io io;
@@ -65,6 +76,7 @@ struct i9100_touch_state {
  int last_result;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_TOUCH_HOST_TEST)
  struct i9100_touch_report sc03e_pending[16];
+ struct sc03e_touch_slot sc03e_mt_state[10];
  uint8_t sc03e_phead,sc03e_pcount;
 #endif
 };

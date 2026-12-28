@@ -212,6 +212,24 @@ mach_timebase_info_trap(
 	mach_timebase_info_data_t	info;
 
 	clock_timebase_info(&info);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	/* iOS 7.1.2 BTServer has a GCD(numer, denom) loop that infinite-loops
+	 * whenever numer == denom (1/1), filling its Mach queue and deadlocking
+	 * SpringBoard. Return coprime 10001/10000 for BTServer only. */
+	{
+		extern void proc_selfname(char *buf, int size);
+		char pname[16];
+		pname[0] = '\0';
+		proc_selfname(pname, (int)sizeof(pname));
+		if (info.numer == info.denom &&
+		    pname[0] == 'B' && pname[1] == 'T' && pname[2] == 'S' &&
+		    pname[3] == 'e' && pname[4] == 'r' && pname[5] == 'v' &&
+		    pname[6] == 'e' && pname[7] == 'r' && pname[8] == '\0') {
+			info.numer = 10001;
+			info.denom = 10000;
+		}
+	}
+#endif
 
 	copyout((void *)&info, out_info_addr, sizeof (info));
 

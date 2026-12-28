@@ -31,7 +31,11 @@ static int leo_touch_queue_enqueue(volatile QueueWord *head,volatile QueueWord *
  if(notificationFlags)*notificationFlags=0;
  if(!head || !tail || !queue || !data || !hooks || !hooks->barrier || !hooks->copy ||
   !notificationFlags || capacity!=4096U ||
-  (bytes!=204U && bytes!=52U && bytes!=224U && bytes!=56U))return 0;
+  (bytes!=204U && bytes!=52U && bytes!=224U && bytes!=56U
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+   && bytes!=292U && bytes!=380U && bytes!=468U && bytes!=556U
+#endif
+  ))return 0;
  uint32_t h=*head,t=*tail,entry=bytes+4U;
  if(h>capacity || t>capacity || (h&3U) || (t&3U))return 0;
  hooks->barrier(hooks->cookie);

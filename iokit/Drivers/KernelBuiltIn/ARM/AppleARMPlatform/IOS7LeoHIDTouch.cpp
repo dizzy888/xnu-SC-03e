@@ -178,6 +178,10 @@ class IOHIDEventService : public IOService {
  uint32_t powerSavedCon,powerSavedPull;
  I9100HomeState homeState;
  I9100HomeState powerState;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ I9100HomeState volUpState;
+ I9100HomeState volDnState;
+#endif
  I9100HomeTest homeTest;
  I9100HomePacket lastHomePacket;
  bool lastHomeValid;
@@ -188,6 +192,10 @@ class IOHIDEventService : public IOService {
  void updateI9100State(void);
 #endif
  LeoHIDPacket pendingPacket,lastPacket;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ LeoHIDPacketMT pendingPacketMT;
+ uint32_t pendingBytesMT;
+#endif
  bool opened,pending,previousDown,lastValid;
  unsigned packetLogs,eventLogs,queueErrors,transferLogs,readerProgress,readerLogs,observedHead;
  unsigned initValid,published,clientPID,mapCalls,notificationCalls,enqueued,downEvents,moveEvents,upEvents,queueFailures;
@@ -284,6 +292,9 @@ bool IOHIDEventService::init(OSDictionary *dictionary)
  bzero(&touchBus,sizeof(touchBus));bzero(&touchState,sizeof(touchState));
 #endif
  bzero(&pendingPacket,sizeof(pendingPacket));bzero(&lastPacket,sizeof(lastPacket));
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ bzero(&pendingPacketMT,sizeof(pendingPacketMT));pendingBytesMT=0;
+#endif
  opened=pending=previousDown=lastValid=false;
  packetLogs=eventLogs=queueErrors=transferLogs=readerProgress=readerLogs=observedHead=0;
  initValid=published=clientPID=mapCalls=notificationCalls=enqueued=downEvents=moveEvents=upEvents=queueFailures=0;
@@ -384,8 +395,12 @@ void IOHIDEventService::updateI9100State(void)
  state.last_diagnostic=(touchBus.last_phase<<16)|((uint32_t)touchBus.last_error&0xffffU);
  state.packets=touchState.packets;state.sequence=touchState.sequence;state.errors=touchState.errors;
  state.last_x=touchState.last_x;state.last_y=touchState.last_y;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ state.last_contacts=touchState.last_contacts;
+#else
  /* Observation tracks the emitted primary contact, not an ignored second finger. */
  state.last_contacts=touchState.primary?1U:0U;
+#endif
 }
 #endif
 bool IOHIDEventService::publishProperties(void)
@@ -503,6 +518,14 @@ bool IOHIDEventService::start(IOService *provider)
   powerSavedCon=readRegister(this,1,I9100_POWER_CON);powerSavedPull=readRegister(this,1,I9100_POWER_PULL);
   writeRegister(this,1,I9100_POWER_CON,i9100_power_key_input_con(powerSavedCon));
   writeRegister(this,1,I9100_POWER_PULL,i9100_power_key_input_pull(powerSavedPull));
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+  writeRegister(this,1,SC03E_VOLUP_CON,sc03e_volup_input_con(readRegister(this,1,SC03E_VOLUP_CON)));
+  writeRegister(this,1,SC03E_VOLUP_PULL,sc03e_volup_input_pull(readRegister(this,1,SC03E_VOLUP_PULL)));
+  writeRegister(this,1,SC03E_VOLDN_CON,sc03e_voldn_input_con(readRegister(this,1,SC03E_VOLDN_CON)));
+  writeRegister(this,1,SC03E_VOLDN_PULL,sc03e_voldn_input_pull(readRegister(this,1,SC03E_VOLDN_PULL)));
+  i9100_home_reset(&volUpState);
+  i9100_home_reset(&volDnState);
+#endif
   i9100_home_observation.enabled=1;
   i9100_power_key_observation.enabled=1;
   loop=IOWorkLoop::workLoop();timer=IOTimerEventSource::timerEventSource(this,tick);
@@ -631,6 +654,32 @@ void IOHIDEventService::tick(OSObject *owner,IOTimerEventSource *source)
 }
 void IOHIDEventService::commitPacket(void)
 {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(pendingBytesMT){
+  bool down=(pendingPacketMT.hand.options&0x20000U)!=0;
+  leo_touch_inc(&enqueued);if(down)leo_touch_inc(previousDown?&moveEvents:&downEvents);else leo_touch_inc(&upEvents);
+  if(!down){
+   lastUpEpoch=queueEpoch;lastUpEnqueued=enqueued;lastUpTail=queue->writerTail();
+   lastUpSequence=state.sequence;lastUpX=state.last_x;lastUpY=state.last_y;
+   lastUpTimestamp=pendingPacketMT.header.timeStamp;lastUpNotifyFlags=queue->enqueueNotificationFlags();
+  }
+  if(eventLogs<32U){
+   ++eventLogs;
+   IOLog(TOUCH_LOG_PREFIX " enqueued-mt seq=%u kind=%s fingers=%u x=%u y=%u down=%u bytes=%u\n",
+    state.sequence,down?(previousDown?"move":"down"):"up",
+    (unsigned)(pendingPacketMT.header.eventCount>1U?pendingPacketMT.header.eventCount-1U:0U),
+    (unsigned)state.last_x,(unsigned)state.last_y,(unsigned)down,(unsigned)pendingBytesMT);
+  }
+  previousDown=down;
+  bcopy(&pendingPacketMT.header,&lastPacket.header,sizeof(lastPacket.header));
+  lastPacket.header.eventCount=2;
+  bcopy(&pendingPacketMT.hand,&lastPacket.hand,sizeof(lastPacket.hand));
+  bcopy(&pendingPacketMT.fingers[0],&lastPacket.finger,sizeof(lastPacket.finger));
+  lastValid=true;pending=false;pendingBytesMT=0;
+  publishSnapshot();
+  return;
+ }
+#endif
  bool down=(pendingPacket.finger.options&0x20000U)!=0;
  leo_touch_inc(&enqueued);if(down)leo_touch_inc(previousDown?&moveEvents:&downEvents);else leo_touch_inc(&upEvents);
  if(!down){
@@ -650,6 +699,9 @@ void IOHIDEventService::commitPacket(void)
 bool IOHIDEventService::enqueuePacket(void)
 {
  if(!queue->sane())return false;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(pendingBytesMT)return queue->enqueue(&pendingPacketMT,pendingBytesMT);
+#endif
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
  if(ios6Wire){
   IOS6TouchPacket packet;
@@ -713,7 +765,14 @@ void IOHIDEventService::pollPower(uint64_t now,uint64_t debounce)
   }
  }
  i9100_power_key_observation.opened=opened;i9100_power_key_observation.down=down;
- if(!opened){i9100_home_reset(&powerState);i9100_input_test[15]=0;return;}
+ if(!opened){
+  i9100_home_reset(&powerState);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+  i9100_home_reset(&volUpState);
+  i9100_home_reset(&volDnState);
+#endif
+  i9100_input_test[15]=0;return;
+ }
  unsigned count=powerState.count;
  i9100_home_sample_period(&powerState,down,now,debounce);
  if(count!=powerState.count && i9100_power_key_observation.edges!=UINT32_MAX)i9100_power_key_observation.edges++;
@@ -727,6 +786,26 @@ void IOHIDEventService::pollPower(uint64_t now,uint64_t debounce)
   if(requested && i9100_input_test[1]==3)i9100_input_test[8]++;
  }
  i9100_power_key_observation.head=queue->readerHead();i9100_power_key_observation.tail=queue->writerTail();
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ {
+  I9100HomeState *vstates[2]={&volUpState,&volDnState};
+  unsigned vdowns[2]={
+   sc03e_volup_down(readRegister(this,1,SC03E_VOLUP_DAT)),
+   sc03e_voldn_down(readRegister(this,1,SC03E_VOLDN_DAT))
+  };
+  unsigned vusages[2]={0xe9U,0xeaU};
+  for(unsigned k=0;k<2;k++){
+   i9100_home_sample_period(vstates[k],vdowns[k],now,debounce);
+   for(unsigned n=0;n<16 && vstates[k]->count;n++){
+    I9100HomeEdge *edge=&vstates[k]->edges[vstates[k]->head];I9100HomePacket packet;
+    if(!i9100_key_packet(vusages[k],edge->down,edge->timestamp,getRegistryEntryID(),&packet) || !queue->sane())break;
+    if(ios6Wire){IOS6HomePacket wire;if(!ios6_home_wire(&packet,&wire) || !queue->enqueue(&wire,sizeof(wire)))break;}
+    else if(!queue->enqueue(&packet,sizeof(packet)))break;
+    vstates[k]->head=(vstates[k]->head+1U)&15U;vstates[k]->count--;
+   }
+  }
+ }
+#endif
  if(requested && i9100_input_test[1]==3 && !down && !powerState.stable && !powerState.count && i9100_input_test[8]>=2){
   OSMemoryBarrier();i9100_input_test[1]=4;
  }
@@ -870,8 +949,19 @@ void IOHIDEventService::poll(void)
  }
  if(!opened){previousDown=false;continue;}
  if(!report.down && !previousDown)continue;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ if(rawReport.sc03e_slot_count){
+  if(!leo_touch_make_hid_packet_mt(rawReport.sc03e_slots,rawReport.sc03e_slot_count,
+   mach_absolute_time(),getRegistryEntryID(),&pendingPacketMT,&pendingBytesMT))continue;
+ }else{
+  pendingBytesMT=0;
+  if(!leo_touch_make_hid_packet(report.x,report.y,report.down,previousDown,
+   mach_absolute_time(),getRegistryEntryID(),&pendingPacket))continue;
+ }
+#else
  if(!leo_touch_make_hid_packet(report.x,report.y,report.down,previousDown,
   mach_absolute_time(),getRegistryEntryID(),&pendingPacket))continue;
+#endif
  if(!enqueuePacket()){
   pending=true;
   leo_touch_inc(&queueFailures);publishSnapshot();
@@ -894,6 +984,9 @@ void IOHIDEventService::closeReader(void)
  }
 #endif
  opened=pending=previousDown=lastValid=false;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ pendingBytesMT=0;
+#endif
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
  if(homeDevice){i9100_home_reset(&homeState);i9100_home_reset(&powerState);i9100_input_test[15]=0;lastHomeValid=false;}
 #endif

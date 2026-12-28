@@ -120,6 +120,13 @@ extern int i9100_setup_dev_finish_bootstrap(proc_t);
 #include <libkern/OSAtomic.h>
 #endif
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+volatile uint32_t sc03e_connectx_cnt = 0;
+volatile uint32_t sc03e_connectx_last_err = 0;
+volatile uint32_t sc03e_nosys_hist[8] = { 0 };
+volatile uint32_t sc03e_nosys_idx = 0;
+#endif
+
 /* dynamically generated at build time based on syscalls.master */
 extern const char *syscallnames[];
 
@@ -945,14 +952,104 @@ void unix_syscall(arm_saved_state_t * state)
 #endif
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
     if (code >= NUM_SYSENT) {
-        /* iOS 7.1.2 (XNU 2422) syscalls >= 440 (memorystatus_control,
-         * proc_rlimit_control, connectx, memorystatus_get_level, etc.):
-         * return ENOSYS cleanly instead of killing the process with SIGSYS. */
-        static unsigned int sc03e_nosys_logs = 0;
-        if (sc03e_nosys_logs++ < 32)
-            printf("SC03E nosys->ENOSYS pid=%d[%s] code=%u\n",
-                   p->p_pid, p->p_comm, code);
-        error = ENOSYS;
+        /* iOS 7.1.2 (XNU 2422) syscalls >= 440:
+         *  440 memorystatus_control
+         *  446 proc_rlimit_control
+         *  447 connectx(s, src, srclen, dst, dstlen, ifscope, aid, pcid)
+         *  448 disconnectx(s, aid, cid)
+         *  450 socket_delegate(domain, type, protocol, epid)
+         *  451 telemetry / 452 proc_uuid_policy / 453 memorystatus_get_level /
+         *  454 system_override / 455 vfs_purge
+         */
+        const uint32_t *r = &state->r[shift_args ? 1 : 0];
+        switch (code) {
+        case 440: /* memorystatus_control */
+        case 446: /* proc_rlimit_control */
+        case 451: /* telemetry */
+        case 452: /* proc_uuid_policy */
+        case 454: /* system_override */
+        case 455: /* vfs_purge */
+            uthread->uu_rval[0] = 0;
+            error = 0;
+            break;
+        case 453: /* memorystatus_get_level(user_addr_t level) */
+            if (r[0]) {
+                int32_t lvl = 50;
+                (void)copyout(&lvl, (user_addr_t)r[0], sizeof(lvl));
+            }
+            uthread->uu_rval[0] = 0;
+            error = 0;
+            break;
+        case 447: /* connectx(s, src, srclen, dst, dstlen, ifscope, aid [, pcid]) */
+            {
+                int s_fd = (int)r[0];
+                user_addr_t src_addr = (user_addr_t)r[1];
+                socklen_t src_len = (socklen_t)r[2];
+                user_addr_t dst_addr = (user_addr_t)r[3];
+                socklen_t dst_len = (socklen_t)r[4];
+                int tmp_rval = 0;
+                error = 0;
+                if (src_addr != 0 && src_len > 0) {
+                    struct bind_args bargs;
+                    bzero(&bargs, sizeof(bargs));
+                    bargs.s = s_fd;
+                    bargs.name = src_addr;
+                    bargs.namelen = src_len;
+                    error = bind(p, &bargs, &tmp_rval);
+                }
+                if (error == 0) {
+                    struct connect_args cargs;
+                    bzero(&cargs, sizeof(cargs));
+                    cargs.s = s_fd;
+                    cargs.name = dst_addr;
+                    cargs.namelen = dst_len;
+                    error = connect(p, &cargs, &uthread->uu_rval[0]);
+                }
+                if ((error == 0 || error == EINPROGRESS) && !shift_args) {
+                    /* _connectx stub pushes {r4,r5,r6,r8} (16 B); arg7 (pcid) was at [orig_sp+12] = [svc_sp+28] */
+                    uint32_t pcid_uaddr = 0;
+                    if (copyin((user_addr_t)(state->sp + 28U), &pcid_uaddr, sizeof(pcid_uaddr)) == 0 &&
+                        pcid_uaddr >= 0x1000U) {
+                        uint32_t cid = 1U;
+                        (void)copyout(&cid, (user_addr_t)pcid_uaddr, sizeof(cid));
+                    }
+                }
+                sc03e_connectx_cnt++;
+                sc03e_connectx_last_err = (uint32_t)error;
+            }
+            break;
+        case 448: /* disconnectx(s, aid, cid) */
+            {
+                struct shutdown_args sargs;
+                bzero(&sargs, sizeof(sargs));
+                sargs.s = (int)r[0];
+                sargs.how = 2; /* SHUT_RDWR */
+                error = shutdown(p, &sargs, &uthread->uu_rval[0]);
+                if (error == ENOTCONN) { error = 0; uthread->uu_rval[0] = 0; }
+            }
+            break;
+        case 450: /* socket_delegate(domain, type, protocol, epid) */
+            {
+                struct socket_args sargs;
+                bzero(&sargs, sizeof(sargs));
+                sargs.domain = (int)r[0];
+                sargs.type = (int)r[1];
+                sargs.protocol = (int)r[2];
+                error = socket(p, &sargs, &uthread->uu_rval[0]);
+            }
+            break;
+        default:
+            {
+                static unsigned int sc03e_nosys_logs = 0;
+                if (sc03e_nosys_logs++ < 32)
+                    printf("SC03E nosys->ENOSYS pid=%d[%s] code=%u\n",
+                           p->p_pid, p->p_comm, code);
+                sc03e_nosys_hist[sc03e_nosys_idx & 7U] = code;
+                sc03e_nosys_idx++;
+                error = ENOSYS;
+            }
+            break;
+        }
     } else
 #endif
     error = (*(callp->sy_call)) (p, (void *) uthread->uu_arg, &(uthread->uu_rval[0]));

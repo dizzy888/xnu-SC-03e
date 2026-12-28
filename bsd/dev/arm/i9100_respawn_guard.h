@@ -56,7 +56,7 @@ static int i9100_respawn_guard_check(proc_t p, const char *path)
     SInt32 prev = OSAddAtomic(1, &i9100_respawn_guard_seen[kind - 1U]);
     unsigned allowed_idx = (kind == 1U) ? 2U : (kind == 2U) ? 4U : (kind == 3U) ? 9U : 11U;
     unsigned blocked_idx = (kind == 1U) ? 3U : (kind == 2U) ? 5U : (kind == 3U) ? 10U : 12U;
-    SInt32 limit = 1;
+    SInt32 limit = (kind == 6U) ? 3 : 1;
     if (prev < limit) {
         OSIncrementAtomic((volatile SInt32 *)&i9100_respawn_guard_diag[allowed_idx]);
         return 0;

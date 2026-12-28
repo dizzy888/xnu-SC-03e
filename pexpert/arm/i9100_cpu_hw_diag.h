@@ -351,14 +351,14 @@ i9100_sc03e_cpufreq_lookup(uint32_t mhz, struct I9100Sc03eOpp *out)
 		out->apll_con0 = 0x80640302U; /* M=100, P=3, S=2 -> 200 MHz */
 		out->div0 = 0x01113310U;      /* CORE=/1,COREM0=/2,COREM1=/4,PERIPH=/4,ATB=/2,PCLK=/2,APLL=/2 */
 		out->div1 = 0x00000001U;
-		out->buck2_dvs = 0x20U;       /* 1.000 V */
+		out->buck2_dvs = 0x24U;       /* 1.050 V safe floor for 4-core SMP + WFI wakeup */
 		return 1;
 	case 400U:
 		out->mhz = 400U;
 		out->apll_con0 = 0x80640301U; /* M=100, P=3, S=1 -> 400 MHz */
 		out->div0 = 0x01113310U;
 		out->div1 = 0x00000001U;
-		out->buck2_dvs = 0x20U;       /* 1.000 V */
+		out->buck2_dvs = 0x24U;       /* 1.050 V safe floor */
 		return 1;
 	case 800U:
 		out->mhz = 800U;
@@ -436,32 +436,43 @@ i9100_sc03e_cpufreq_set_mhz(const struct I9100CpuBoostIo *io,
 		return (int)I9100_CPU_BOOST_RC_MUX_MPLL_TIMEOUT;
 	}
 
-	/* Raise voltage BEFORE raising frequency. */
-	if (cur_dvs < opp.buck2_dvs) {
+	/* Raise voltage BEFORE raising frequency (and ensure >= 1.100 V during 880 MHz MPLL bypass!). */
+	uint8_t transit_dvs = (opp.buck2_dvs > 0x28U) ? opp.buck2_dvs : 0x28U;
+	if (cur_dvs < transit_dvs) {
 		diag->last_stage = I9100_CPU_BOOST_STAGE_PMIC_WRITE;
-		if (!io->pmic_write(io->cookie, SC03E_MAX77686_BUCK2DVS1, opp.buck2_dvs)) {
+		if (!io->pmic_write(io->cookie, SC03E_MAX77686_BUCK2DVS1, transit_dvs)) {
 			diag->last_rc = I9100_CPU_BOOST_RC_PMIC_WRITE_FAIL;
 			diag->switches_err++;
 			return (int)I9100_CPU_BOOST_RC_PMIC_WRITE_FAIL;
 		}
 		diag->last_stage = I9100_CPU_BOOST_STAGE_PMIC_VERIFY;
 		uint8_t chk = 0U;
-		if (!io->pmic_read(io->cookie, SC03E_MAX77686_BUCK2DVS1, &chk) || chk != opp.buck2_dvs) {
+		if (!io->pmic_read(io->cookie, SC03E_MAX77686_BUCK2DVS1, &chk) || chk != transit_dvs) {
 			diag->buck2_dvs_cur = chk;
 			diag->last_rc = I9100_CPU_BOOST_RC_PMIC_VERIFY_FAIL;
 			diag->switches_err++;
 			return (int)I9100_CPU_BOOST_RC_PMIC_VERIFY_FAIL;
 		}
 		diag->buck2_dvs_cur = chk;
+		cur_dvs = chk;
 		io->delay_us(io->cookie, I9100_MAX8997_BUCK1_SETTLE_US);
 	}
 
-	/* Glitch-free IRQ-disabled switch via MPLL. */
+	/* Glitch-free IRQ-disabled switch via MPLL.
+	 * CRITICAL: Before routing 880 MHz MPLL to ARMCLK, apply MPLL-safe bus dividers
+	 * (0x01137520: COREM0=/4=220MHz, COREM1=/8=110MHz, PERIPH=/8=110MHz) so secondary
+	 * cores never overclock COREM0 to 440 MHz and trigger FSR=0x406 imprecise external abort! */
 	uint32_t was_irq = io->irq_disable(io->cookie);
 	uint32_t orig_src  = io->cmu_read(io->cookie, I9100_CMU_CLK_SRC_CPU_OFF);
 	uint32_t orig_apll = io->cmu_read(io->cookie, I9100_CMU_APLL_CON0_OFF);
 	uint32_t orig_div0 = io->cmu_read(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF);
 	uint32_t orig_div1 = io->cmu_read(io->cookie, I9100_CMU_CLK_DIV_CPU1_OFF);
+
+	if ((orig_div0 & 0x0FFFFFF0U) == 0x01113310U) {
+		io->cmu_write(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF, 0x01137520U);
+		(void)i9100_cpu_boost_poll_eq(io, I9100_CMU_CLK_DIV_STAT_CPU0_OFF,
+		                              0x11111111U, 0U, limit);
+	}
 
 	diag->last_stage = I9100_CPU_BOOST_STAGE_MUX_TO_MPLL;
 	io->cmu_write(io->cookie, I9100_CMU_CLK_SRC_CPU_OFF, orig_src | I9100_CLK_SRC_MUX_CORE_SEL);
@@ -493,10 +504,13 @@ i9100_sc03e_cpufreq_set_mhz(const struct I9100CpuBoostIo *io,
 
 	diag->last_stage = I9100_CPU_BOOST_STAGE_DIV_CPU;
 	/* Preserve S-Boot HPM_RATIO/CORES_RATIO and upper bits in CLK_DIV_CPU1;
-	 * only adjust COPY_RATIO [2:0] if a larger divider is required. */
+	 * only adjust COPY_RATIO [2:0] if a larger divider is required.
+	 * For targets < 800 MHz (tighter COREM0=/2), keep MPLL-safe dividers (0x01137520)
+	 * until AFTER MUX switches back to APLL so COREM0 never sees 880/2 = 440 MHz! */
 	uint32_t new_div1 = (orig_div1 & ~0x7U) |
 	                    (((orig_div1 & 0x7U) > (opp.div1 & 0x7U)) ? (orig_div1 & 0x7U) : (opp.div1 & 0x7U));
-	io->cmu_write(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF, opp.div0);
+	if (opp.mhz >= 800U)
+		io->cmu_write(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF, opp.div0);
 	if (new_div1 != orig_div1)
 		io->cmu_write(io->cookie, I9100_CMU_CLK_DIV_CPU1_OFF, new_div1);
 	if (!i9100_cpu_boost_poll_eq(io, I9100_CMU_CLK_DIV_STAT_CPU0_OFF, 0xFFFFFFFFU, 0U, limit) ||
@@ -527,6 +541,10 @@ i9100_sc03e_cpufreq_set_mhz(const struct I9100CpuBoostIo *io,
 		diag->last_rc = I9100_CPU_BOOST_RC_MUX_APLL_TIMEOUT;
 		diag->switches_err++;
 		return (int)I9100_CPU_BOOST_RC_MUX_APLL_TIMEOUT;
+	}
+	if (opp.mhz < 800U) {
+		io->cmu_write(io->cookie, I9100_CMU_CLK_DIV_CPU0_OFF, opp.div0);
+		(void)i9100_cpu_boost_poll_eq(io, I9100_CMU_CLK_DIV_STAT_CPU0_OFF, 0xFFFFFFFFU, 0U, limit);
 	}
 	io->irq_restore(io->cookie, was_irq);
 

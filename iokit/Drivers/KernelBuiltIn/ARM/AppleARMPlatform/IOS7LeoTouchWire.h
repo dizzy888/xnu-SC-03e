@@ -74,4 +74,78 @@ static bool leo_touch_make_hid_packet(uint32_t x,uint32_t y,uint32_t down,
  packet->finger.majorRadius=packet->finger.minorRadius=5*65536;
  return true;
 }
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && defined(SC03E_MT_MAX_FINGERS)
+struct __attribute__((packed)) LeoHIDPacketMT {
+ LeoHIDHeader header;
+ LeoHIDDigitizer hand;
+ LeoHIDDigitizer fingers[SC03E_MT_MAX_FINGERS];
+};
+typedef char LeoHIDPacketMT556[(sizeof(LeoHIDPacketMT)==556)?1:-1];
+static bool leo_touch_make_hid_packet_mt(const struct sc03e_touch_slot *slots,
+ unsigned count,uint64_t timestamp,uint64_t sender,
+ LeoHIDPacketMT *packet,uint32_t *outBytes)
+{
+ if(!packet || !outBytes || !slots || !count || count>SC03E_MT_MAX_FINGERS || !timestamp || !sender)
+  return false;
+ bool anyDown=false,anyPrevDown=false;
+ unsigned primaryIdx=0;bool foundActive=false;
+ for(unsigned i=0;i<count;i++){
+  if(slots[i].x>=720U || slots[i].y>=1280U || slots[i].down>1U || slots[i].prev_down>1U)
+   return false;
+  if(slots[i].down){
+   anyDown=true;
+   if(!foundActive){primaryIdx=i;foundActive=true;}
+  }
+  if(slots[i].prev_down)anyPrevDown=true;
+ }
+ if(!anyDown && !anyPrevDown)return false;
+ static bool sc03e_mt_edge_tip=false;
+ if(count==1U && slots[0].down && !anyPrevDown){
+  uint32_t ex=slots[0].x,ey=slots[0].y;
+  sc03e_mt_edge_tip=(ey>=1244U)||(ey<=24U)||(ex<=24U)||(ex>=696U);
+ }else if(!anyDown || count>1U){
+  sc03e_mt_edge_tip=false;
+ }
+ LeoHIDPacketMT zero={};*packet=zero;
+ uint32_t handOpts=1U|16U|0x80000U|(anyDown?0x30000U:0U);
+ uint32_t childMask=0U;
+ for(unsigned i=0;i<count;i++){
+  uint32_t down=slots[i].down,prev=slots[i].prev_down;
+  uint32_t fopts=1U|16U|0x80000U|(down?0x30000U:0U);
+  uint32_t fmask=(down?4U:0U)|(down!=prev?3U:0U);
+  if(down && !prev)fmask|=(1U<<5);
+  if(!fmask)fmask=4U;
+  if(count==1U && down && sc03e_mt_edge_tip)fmask|=0x800U;
+  childMask|=fmask;
+  LeoHIDDigitizer *f=&packet->fingers[i];
+  f->size=sizeof(LeoHIDDigitizer);f->type=11;f->options=fopts;f->depth=1;
+  f->x=(int32_t)((uint32_t)slots[i].x*65536U/719U);
+  f->y=(int32_t)((uint32_t)slots[i].y*65536U/1279U);
+  f->index=slots[i].id?slots[i].id:(i+1U);
+  f->identity=f->index;
+  f->transducerType=2;
+  f->eventMask=fmask;
+  f->pressure=down?65536:0;
+  f->orientationType=2;
+  f->quality=f->density=f->irregularity=65536;
+  f->majorRadius=f->minorRadius=5*65536;
+ }
+ uint32_t handMask=4U|(anyDown!=anyPrevDown?3U:0U)|((anyDown && !anyPrevDown)?(1U<<5):0U)|childMask;
+ if(anyDown && sc03e_mt_edge_tip)handMask|=0x800U;
+ packet->header.timeStamp=timestamp;
+ packet->header.senderID=sender;
+ packet->header.options=handOpts|2U;
+ packet->header.eventCount=1U+count;
+ packet->hand.size=sizeof(LeoHIDDigitizer);
+ packet->hand.type=11;
+ packet->hand.options=handOpts|2U;
+ packet->hand.x=packet->fingers[primaryIdx].x;
+ packet->hand.y=packet->fingers[primaryIdx].y;
+ packet->hand.transducerType=3;
+ packet->hand.eventMask=handMask;
+ packet->hand.childEventMask=childMask;
+ *outBytes=(uint32_t)(sizeof(LeoHIDHeader)+(1U+count)*sizeof(LeoHIDDigitizer));
+ return true;
+}
+#endif
 #endif

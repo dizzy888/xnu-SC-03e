@@ -275,12 +275,15 @@ void i9100_pl310_init(void)
 		pl310_dsb();
 
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_PL310_HOST_TEST) && defined(__arm__)
-		/* Exynos 4412 runs Non-Secure SVC under Samsung TrustZone: never write
-		 * secure PL310 control registers via direct MMIO. Configure & enable via
-		 * documented Samsung SMC_CMD_L2X0* calls (matching cpu-exynos4.c, with
-		 * FOZ bit 0 clear since ACTLR.FOZ is not set on all cores). */
+		/* Exynos 4412 runs Non-Secure SVC under Samsung TrustZone: match the
+		 * exact Stock SC-03E Android 4.3 exynos4_l2x0_init SMC parameters
+		 * (AUX_CTRL=0x7C470001 mask=0xC200FFFF -> 0x7E470001, with FOZ bit 0=1
+		 * matching TrustZone ACTLR.FOZ on all 4 cores; mismatching FOZ between
+		 * Cortex-A9 ACTLR and PL310 causes AXI SLVERR / FSR=0x406 imprecise
+		 * external aborts!). Keep PREFETCH_CTRL=0x30000007 & POWER_CTRL=0x3
+		 * matching live Stock Android (0x10502F60/0x10502F80). */
 		(void)pl310_exynos_smc((uint32_t)-22, 0x110U, 0x120U, 0x30000007U); /* SMC_CMD_L2X0SETUP1 */
-		(void)pl310_exynos_smc((uint32_t)-23, 0x3U, 0x0C470000U, 0xC200FFFFU); /* SMC_CMD_L2X0SETUP2 */
+		(void)pl310_exynos_smc((uint32_t)-23, 0x3U, 0x7C470001U, 0xC200FFFFU); /* SMC_CMD_L2X0SETUP2 */
 		(void)pl310_exynos_smc((uint32_t)-24, 0U, 0U, 0U); /* SMC_CMD_L2X0INVALL */
 		(void)pl310_exynos_smc((uint32_t)-21, 1U, 0U, 0U); /* SMC_CMD_L2X0CTRL */
 		pl310_dsb();
