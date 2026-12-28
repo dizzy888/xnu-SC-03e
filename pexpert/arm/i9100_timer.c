@@ -305,8 +305,13 @@ void I9100_timebase_init(void)
     counter_observed=1; last_count_lo=(uint32_t)after;
     timebase_ready=1;
     i9100_idle_mct_map=(uint32_t)i9100_mct;
-    clock_decrementer=I9100_MCT_HZ/100U; /* 10ms scheduler tick. */
-    if(clock_decrementer==0) clock_decrementer=I9100_MCT_HZ/100U;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+#define I9100_TICK_HZ 500U /* 2 ms scheduler/etimer tick: eliminates 10 ms VSync/IOSleep quantization */
+#else
+#define I9100_TICK_HZ 100U /* 10 ms scheduler tick */
+#endif
+    clock_decrementer=I9100_MCT_HZ/I9100_TICK_HZ;
+    if(clock_decrementer==0) clock_decrementer=I9100_MCT_HZ/I9100_TICK_HZ;
     if(clock_decrementer<I9100_MCT_MIN_MATCH_TICKS) clock_decrementer=I9100_MCT_MIN_MATCH_TICKS;
     gPEClockFrequencyInfo.timebase_frequency_hz=timer_hz;
     gPEClockFrequencyInfo.dec_clock_rate_hz=timer_hz;
@@ -330,7 +335,7 @@ void I9100_timebase_init(void)
 void I9100_timer_init_secondary(void)
 {
     uint32_t irq = I9100_MCT_L1_IRQ;
-    uint32_t cycles_10ms = (I9100_MCT_HZ / (I9100_MCT_L_TICK_BASE_CNT + 1U)) / 100U;
+    uint32_t cycles_tick = (I9100_MCT_HZ / (I9100_MCT_L_TICK_BASE_CNT + 1U)) / I9100_TICK_HZ;
     if (!controller_ready || !timebase_ready || !i9100_mct || !i9100_gic_dist)
         return;
 
@@ -346,9 +351,9 @@ void I9100_timer_init_secondary(void)
     }
     drain();
 
-    /* Configure 24 MHz / (1 + 1) = 12 MHz base, 10ms periodic interval (120,000 ticks). */
+    /* Configure 24 MHz / (1 + 1) = 12 MHz base, periodic interval matching I9100_TICK_HZ. */
     (void)mct_l1_write(I9100_MCT_L_TICK_BASE_CNT, I9100_MCT_L1_TCNTB, I9100_MCT_L_WSTAT_TCNTB);
-    (void)mct_l1_write(I9100_MCT_L_ICNTB_MANUAL_UPDATE | cycles_10ms,
+    (void)mct_l1_write(I9100_MCT_L_ICNTB_MANUAL_UPDATE | cycles_tick,
                        I9100_MCT_L1_ICNTB, I9100_MCT_L_WSTAT_ICNTB);
     write_reg(i9100_mct, I9100_MCT_L1_INT_ENB, 1U);
 
@@ -512,7 +517,7 @@ void I9100_handle_interrupt(void *context)
         write_reg(i9100_mct, I9100_MCT_G_INT_CSTAT, 1U);
         uint64_t observed_ticks=mct_get_frc();
         last_count_lo=(uint32_t)observed_ticks;
-        if(irq_count%100U==0)i9100_idle_publish(&i9100_idle_observation,i9100_idle_wait_diag,
+        if((irq_count % I9100_TICK_HZ)==0U)i9100_idle_publish(&i9100_idle_observation,i9100_idle_wait_diag,
             observed_ticks,irq_count,i9100_idle_mct_map!=0);
         last_irq_counter=last_count_lo;
         write_reg(cpu_if, I9100_GIC_CPU_EOI, ack);
@@ -520,8 +525,12 @@ void I9100_handle_interrupt(void *context)
         /* Observe before etimer callbacks: a stuck callback must not hide
          * the final interrupt that entered it. */
         ios7i9100_timer_observe(last_count_lo, irq_count, regs->pc,regs->cpsr);
-        if ((irq_count % 50U) == 0U) ios7i9100_wdt_live_kick(last_count_lo);
+        if ((irq_count % (I9100_TICK_HZ / 2U)) == 0U) ios7i9100_wdt_live_kick(last_count_lo);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        if ((irq_count % 5U) == 0U) i9100_usbcdc_poll();
+#else
         i9100_usbcdc_poll();
+#endif
         rtclock_intr(regs);
         return;
     }

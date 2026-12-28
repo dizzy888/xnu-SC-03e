@@ -582,9 +582,13 @@ static bool ios7lab_surface_xml_geometry(const void *bytes, unsigned length,
             if (!ios7lab_surface_number(dict, "IOSurfacePixelFormat", &input.pixelFormat))
                 input.pixelFormat = 0x42475241U;
             if (!ios7lab_surface_number(dict, "IOSurfaceBytesPerElement", &input.bytesPerElement)) {
-                if (input.pixelFormat == 0x41303038U || input.pixelFormat == 0x4c303038U)
+                if (input.pixelFormat == 0x41303038U || input.pixelFormat == 0x4c303038U ||
+                    input.pixelFormat == 0x52303038U)
                     input.bytesPerElement = 1U;
-                else if (input.pixelFormat == 0x4c413838U)
+                else if (input.pixelFormat == 0x4c413838U || input.pixelFormat == 0x52473838U ||
+                         input.pixelFormat == 0x4c353535U || input.pixelFormat == 0x35353531U ||
+                         input.pixelFormat == 0x4c353635U || input.pixelFormat == 0x52474235U ||
+                         input.pixelFormat == 0x34343434U)
                     input.bytesPerElement = 2U;
                 else
                     input.bytesPerElement = 4U;
@@ -1995,9 +1999,9 @@ IOReturn IOS7LabFramebufferClient::applyVsyncTimer(bool enabled,uint64_t generat
         uint64_t now=mach_absolute_time();
         AbsoluteTime intervalTime;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-        /* SC-03E uses Mali-400 MP4 (440 MHz) + zero-copy FIMD0 direct scanout on single-core CPU0:
-         * pace at steady 40 Hz (25 ms) so frames hit consistent 35-40 FPS without CPU0/GPU backlog. */
-        clock_interval_to_absolutetime_interval(25000U,NSEC_PER_USEC,&intervalTime);
+        /* SC-03E dual-core SMP + Mali-400 MP4 (440 MHz) + zero-copy FIMD0 direct scanout:
+         * pace at full 60 Hz (16.667 ms) now that 500 Hz tick eliminates 10 ms quantization. */
+        clock_interval_to_absolutetime_interval(16667U,NSEC_PER_USEC,&intervalTime);
 #else
         clock_interval_to_absolutetime_interval(16667,NSEC_PER_USEC,&intervalTime);
 #endif
@@ -2013,10 +2017,8 @@ IOReturn IOS7LabFramebufferClient::applyVsyncTimer(bool enabled,uint64_t generat
             }
         }
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-        /* On single-core CPU0, never schedule the next VSYNC < 6 ms away after a
-         * heavy blur/compositing frame so SpringBoard (pri=31) and 125 Hz touch/key
-         * HID workloops never starve, while normal frames stay locked to 40 Hz. */
-        uint64_t minGap = period / 4ULL;
+        /* Prevent back-to-back VSync burst after a heavy frame while staying locked to 60 Hz. */
+        uint64_t minGap = period / 8ULL;
         if (vsyncNextDeadline < now + minGap)
             vsyncNextDeadline = now + minGap;
 #endif
@@ -2169,7 +2171,7 @@ void IOS7LabFramebufferClient::emitVsyncGated(IOTimerEventSource *sender)
     uint64_t now = mach_absolute_time();
     AbsoluteTime intervalTime;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
-    clock_interval_to_absolutetime_interval(leoWidth==360U?16667U:25000U, NSEC_PER_USEC, &intervalTime);
+    clock_interval_to_absolutetime_interval(16667U, NSEC_PER_USEC, &intervalTime);
 #else
     clock_interval_to_absolutetime_interval(16667, NSEC_PER_USEC, &intervalTime);
 #endif

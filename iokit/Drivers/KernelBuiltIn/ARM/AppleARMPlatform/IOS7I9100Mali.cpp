@@ -1051,7 +1051,7 @@ extern "C" int sc03e_direct_scanout_readback_pa(uint32_t direct_pa, void *dst_va
  if(!md)return 0;
  IOMemoryMap *mm=md->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapWriteCombineCache);
  if(!mm){md->release();return 0;}
- const void *src=(const void *)mm->getVirtualAddress();
+ const void *src=(const void *)mm->getAddress();
  int ok=0;
  if(src){
   __asm__ volatile("dmb ish" ::: "memory");
@@ -1289,7 +1289,9 @@ int IOS7I9100Mali::limaSubmitGpLocked(const uint32_t gp_regs[6])
   sc03e_mali_last_status=s;
   if(s&GP_IRQ_ERROR){err=MALI_ERR_JOB;break;}
   if((s&want)==want)break;
-  if(sc03e_now_us()-t0<800ULL){for(unsigned d=0;d<64;d++)__asm__ volatile("nop");continue;}
+  uint64_t dt=sc03e_now_us()-t0;
+  if(dt<200ULL){for(unsigned d=0;d<64;d++)__asm__ volatile("nop");continue;}
+  if(dt<1500ULL){IODelay(10);continue;}
   if(++sleeps>2000U){err=MALI_ERR_TIMEOUT;break;}
   IOSleep(1);
  }
@@ -1325,7 +1327,9 @@ int IOS7I9100Mali::limaWaitPpLocked(void)
    if(s&PP_IRQ_END_OF_FRAME){sc03e_wr(pp+PP_INT_CLEAR,PP_IRQ_ALL);done|=(1U<<i);}
   }
   if(err!=MALI_OK || done==want)break;
-  if(sc03e_now_us()-t0<600ULL){for(unsigned d=0;d<64;d++)__asm__ volatile("nop");continue;}
+  uint64_t dt=sc03e_now_us()-t0;
+  if(dt<300ULL){for(unsigned d=0;d<64;d++)__asm__ volatile("nop");continue;}
+  if(dt<4000ULL){IODelay(20);continue;}
   if(++sleeps>2000U){err=MALI_ERR_TIMEOUT;for(unsigned i=0;i<n;i++)if(!(done&(1U<<i))){err_pp=i;break;}break;}
   IOSleep(1);
  }

@@ -42,6 +42,63 @@ volatile struct i9100_pl310_diag i9100_pl310_diag = {
 };
 
 static uintptr_t i9100_pl310_base = 0U;
+static volatile uint32_t i9100_pl310_spinlock = 0U;
+
+static inline void pl310_smp_lock(void)
+{
+#if defined(__arm__) && !defined(I9100_PL310_HOST_TEST)
+	uint32_t tmp, one = 1U;
+	__asm__ __volatile__(
+		"1: ldrex %0, [%1]\n\t"
+		"   cmp %0, #0\n\t"
+		"   beq 2f\n\t"
+		"   wfe\n\t"
+		"   b 1b\n\t"
+		"2: strex %0, %2, [%1]\n\t"
+		"   cmp %0, #0\n\t"
+		"   bne 1b\n\t"
+		"   dmb ish\n\t"
+		: "=&r"(tmp)
+		: "r"(&i9100_pl310_spinlock), "r"(one)
+		: "cc", "memory");
+#endif
+}
+
+static inline void pl310_smp_unlock(void)
+{
+#if defined(__arm__) && !defined(I9100_PL310_HOST_TEST)
+	uint32_t zero = 0U;
+	__asm__ __volatile__(
+		"dmb ish\n\t"
+		"str %1, [%0]\n\t"
+		"dsb ish\n\t"
+		"sev\n\t"
+		:
+		: "r"(&i9100_pl310_spinlock), "r"(zero)
+		: "memory");
+#endif
+}
+
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_PL310_HOST_TEST) && defined(__arm__)
+static uint32_t pl310_exynos_smc(uint32_t cmd, uint32_t arg1, uint32_t arg2, uint32_t arg3)
+{
+	register uint32_t r0 __asm__("r0") = cmd;
+	register uint32_t r1 __asm__("r1") = arg1;
+	register uint32_t r2 __asm__("r2") = arg2;
+	register uint32_t r3 __asm__("r3") = arg3;
+	__asm__ __volatile__(
+		".arch_extension sec\n\t"
+		"stmfd sp!, {r4-r11, lr}\n\t"
+		"dsb sy\n\t"
+		"smc #0\n\t"
+		"dsb sy\n\t"
+		"ldmfd sp!, {r4-r11, lr}"
+		: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3)
+		:
+		: "r12", "memory", "cc");
+	return r0;
+}
+#endif
 
 static inline uint32_t pl310_irq_save(void)
 {
@@ -214,88 +271,71 @@ void i9100_pl310_init(void)
 
 	if ((ctrl_before & 1U) == 0U) {
 		uint32_t cpsr = pl310_irq_save();
-		int inv_ok, sync_ok;
-
-		/* Wave 36E-1: Clean all dirty L1 D-cache lines to DRAM while IRQs are
-		 * masked, then program Exynos 4210 1200 MHz SRAM latencies (<2 2 1>,
-		 * 0x110) and AUX_CTRL bit 22 (Shared Attribute Override) while keeping
-		 * Data/Inst Prefetch bits 28/29 clear, BEFORE INV_WAY=0xFFFF & CTRL=1. */
 		pl310_clean_l1_dcache_all();
 		pl310_dsb();
 
-		pl310_w32(base, I9100_PL310_REG_TAG_LATENCY, 0x00000110U);
-		pl310_w32(base, I9100_PL310_REG_DATA_LATENCY, 0x00000110U);
-		pl310_w32(base, I9100_PL310_REG_AUX_CTRL,
-		          (aux_before & ~(I9100_PL310_AUX_DATA_PREFETCH |
-		                          I9100_PL310_AUX_INST_PREFETCH)) |
-		          I9100_PL310_AUX_SHARED_OVERRIDE);
-		pl310_dsb();
-
-		pl310_w32(base, I9100_PL310_REG_INV_WAY, I9100_PL310_INV_WAY_ALL);
-		pl310_dsb();
-		inv_ok = pl310_wait_clear(base, I9100_PL310_REG_INV_WAY, I9100_PL310_INV_WAY_ALL);
-		if (!inv_ok) {
-			ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
-			aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
-			tag_lat_after  = pl310_r32(base, I9100_PL310_REG_TAG_LATENCY);
-			data_lat_after = pl310_r32(base, I9100_PL310_REG_DATA_LATENCY);
-			pl310_irq_restore(cpsr);
-			i9100_pl310_diag.l1_cleaned = 1U;
-			i9100_pl310_diag.inv_way_timeout++;
-			i9100_pl310_diag.ctrl_after = ctrl_after;
-			i9100_pl310_diag.aux_after = aux_after;
-			i9100_pl310_diag.tag_lat_after = tag_lat_after;
-			i9100_pl310_diag.data_lat_after = data_lat_after;
-			pl310_kprintf("i9100 PL310: INV_WAY timeout; L2 stays OFF\n");
-			return;
-		}
-
-		sync_ok = pl310_sync_base(base);
-		if (!sync_ok) {
-			ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
-			aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
-			tag_lat_after  = pl310_r32(base, I9100_PL310_REG_TAG_LATENCY);
-			data_lat_after = pl310_r32(base, I9100_PL310_REG_DATA_LATENCY);
-			pl310_irq_restore(cpsr);
-			i9100_pl310_diag.l1_cleaned = 1U;
-			i9100_pl310_diag.ctrl_after = ctrl_after;
-			i9100_pl310_diag.aux_after = aux_after;
-			i9100_pl310_diag.tag_lat_after = tag_lat_after;
-			i9100_pl310_diag.data_lat_after = data_lat_after;
-			pl310_kprintf("i9100 PL310: CACHE_SYNC timeout; L2 stays OFF\n");
-			return;
-		}
-
-		pl310_w32(base, I9100_PL310_REG_CTRL, 1U);
-		pl310_dsb();
-
-		ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_PL310_HOST_TEST) && defined(__arm__)
-		/* Exynos 4412 runs Non-Secure SVC under Samsung TrustZone: direct writes
-		 * to PL310 CTRL/AUX/LATENCY are ignored. Issue the documented Samsung
-		 * SMC_CMD_L2X0* calls (mach/smc.h) while IRQs are masked & L1 is clean. */
-		if ((ctrl_after & 1U) == 0U) {
-			uint32_t aux_val = (aux_before & ~(I9100_PL310_AUX_DATA_PREFETCH |
-			                                   I9100_PL310_AUX_INST_PREFETCH)) |
-			                   I9100_PL310_AUX_SHARED_OVERRIDE;
-			register uint32_t r0 __asm__("r0"), r1 __asm__("r1"),
-			                  r2 __asm__("r2"), r3 __asm__("r3");
-			/* SMC_CMD_L2X0SETUP1 (-22): tag_lat=0x110, data_lat=0x110, prefetch=0x30000007 */
-			r0 = (uint32_t)-22; r1 = 0x110U; r2 = 0x110U; r3 = 0x30000007U;
-			__asm__ __volatile__(".arch_extension sec\n\tsmc #0"
-				: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
-			/* SMC_CMD_L2X0SETUP2 (-23): power_ctrl=0x3, aux_val, aux_mask=0x7c470001 */
-			r0 = (uint32_t)-23; r1 = 0x3U; r2 = aux_val; r3 = 0x7c470001U;
-			__asm__ __volatile__(".arch_extension sec\n\tsmc #0"
-				: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
-			/* SMC_CMD_L2X0INVALL (-24) */
-			r0 = (uint32_t)-24; r1 = 0U; r2 = 0U; r3 = 0U;
-			__asm__ __volatile__(".arch_extension sec\n\tsmc #0"
-				: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
-			/* SMC_CMD_L2X0CTRL (-21): enable=1 */
-			r0 = (uint32_t)-21; r1 = 1U; r2 = 0U; r3 = 0U;
-			__asm__ __volatile__(".arch_extension sec\n\tsmc #0"
-				: "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
+		/* Exynos 4412 runs Non-Secure SVC under Samsung TrustZone: never write
+		 * secure PL310 control registers via direct MMIO. Configure & enable via
+		 * documented Samsung SMC_CMD_L2X0* calls (matching cpu-exynos4.c, with
+		 * FOZ bit 0 clear since ACTLR.FOZ is not set on all cores). */
+		(void)pl310_exynos_smc((uint32_t)-22, 0x110U, 0x120U, 0x30000007U); /* SMC_CMD_L2X0SETUP1 */
+		(void)pl310_exynos_smc((uint32_t)-23, 0x3U, 0x0C470000U, 0xC200FFFFU); /* SMC_CMD_L2X0SETUP2 */
+		(void)pl310_exynos_smc((uint32_t)-24, 0U, 0U, 0U); /* SMC_CMD_L2X0INVALL */
+		(void)pl310_exynos_smc((uint32_t)-21, 1U, 0U, 0U); /* SMC_CMD_L2X0CTRL */
+		pl310_dsb();
+		ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
+#else
+		{
+			int inv_ok, sync_ok;
+			/* Wave 36E-1: Clean all dirty L1 D-cache lines to DRAM while IRQs are
+			 * masked, then program Exynos 4210 1200 MHz SRAM latencies (<2 2 1>,
+			 * 0x110) and AUX_CTRL bit 22 (Shared Attribute Override) while keeping
+			 * Data/Inst Prefetch bits 28/29 clear, BEFORE INV_WAY=0xFFFF & CTRL=1. */
+			pl310_w32(base, I9100_PL310_REG_TAG_LATENCY, 0x00000110U);
+			pl310_w32(base, I9100_PL310_REG_DATA_LATENCY, 0x00000110U);
+			pl310_w32(base, I9100_PL310_REG_AUX_CTRL,
+			          (aux_before & ~(I9100_PL310_AUX_DATA_PREFETCH |
+			                          I9100_PL310_AUX_INST_PREFETCH)) |
+			          I9100_PL310_AUX_SHARED_OVERRIDE);
+			pl310_dsb();
+
+			pl310_w32(base, I9100_PL310_REG_INV_WAY, I9100_PL310_INV_WAY_ALL);
+			pl310_dsb();
+			inv_ok = pl310_wait_clear(base, I9100_PL310_REG_INV_WAY, I9100_PL310_INV_WAY_ALL);
+			if (!inv_ok) {
+				ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
+				aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+				tag_lat_after  = pl310_r32(base, I9100_PL310_REG_TAG_LATENCY);
+				data_lat_after = pl310_r32(base, I9100_PL310_REG_DATA_LATENCY);
+				pl310_irq_restore(cpsr);
+				i9100_pl310_diag.l1_cleaned = 1U;
+				i9100_pl310_diag.inv_way_timeout++;
+				i9100_pl310_diag.ctrl_after = ctrl_after;
+				i9100_pl310_diag.aux_after = aux_after;
+				i9100_pl310_diag.tag_lat_after = tag_lat_after;
+				i9100_pl310_diag.data_lat_after = data_lat_after;
+				pl310_kprintf("i9100 PL310: INV_WAY timeout; L2 stays OFF\n");
+				return;
+			}
+
+			sync_ok = pl310_sync_base(base);
+			if (!sync_ok) {
+				ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
+				aux_after  = pl310_r32(base, I9100_PL310_REG_AUX_CTRL);
+				tag_lat_after  = pl310_r32(base, I9100_PL310_REG_TAG_LATENCY);
+				data_lat_after = pl310_r32(base, I9100_PL310_REG_DATA_LATENCY);
+				pl310_irq_restore(cpsr);
+				i9100_pl310_diag.l1_cleaned = 1U;
+				i9100_pl310_diag.ctrl_after = ctrl_after;
+				i9100_pl310_diag.aux_after = aux_after;
+				i9100_pl310_diag.tag_lat_after = tag_lat_after;
+				i9100_pl310_diag.data_lat_after = data_lat_after;
+				pl310_kprintf("i9100 PL310: CACHE_SYNC timeout; L2 stays OFF\n");
+				return;
+			}
+
+			pl310_w32(base, I9100_PL310_REG_CTRL, 1U);
 			pl310_dsb();
 			ctrl_after = pl310_r32(base, I9100_PL310_REG_CTRL);
 		}
@@ -334,9 +374,14 @@ void i9100_pl310_init(void)
 
 void i9100_pl310_sync(void)
 {
+	uint32_t cpsr;
 	if (!i9100_pl310_enabled || !i9100_pl310_base)
 		return;
+	cpsr = pl310_irq_save();
+	pl310_smp_lock();
 	(void)pl310_sync_base(i9100_pl310_base);
+	pl310_smp_unlock();
+	pl310_irq_restore(cpsr);
 }
 
 void i9100_pl310_clean_range(uint32_t pa, uint32_t len)
@@ -345,6 +390,7 @@ void i9100_pl310_clean_range(uint32_t pa, uint32_t len)
 	if (!i9100_pl310_enabled || !i9100_pl310_base || len == 0U)
 		return;
 	cpsr = pl310_irq_save();
+	pl310_smp_lock();
 	addr = pa & ~(I9100_PL310_LINE_SIZE - 1U);
 	rem = len + (pa & (I9100_PL310_LINE_SIZE - 1U));
 	while (rem > 0U) {
@@ -356,6 +402,7 @@ void i9100_pl310_clean_range(uint32_t pa, uint32_t len)
 	}
 	i9100_pl310_diag.clean_calls++;
 	(void)pl310_sync_base(i9100_pl310_base);
+	pl310_smp_unlock();
 	pl310_irq_restore(cpsr);
 }
 
@@ -365,6 +412,7 @@ void i9100_pl310_inv_range(uint32_t pa, uint32_t len)
 	if (!i9100_pl310_enabled || !i9100_pl310_base || len == 0U)
 		return;
 	cpsr = pl310_irq_save();
+	pl310_smp_lock();
 	start = pa;
 	end = pa + len;
 	if (end < start)
@@ -377,6 +425,7 @@ void i9100_pl310_inv_range(uint32_t pa, uint32_t len)
 		if (start <= aligned) {
 			i9100_pl310_diag.inv_calls++;
 			(void)pl310_sync_base(i9100_pl310_base);
+			pl310_smp_unlock();
 			pl310_irq_restore(cpsr);
 			return;
 		}
@@ -393,6 +442,7 @@ void i9100_pl310_inv_range(uint32_t pa, uint32_t len)
 	}
 	i9100_pl310_diag.inv_calls++;
 	(void)pl310_sync_base(i9100_pl310_base);
+	pl310_smp_unlock();
 	pl310_irq_restore(cpsr);
 }
 
@@ -402,6 +452,7 @@ void i9100_pl310_clean_inv_range(uint32_t pa, uint32_t len)
 	if (!i9100_pl310_enabled || !i9100_pl310_base || len == 0U)
 		return;
 	cpsr = pl310_irq_save();
+	pl310_smp_lock();
 	addr = pa & ~(I9100_PL310_LINE_SIZE - 1U);
 	rem = len + (pa & (I9100_PL310_LINE_SIZE - 1U));
 	while (rem > 0U) {
@@ -413,6 +464,7 @@ void i9100_pl310_clean_inv_range(uint32_t pa, uint32_t len)
 	}
 	i9100_pl310_diag.clean_inv_calls++;
 	(void)pl310_sync_base(i9100_pl310_base);
+	pl310_smp_unlock();
 	pl310_irq_restore(cpsr);
 }
 
@@ -422,12 +474,14 @@ void i9100_pl310_clean_inv_all(void)
 	if (!i9100_pl310_enabled || !i9100_pl310_base)
 		return;
 	cpsr = pl310_irq_save();
+	pl310_smp_lock();
 	pl310_dsb();
 	pl310_w32(i9100_pl310_base, I9100_PL310_REG_CLEAN_INV_WAY, I9100_PL310_INV_WAY_ALL);
 	pl310_dsb();
 	(void)pl310_wait_clear(i9100_pl310_base, I9100_PL310_REG_CLEAN_INV_WAY, I9100_PL310_INV_WAY_ALL);
 	i9100_pl310_diag.clean_inv_all_calls++;
 	(void)pl310_sync_base(i9100_pl310_base);
+	pl310_smp_unlock();
 	pl310_irq_restore(cpsr);
 }
 

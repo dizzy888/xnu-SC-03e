@@ -1546,29 +1546,21 @@ int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
     }
     uint64_t flip_done = I9100_get_timebase();
 
-    /* Yield CPU0 while FIMD0 latches the new scanout buffer at VSYNC (~16.67 ms max)
-     * and guarantee at least 2 ms yield per frame so SpringBoard (pri=31) and
-     * IOHIDEventService (125 Hz touch + power/home keys) stay responsive on CPU0. */
+    /* Wait for FIMD0 to latch the new scanout buffer at VSYNC (~16.67 ms max).
+     * With dual-core SMP + 500 Hz (2 ms) Mach tick, return immediately on latch
+     * with no artificial post-latch dead sleep. */
     if (changed) {
-        unsigned waited = 0;
         int hit_shd = 0, hit_pend = 0;
-        for (unsigned ms = 0; ms < 22U; ms++) {
+        for (unsigned iter = 0; iter < 16U; iter++) {
             uint32_t shd = *(volatile unsigned int *)(i9100_fimd_map + 0x40A0U + 8U * w);
             uint32_t pend = *(volatile unsigned int *)(i9100_fimd_map + 0x134U) & (1U << 1);
             if (shd == phys_addr) { hit_shd = 1; break; }
             if (pend) { hit_pend = 1; break; }
             IOSleep(1);
-            waited++;
         }
         if (hit_shd) sc03e_fps_diag[5]++;
         else if (hit_pend) sc03e_fps_diag[6]++;
         else sc03e_fps_diag[7]++;
-        while (waited < 2U) {
-            IOSleep(1);
-            waited++;
-        }
-    } else {
-        IOSleep(2);
     }
     uint64_t wait_done = I9100_get_timebase();
     sc03e_fps_diag[2] = (uint32_t)((wait_done - flip_done) / 24ULL);

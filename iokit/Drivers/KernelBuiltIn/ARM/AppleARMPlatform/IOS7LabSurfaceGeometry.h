@@ -39,10 +39,17 @@ static bool ios7lab_surface_geometry(const IOS7LabSimpleSurfaceRequest *input,
         fmtOk = true;
     else if (input->bytesPerElement == 1 &&
              (input->pixelFormat == 0x41303038U /* A008 */ ||
-              input->pixelFormat == 0x4c303038U /* L008 */))
+              input->pixelFormat == 0x4c303038U /* L008 */ ||
+              input->pixelFormat == 0x52303038U /* R008 */))
         fmtOk = true;
     else if (input->bytesPerElement == 2 &&
-             input->pixelFormat == 0x4c413838U /* LA88 */)
+             (input->pixelFormat == 0x4c413838U /* LA88 */ ||
+              input->pixelFormat == 0x52473838U /* RG88 */ ||
+              input->pixelFormat == 0x4c353535U /* L555 - iOS Photos 16-bit LE XRGB1555 thumbnails */ ||
+              input->pixelFormat == 0x35353531U /* 5551 - 16-bit LE ARGB1555 */ ||
+              input->pixelFormat == 0x4c353635U /* L565 - 16-bit LE RGB565 */ ||
+              input->pixelFormat == 0x52474235U /* RGB5 */ ||
+              input->pixelFormat == 0x34343434U /* 4444 */))
         fmtOk = true;
     if (!fmtOk) return false;
     *output = *input;
