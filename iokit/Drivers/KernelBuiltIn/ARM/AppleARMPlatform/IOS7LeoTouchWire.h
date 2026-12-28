@@ -39,6 +39,18 @@ static bool leo_touch_make_hid_packet(uint32_t x,uint32_t y,uint32_t down,
  uint32_t options=1U|16U|0x80000U|(down?0x30000U:0U);
  uint32_t mask=4U|(down!=(unsigned)previousDown?3U:0U);
  if(down && !previousDown)mask|=1U<<5;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+ /* iOS 7 SpringBoard SBControlCenterSwipeGestureRecognizer enables
+  * _UIScreenEdgePanRecognizer heuristics and extracts kIOHIDDigitizerEvent
+  * bit 11 (0x800, FromEdgeTip) from hand.eventMask to qualify bottom/side
+  * bezel gestures on the unlocked Home Screen and within apps. */
+ static bool sc03e_edge_tip_active=false;
+ if(down && !previousDown)
+  sc03e_edge_tip_active=(y>=1244U)||(y<=24U)||(x<=24U)||(x>=696U);
+ else if(!down)
+  sc03e_edge_tip_active=false;
+ if(down && sc03e_edge_tip_active)mask|=0x800U;
+#endif
  LeoHIDPacket zero={};*packet=zero;
  packet->header.timeStamp=timestamp;packet->header.senderID=sender;
  packet->header.options=options|2U;packet->header.eventCount=2;

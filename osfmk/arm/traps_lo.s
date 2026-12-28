@@ -545,7 +545,25 @@ irqhandler_from_user:
     mrs     r0, spsr
     str     r0, [sp, #0x40]
     mov     r5, sp
-#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    mrc     p15, 0, r0, c0, c0, 5
+    and     r0, r0, #3
+    cmp     r0, #0
+    beq     irq_user_cpu0_stack
+    cmp     r0, #1
+    beq     irq_user_cpu1_stack
+    cmp     r0, #2
+    beq     irq_user_cpu2_stack
+    LOAD_ADDR(sp, i9100_smp_cpu3_irqstack_top)
+    b       irq_join
+irq_user_cpu2_stack:
+    LOAD_ADDR(sp, i9100_smp_cpu2_irqstack_top)
+    b       irq_join
+irq_user_cpu1_stack:
+    LOAD_ADDR(sp, i9100_smp_cpu1_irqstack_top)
+    b       irq_join
+irq_user_cpu0_stack:
+#elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
     mrc     p15, 0, r0, c0, c0, 5
     tst     r0, #3
     beq     irq_user_cpu0_stack
@@ -558,7 +576,33 @@ irq_user_cpu0_stack:
 
 irqhandler_from_kernel:
     /* Set up IRQ stack */
-#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    /* Select per-CPU IRQ stack (CPU0..CPU3) via MPIDR & 3 without clobbering r0-r12. */
+    mov     sp, r0
+    mrc     p15, 0, r0, c0, c0, 5
+    and     r0, r0, #3
+    cmp     r0, #0
+    beq     irq_kern_cpu0_stack
+    cmp     r0, #1
+    beq     irq_kern_cpu1_stack
+    cmp     r0, #2
+    beq     irq_kern_cpu2_stack
+    mov     r0, sp
+    LOAD_ADDR(sp, i9100_smp_cpu3_irqstack_top)
+    b       irq_kern_stack_ready
+irq_kern_cpu2_stack:
+    mov     r0, sp
+    LOAD_ADDR(sp, i9100_smp_cpu2_irqstack_top)
+    b       irq_kern_stack_ready
+irq_kern_cpu1_stack:
+    mov     r0, sp
+    LOAD_ADDR(sp, i9100_smp_cpu1_irqstack_top)
+    b       irq_kern_stack_ready
+irq_kern_cpu0_stack:
+    mov     r0, sp
+    LOAD_ADDR(sp, irqstack_top)
+irq_kern_stack_ready:
+#elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
     /* Select per-CPU IRQ stack via MPIDR & 3 without clobbering r0-r12. */
     mov     sp, r0
     mrc     p15, 0, r0, c0, c0, 5
@@ -602,7 +646,21 @@ irq_kern_stack_ready:
     cpsid   i, #0x12
 
 irq_join:
-#if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    mrc     p15, 0, r0, c0, c0, 5
+    and     r0, r0, #3
+    cmp     r0, #0
+    beq     irq_join_cpu0
+    LoadConstantToReg(_sc03e_smp_s3b_active, r1)
+    ldr     r0, [r1, r0, lsl #2]
+    cmp     r0, #0
+    bne     irq_join_cpu0
+    /* Secondary CPU Stage S3-a: handle banked GIC SGI directly without touching Mach state. */
+    mov     r0, r5
+    blx     _I9100_handle_interrupt
+    b       restore_kernel_context
+irq_join_cpu0:
+#elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
     mrc     p15, 0, r0, c0, c0, 5
     tst     r0, #3
     beq     irq_join_cpu0
@@ -740,6 +798,10 @@ LOAD_ADDR_GEN_DEF(mach_trap_table)
 
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
 LOAD_ADDR_GEN_DEF(i9100_smp_cpu1_irqstack_top)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+LOAD_ADDR_GEN_DEF(i9100_smp_cpu2_irqstack_top)
+LOAD_ADDR_GEN_DEF(i9100_smp_cpu3_irqstack_top)
+#endif
 #endif
 
 #if defined(BOARD_CONFIG_QSD8250_LEO)

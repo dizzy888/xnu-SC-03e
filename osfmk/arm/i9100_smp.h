@@ -212,6 +212,16 @@ extern volatile uint32_t i9100_smp_shareable;
 extern volatile uint32_t i9100_smp_s3b_active;
 extern volatile uint32_t i9100_smp_s3b_go;
 extern volatile struct i9100_smp_diag i9100_smp_diag;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern volatile uint32_t sc03e_smp_gic_ready[4];
+extern volatile uint32_t sc03e_smp_s3b_go[4];
+extern volatile uint32_t sc03e_smp_s3b_active[4];
+extern volatile uint32_t sc03e_smp_mach_online[4];
+extern volatile uint32_t sc03e_smp_timer_irqs[4];
+void i9100_smp_kick_cpu_s3b(uint32_t cpu);
+int i9100_smp_wait_cpu_online(uint32_t cpu);
+void i9100_smp_note_cpu_timer_irq(uint32_t cpu);
+#endif
 
 void i9100_smp_early_parse_boot_arg(void);
 void i9100_smp_stage1_init(void);

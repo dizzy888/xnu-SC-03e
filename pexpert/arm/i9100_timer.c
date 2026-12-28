@@ -54,7 +54,17 @@
 #define I9100_MCT_WSTAT_COMP0_INCR (1U << 2)
 #define I9100_MCT_WSTAT_TCON (1U << 16)
 
-/* MCT Local Timer L1 block (0x10050400, 24 MHz fin_pll) for CPU1 per-CPU 10ms tick. */
+/* MCT Local Timer L(cpu) block (0x10050300 + 0x100*cpu, 24 MHz fin_pll).
+ * Exynos 4412 Quad: L1=0x400 (CPU1), L2=0x500 (CPU2), L3=0x600 (CPU3). */
+#define I9100_MCT_L_BASE(cpu) (0x300U + ((cpu) * 0x100U))
+#define I9100_MCT_L_TCNTB_OFF  0x00U
+#define I9100_MCT_L_TCNTO_OFF  0x04U
+#define I9100_MCT_L_ICNTB_OFF  0x08U
+#define I9100_MCT_L_ICNTO_OFF  0x0CU
+#define I9100_MCT_L_TCON_OFF   0x20U
+#define I9100_MCT_L_CSTAT_OFF  0x30U
+#define I9100_MCT_L_INTENB_OFF 0x34U
+#define I9100_MCT_L_WSTAT_OFF  0x40U
 #define I9100_MCT_L1_BASE 0x400U
 #define I9100_MCT_L1_TCNTB (I9100_MCT_L1_BASE + 0x00U)
 #define I9100_MCT_L1_TCNTO (I9100_MCT_L1_BASE + 0x04U)
@@ -98,6 +108,9 @@ extern void i9100_usbcdc_control_init(void);
 extern void ios7i9100_wdt_live_kick(uint32_t tick);
 extern void i9100_smp_handle_sgi(uint32_t sgi_id);
 extern void i9100_smp_note_cpu1_timer_irq(void);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern void i9100_smp_note_cpu_timer_irq(uint32_t cpu);
+#endif
 
 uint64_t clock_decrementer;
 static vm_offset_t i9100_mct, i9100_gic_dist, i9100_gic_cpu;
@@ -169,14 +182,15 @@ static void mct_write(uint32_t value, uint32_t offset, uint32_t wstat_mask)
     panic("i9100 MCT write stuck: value=0x%x offset=0x%x mask=0x%x", value, offset, wstat_mask);
 }
 
-/* MCT Local Timer L1 register write with L1_WSTAT handshake. */
-static int mct_l1_write(uint32_t value, uint32_t offset, uint32_t wstat_mask)
+/* MCT Local Timer L(cpu) register write with WSTAT handshake. */
+static int mct_l_write(uint32_t cpu, uint32_t value, uint32_t reg_off, uint32_t wstat_mask)
 {
     uint32_t i;
-    write_reg(i9100_mct, offset, value);
+    uint32_t base = I9100_MCT_L_BASE(cpu);
+    write_reg(i9100_mct, base + reg_off, value);
     for (i = 0; i < 0x10000U; i++) {
-        if (read_reg(i9100_mct, I9100_MCT_L1_WSTAT) & wstat_mask) {
-            write_reg(i9100_mct, I9100_MCT_L1_WSTAT, wstat_mask);
+        if (read_reg(i9100_mct, base + I9100_MCT_L_WSTAT_OFF) & wstat_mask) {
+            write_reg(i9100_mct, base + I9100_MCT_L_WSTAT_OFF, wstat_mask);
             return 1;
         }
     }
@@ -334,17 +348,19 @@ void I9100_timebase_init(void)
 
 void I9100_timer_init_secondary(void)
 {
+    uint32_t cpu = i9100_gic_cpu_id();
+    uint32_t lbase = I9100_MCT_L_BASE(cpu);
     uint32_t irq = I9100_MCT_L1_IRQ;
     uint32_t cycles_tick = (I9100_MCT_HZ / (I9100_MCT_L_TICK_BASE_CNT + 1U)) / I9100_TICK_HZ;
-    if (!controller_ready || !timebase_ready || !i9100_mct || !i9100_gic_dist)
+    if (!controller_ready || !timebase_ready || !i9100_mct || !i9100_gic_dist || cpu == 0U)
         return;
 
-    /* Stop L1 timer and clear any stale pending status. */
-    (void)mct_l1_write(0U, I9100_MCT_L1_TCON, I9100_MCT_L_WSTAT_TCON);
-    write_reg(i9100_mct, I9100_MCT_L1_INT_ENB, 0U);
-    write_reg(i9100_mct, I9100_MCT_L1_INT_CSTAT, 1U);
+    /* Stop local timer L(cpu) and clear any stale pending status. */
+    (void)mct_l_write(cpu, 0U, I9100_MCT_L_TCON_OFF, I9100_MCT_L_WSTAT_TCON);
+    write_reg(i9100_mct, lbase + I9100_MCT_L_INTENB_OFF, 0U);
+    write_reg(i9100_mct, lbase + I9100_MCT_L_CSTAT_OFF, 1U);
     if (irq < 32U) {
-        vm_offset_t dist = i9100_gic_dist_percpu_base(i9100_gic_cpu_id());
+        vm_offset_t dist = i9100_gic_dist_percpu_base(cpu);
         write_reg(dist, I9100_GIC_DIST_PENDING_CLEAR, 1U << irq);
     } else {
         write_reg(i9100_gic_dist, I9100_GIC_DIST_PENDING_CLEAR + (irq / 32U) * 4U, 1U << (irq % 32U));
@@ -352,14 +368,14 @@ void I9100_timer_init_secondary(void)
     drain();
 
     /* Configure 24 MHz / (1 + 1) = 12 MHz base, periodic interval matching I9100_TICK_HZ. */
-    (void)mct_l1_write(I9100_MCT_L_TICK_BASE_CNT, I9100_MCT_L1_TCNTB, I9100_MCT_L_WSTAT_TCNTB);
-    (void)mct_l1_write(I9100_MCT_L_ICNTB_MANUAL_UPDATE | cycles_tick,
-                       I9100_MCT_L1_ICNTB, I9100_MCT_L_WSTAT_ICNTB);
-    write_reg(i9100_mct, I9100_MCT_L1_INT_ENB, 1U);
+    (void)mct_l_write(cpu, I9100_MCT_L_TICK_BASE_CNT, I9100_MCT_L_TCNTB_OFF, I9100_MCT_L_WSTAT_TCNTB);
+    (void)mct_l_write(cpu, I9100_MCT_L_ICNTB_MANUAL_UPDATE | cycles_tick,
+                      I9100_MCT_L_ICNTB_OFF, I9100_MCT_L_WSTAT_ICNTB);
+    write_reg(i9100_mct, lbase + I9100_MCT_L_INTENB_OFF, 1U);
 
     if (irq < 32U) {
         /* Exynos 4412 MCT Local Timer is PPI 12 (INTID 28) on this CPU's banked GIC Dist. */
-        vm_offset_t dist = i9100_gic_dist_percpu_base(i9100_gic_cpu_id());
+        vm_offset_t dist = i9100_gic_dist_percpu_base(cpu);
         write_reg(dist, I9100_GIC_DIST_PRI + (irq / 4U) * 4U,
                   (read_reg(dist, I9100_GIC_DIST_PRI + (irq / 4U) * 4U) & ~(0xffU << ((irq % 4U) * 8U)))
                   | (0x80U << ((irq % 4U) * 8U)));
@@ -378,8 +394,8 @@ void I9100_timer_init_secondary(void)
     }
     drain();
 
-    (void)mct_l1_write(I9100_MCT_L_TCON_TIMER_START | I9100_MCT_L_TCON_INT_START | I9100_MCT_L_TCON_INTERVAL_MODE,
-                       I9100_MCT_L1_TCON, I9100_MCT_L_WSTAT_TCON);
+    (void)mct_l_write(cpu, I9100_MCT_L_TCON_TIMER_START | I9100_MCT_L_TCON_INT_START | I9100_MCT_L_TCON_INTERVAL_MODE,
+                      I9100_MCT_L_TCON_OFF, I9100_MCT_L_WSTAT_TCON);
 }
 
 void I9100_timer_enabled(int enable)
@@ -487,16 +503,21 @@ void I9100_handle_interrupt(void *context)
         i9100_smp_handle_sgi(irq);
         return;
     }
-    /* Secondary CPU path: service CPU1 MCT Local Timer L1 (SPI 48 / INTID 80)
+    /* Secondary CPU path: service CPU(1..3) MCT Local Timer L(cpu)
      * for per-CPU Mach ticks; EOI any other unexpected non-SGI safely without
      * touching CPU0 global MCT/WDT/USB-CDC state. */
     if(cpu!=0U){
         if(irq==I9100_MCT_L1_IRQ){
-            write_reg(i9100_mct, I9100_MCT_L1_INT_CSTAT, 1U);
-            write_reg(i9100_mct, I9100_MCT_L1_INT_CSTAT, 1U);
+            uint32_t cstat_off = I9100_MCT_L_BASE(cpu) + I9100_MCT_L_CSTAT_OFF;
+            write_reg(i9100_mct, cstat_off, 1U);
+            write_reg(i9100_mct, cstat_off, 1U);
             write_reg(cpu_if, I9100_GIC_CPU_EOI, ack);
             drain();
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+            i9100_smp_note_cpu_timer_irq(cpu);
+#else
             i9100_smp_note_cpu1_timer_irq();
+#endif
             rtclock_intr(regs);
             return;
         }

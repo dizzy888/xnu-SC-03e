@@ -1140,6 +1140,9 @@ static int sc03e_display_blanked;
 /* [0]=magic 0x42525431, [1]=level(0..255), [2]=dark_alpha, [3]=set_count,
  * [4]=prop_calls, [5]=gamma_calls, [6]=last_raw, [7]=win4_active */
 volatile uint32_t sc03e_brightness_diag[8] = { 0x42525431U, 255U, 0U, 0U, 0U, 0U, 255U, 0U };
+/* [0]=active_win, [1]=WINCON4, [2]=SHADOWCON, [3]=WINCHMAP2,
+ * [4]=VIDOSD4C, [5]=VIDW4ALPHA0, [6]=BLENDCON, [7]=WIN4MAP */
+volatile uint32_t sc03e_fimd_bright_regs[8] = { 0U };
 
 static void sc03e_fimd_apply_brightness_unlocked(uint32_t level, int blanked)
 {
@@ -1147,8 +1150,8 @@ static void sc03e_fimd_apply_brightness_unlocked(uint32_t level, int blanked)
         return;
     /* Exynos 4412 FIMD0 Window 4 sits strictly above active scanout (WIN2):
      * WIN4MAP bit 24 selects hardware solid black (0 DRAM bandwidth), blended
-     * via 8-bit VIDW4ALPHA0 (0x023C) + 4-bit VIDOSD4C (0x0088) plane alpha.
-     * On Super AMOLED (s6e8aa0), dimming RGB linearly reduces real OLED power! */
+     * via 8-bit VIDW4ALPHA0 (0x023C) + BLENDCON (0x0260=1) + 4-bit VIDOSD4C (0x0088).
+     * Do NOT write BLENDEQ4 (0x0250) — not present on Exynos 4412 FIMD v6! */
     const uint32_t c4_en = 1U << 4;
     const uint32_t c4_prot = 1U << 14;
     uint32_t sc = *(volatile unsigned int *)(i9100_fimd_map + 0x34U);
@@ -1162,13 +1165,23 @@ static void sc03e_fimd_apply_brightness_unlocked(uint32_t level, int blanked)
         __asm__ volatile("dsb sy" ::: "memory");
         sc03e_brightness_diag[2] = 0U;
         sc03e_brightness_diag[7] = 0U;
+        sc03e_fimd_bright_regs[0] = sc03e_active_win;
+        sc03e_fimd_bright_regs[1] = *(volatile unsigned int *)(i9100_fimd_map + 0x30U);
+        sc03e_fimd_bright_regs[2] = *(volatile unsigned int *)(i9100_fimd_map + 0x34U);
+        sc03e_fimd_bright_regs[3] = *(volatile unsigned int *)(i9100_fimd_map + 0x3CU);
+        sc03e_fimd_bright_regs[4] = *(volatile unsigned int *)(i9100_fimd_map + 0x88U);
+        sc03e_fimd_bright_regs[5] = *(volatile unsigned int *)(i9100_fimd_map + 0x23CU);
+        sc03e_fimd_bright_regs[6] = *(volatile unsigned int *)(i9100_fimd_map + 0x260U);
+        sc03e_fimd_bright_regs[7] = *(volatile unsigned int *)(i9100_fimd_map + 0x190U);
         return;
     }
 
-    uint32_t eff = level < 24U ? 24U : level;
-    uint32_t dark = 255U - eff; /* 1..231 */
+    uint32_t eff = 20U + (level * 235U) / 255U; /* 20..255 so slider 0% stays legible */
+    uint32_t dark = 255U - eff; /* 0..235 */
     uint32_t a4 = (dark + 8U) >> 4;
     if (a4 > 15U) a4 = 15U;
+    uint32_t a4_both = (a4 << 20) | (a4 << 16) | (a4 << 12) | (a4 << 8) | (a4 << 4) | a4;
+    uint32_t a8_rgb = (dark << 16) | (dark << 8) | dark;
     uint32_t fb_pa = i9100_fb_physical ? i9100_fb_physical : 0x5EC00000U;
 
     *(volatile unsigned int *)(i9100_fimd_map + 0x34U) = sc | c4_prot;
@@ -1176,11 +1189,15 @@ static void sc03e_fimd_apply_brightness_unlocked(uint32_t level, int blanked)
     *(volatile unsigned int *)(i9100_fimd_map + 0xC0U) = fb_pa;
     *(volatile unsigned int *)(i9100_fimd_map + 0xF0U) = fb_pa + I9100_PANEL_BYTES;
     *(volatile unsigned int *)(i9100_fimd_map + 0x110U) = I9100_PANEL_ROW;
-    /* Full-panel 720x1280 solid black overlay */
+    /* Full-panel 720x1280 solid black overlay.
+     * Exynos 4412 samsung_fimd.h: VIDW4ALPHA0=0x023C, VIDW4ALPHA1=0x0240,
+     * BLENDCON=0x0260 (bit 0 = 1 selects 8-bit alpha). */
     *(volatile unsigned int *)(i9100_fimd_map + 0x80U) = 0U;
     *(volatile unsigned int *)(i9100_fimd_map + 0x84U) = ((I9100_PANEL_W - 1U) << 11) | (I9100_PANEL_H - 1U);
-    *(volatile unsigned int *)(i9100_fimd_map + 0x88U) = (a4 << 20) | (a4 << 16) | (a4 << 12);
-    *(volatile unsigned int *)(i9100_fimd_map + 0x23CU) = (dark << 16) | (dark << 8) | dark;
+    *(volatile unsigned int *)(i9100_fimd_map + 0x88U) = a4_both;
+    *(volatile unsigned int *)(i9100_fimd_map + 0x23CU) = a8_rgb;
+    *(volatile unsigned int *)(i9100_fimd_map + 0x240U) = a8_rgb;
+    *(volatile unsigned int *)(i9100_fimd_map + 0x260U) = 1U;
     *(volatile unsigned int *)(i9100_fimd_map + 0x190U) = (1U << 24); /* WIN4MAP solid black */
     /* WINCON4: 24bpp 888, WSWP=1, BLD_PIX=0 (plane alpha), ALPHA_SEL=0 (ALPHA0), ENWIN_F=1 */
     *(volatile unsigned int *)(i9100_fimd_map + 0x30U) = (11U << 2) | (1U << 15) | 1U;
@@ -1189,6 +1206,14 @@ static void sc03e_fimd_apply_brightness_unlocked(uint32_t level, int blanked)
     __asm__ volatile("dsb sy" ::: "memory");
     sc03e_brightness_diag[2] = dark;
     sc03e_brightness_diag[7] = 1U;
+    sc03e_fimd_bright_regs[0] = sc03e_active_win;
+    sc03e_fimd_bright_regs[1] = *(volatile unsigned int *)(i9100_fimd_map + 0x30U);
+    sc03e_fimd_bright_regs[2] = *(volatile unsigned int *)(i9100_fimd_map + 0x34U);
+    sc03e_fimd_bright_regs[3] = *(volatile unsigned int *)(i9100_fimd_map + 0x3CU);
+    sc03e_fimd_bright_regs[4] = *(volatile unsigned int *)(i9100_fimd_map + 0x88U);
+    sc03e_fimd_bright_regs[5] = *(volatile unsigned int *)(i9100_fimd_map + 0x23CU);
+    sc03e_fimd_bright_regs[6] = *(volatile unsigned int *)(i9100_fimd_map + 0x260U);
+    sc03e_fimd_bright_regs[7] = *(volatile unsigned int *)(i9100_fimd_map + 0x190U);
 }
 
 void sc03e_display_set_brightness(uint32_t level_0_255)

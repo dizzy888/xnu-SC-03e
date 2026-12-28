@@ -58,6 +58,10 @@ void cause_ast_check(processor_t processor)
     target_cpu = processor->cpu_id;
     if (target_cpu < 0 || target_cpu >= MAX_CPUS || target_cpu == cpu_number())
         return;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (target_cpu < 4 && sc03e_smp_s3b_active[target_cpu] == 0U)
+        return;
+#endif
     if (cpu_datap(target_cpu) != NULL) {
         cpu_datap(target_cpu)->cpu_pending_ast |= AST_PREEMPT;
     }
@@ -71,9 +75,16 @@ int cpu_signal_handler(arm_saved_state_t *regs)
 {
     (void)regs;
 #if defined(BOARD_CONFIG_EXYNOS4210_I9100)
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    int ccpu = cpu_number();
+    if (ccpu >= 0 && ccpu < 4 && sc03e_smp_s3b_active[ccpu] != 0U) {
+        ast_on(AST_PREEMPT);
+    }
+#else
     if (i9100_smp_s3b_active != 0U) {
         ast_on(AST_PREEMPT);
     }
+#endif
 #endif
     return 0;
 }
@@ -87,6 +98,10 @@ void i9100_machine_signal_idle(processor_t processor)
     target_cpu = processor->cpu_id;
     if (target_cpu < 0 || target_cpu >= MAX_CPUS || target_cpu == cpu_number())
         return;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+    if (target_cpu < 4 && sc03e_smp_s3b_active[target_cpu] == 0U)
+        return;
+#endif
     i9100_smp_send_sgi((uint32_t)target_cpu, I9100_SMP_SGI_IDLE);
 }
 #endif

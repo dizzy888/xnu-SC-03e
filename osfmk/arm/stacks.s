@@ -56,4 +56,34 @@ _i9100_smp_cpu1_irqstack:
 	.space (8192), 0
 	.globl _i9100_smp_cpu1_irqstack_top
 _i9100_smp_cpu1_irqstack_top:
+
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	.align 4
+	.globl _i9100_smp_cpu2_svcstack
+_i9100_smp_cpu2_svcstack:
+	.space (8192), 0
+	.globl _i9100_smp_cpu2_svcstack_top
+_i9100_smp_cpu2_svcstack_top:
+
+	.align 4
+	.globl _i9100_smp_cpu2_irqstack
+_i9100_smp_cpu2_irqstack:
+	.space (8192), 0
+	.globl _i9100_smp_cpu2_irqstack_top
+_i9100_smp_cpu2_irqstack_top:
+
+	.align 4
+	.globl _i9100_smp_cpu3_svcstack
+_i9100_smp_cpu3_svcstack:
+	.space (8192), 0
+	.globl _i9100_smp_cpu3_svcstack_top
+_i9100_smp_cpu3_svcstack_top:
+
+	.align 4
+	.globl _i9100_smp_cpu3_irqstack
+_i9100_smp_cpu3_irqstack:
+	.space (8192), 0
+	.globl _i9100_smp_cpu3_irqstack_top
+_i9100_smp_cpu3_irqstack_top:
+#endif
 #endif

@@ -123,6 +123,9 @@
 #include <arm/cpu_data.h>
 #include <arm/i9100_smp.h>
 extern kern_return_t i9100_smp_register_cpu1(cpu_id_t cpu_id);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern kern_return_t i9100_smp_register_cpu(uint32_t cpu, cpu_id_t cpu_id);
+#endif
 #endif
 
 #include <i386/pmCPU.h>
@@ -374,11 +377,25 @@ kernel_bootstrap_thread(void)
 	if (i9100_smp_diag.requested_stage >= 4U &&
 	    i9100_smp_diag.active_stage >= 3U &&
 	    cpu_data_ptr[1] == NULL) {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+		for (uint32_t c = 1U; c <= 3U; c++) {
+			if (sc03e_smp_gic_ready[c] == 0U)
+				continue;
+			(void)i9100_smp_register_cpu(c, (cpu_id_t)c);
+		}
+		for (uint32_t c = 1U; c <= 3U; c++) {
+			if (cpu_data_ptr[c] != NULL &&
+			    cpu_data_ptr[c]->cpu_processor != PROCESSOR_NULL) {
+				(void)processor_start(cpu_data_ptr[c]->cpu_processor);
+			}
+		}
+#else
 		if (i9100_smp_register_cpu1((cpu_id_t)1) == KERN_SUCCESS &&
 		    cpu_data_ptr[1] != NULL &&
 		    cpu_data_ptr[1]->cpu_processor != PROCESSOR_NULL) {
 			(void)processor_start(cpu_data_ptr[1]->cpu_processor);
 		}
+#endif
 	}
 #endif
 

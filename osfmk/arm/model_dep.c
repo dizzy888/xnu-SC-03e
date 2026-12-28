@@ -157,7 +157,16 @@ static void machine_conf(void)
      * Mach scheduler (max_cpus=2). Default/S1/S2/S3-a stay strictly UP (1).
      */
     if (i9100_smp_diag.requested_stage >= 4U && i9100_smp_diag.active_stage >= 3U) {
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+        unsigned long ready_cpus = 1UL;
+        for (uint32_t c = 1U; c < 4U; c++) {
+            if (sc03e_smp_gic_ready[c] != 0U)
+                ready_cpus = (unsigned long)(c + 1U);
+        }
+        ml_init_max_cpus(ready_cpus);
+#else
         ml_init_max_cpus(2);
+#endif
     } else {
         ml_init_max_cpus(1);
     }

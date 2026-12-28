@@ -48,6 +48,17 @@ extern void i9100_smp_cpu1_s3a_phys_entry(void);
 extern void i9100_smp_cpu1_virt_entry(void);
 extern char i9100_smp_cpu1_svcstack_top[];
 extern char i9100_smp_cpu1_irqstack_top[];
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern char i9100_smp_cpu2_svcstack_top[];
+extern char i9100_smp_cpu2_irqstack_top[];
+extern char i9100_smp_cpu3_svcstack_top[];
+extern char i9100_smp_cpu3_irqstack_top[];
+volatile uint32_t sc03e_smp_gic_ready[4] = { 1U, 0U, 0U, 0U };
+volatile uint32_t sc03e_smp_s3b_go[4] = { 1U, 0U, 0U, 0U };
+volatile uint32_t sc03e_smp_s3b_active[4] = { 1U, 0U, 0U, 0U };
+volatile uint32_t sc03e_smp_mach_online[4] = { 1U, 0U, 0U, 0U };
+volatile uint32_t sc03e_smp_timer_irqs[4] = { 0U, 0U, 0U, 0U };
+#endif
 extern char ExceptionVectorsBase[];
 extern void I9100_interrupt_init_secondary(void);
 extern volatile uint32_t i9100_cpu1_gic_ctrl_readback;
@@ -654,28 +665,56 @@ void i9100_smp_note_cpu1_timer_irq(void)
 	i9100_smp_diag.s3b_cpu1_timer_irqs = i9100_smp_diag.s3b_cpu1_timer_irqs + 1U;
 }
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+void i9100_smp_note_cpu_timer_irq(uint32_t cpu)
+{
+	if (cpu < 4U)
+		sc03e_smp_timer_irqs[cpu] = sc03e_smp_timer_irqs[cpu] + 1U;
+	if (cpu == 1U)
+		i9100_smp_diag.s3b_cpu1_timer_irqs = i9100_smp_diag.s3b_cpu1_timer_irqs + 1U;
+}
+#endif
+
 void i9100_smp_cpu1_s3a_main(void)
 {
-	i9100_smp_diag.cpu1_sctlr = smp_read_sctlr();
-	i9100_smp_diag.cpu1_vbar = smp_read_vbar();
-	i9100_smp_diag.cpu1_mpidr = smp_read_mpidr();
-	i9100_smp_diag.cpu1_actlr = smp_read_actlr();
-	smp_dsb();
-	i9100_smp_diag.cpu1_virt_entered = 1U;
-	smp_dsb();
-	smp_sev();
+	uint32_t cpu = smp_read_mpidr() & 3U;
+	if (cpu == 1U) {
+		i9100_smp_diag.cpu1_sctlr = smp_read_sctlr();
+		i9100_smp_diag.cpu1_vbar = smp_read_vbar();
+		i9100_smp_diag.cpu1_mpidr = smp_read_mpidr();
+		i9100_smp_diag.cpu1_actlr = smp_read_actlr();
+		smp_dsb();
+		i9100_smp_diag.cpu1_virt_entered = 1U;
+		smp_dsb();
+		smp_sev();
+	}
 
 	smp_init_secondary_gic();
-	i9100_smp_diag.cpu1_gic_ctrl_readback = smp_read_cpu1_gic_ctrl_readback();
+	if (cpu == 1U)
+		i9100_smp_diag.cpu1_gic_ctrl_readback = smp_read_cpu1_gic_ctrl_readback();
 	smp_enable_irq();
-	i9100_smp_diag.cpu1_gic_ready = 1U;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	if (cpu < 4U)
+		sc03e_smp_gic_ready[cpu] = 1U;
+#endif
+	if (cpu == 1U)
+		i9100_smp_diag.cpu1_gic_ready = 1U;
 	smp_dsb();
 	smp_sev();
 
 #if !defined(I9100_SMP_HOST_TEST) && defined(__arm__)
 	for (;;) {
-		if (i9100_smp_s3b_go != 0U) {
+		uint32_t go = (cpu == 1U) ? i9100_smp_s3b_go : 0U;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+		if (cpu < 4U && sc03e_smp_s3b_go[cpu] != 0U)
+			go = 1U;
+#endif
+		if (go != 0U) {
 			__asm__ __volatile__("cpsid if" ::: "memory");
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+			if (cpu < 4U)
+				sc03e_smp_s3b_active[cpu] = 1U;
+#endif
 			i9100_smp_s3b_active = 1U;
 			smp_dsb();
 			init_vfp();
@@ -690,6 +729,9 @@ void i9100_smp_cpu1_s3a_main(void)
 void i9100_smp_kick_cpu1_s3b(void)
 {
 	i9100_smp_s3b_go = 1U;
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+	sc03e_smp_s3b_go[1] = 1U;
+#endif
 	smp_dsb();
 	i9100_smp_send_sgi(1U, I9100_SMP_SGI_WAKE);
 	smp_sev();
@@ -708,6 +750,33 @@ int i9100_smp_wait_cpu1_online(void)
 	}
 	return 0;
 }
+
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+void i9100_smp_kick_cpu_s3b(uint32_t cpu)
+{
+	if (cpu == 0U || cpu >= 4U)
+		return;
+	if (cpu == 1U)
+		i9100_smp_s3b_go = 1U;
+	sc03e_smp_s3b_go[cpu] = 1U;
+	smp_dsb();
+	i9100_smp_send_sgi(cpu, I9100_SMP_SGI_WAKE);
+	smp_sev();
+}
+
+int i9100_smp_wait_cpu_online(uint32_t cpu)
+{
+	uint32_t iter;
+	if (cpu == 0U || cpu >= 4U)
+		return 0;
+	for (iter = 1U; iter <= I9100_SMP_S3B_ONLINE_POLL_MAX; iter++) {
+		smp_dsb();
+		if (sc03e_smp_mach_online[cpu] != 0U)
+			return 1;
+	}
+	return 0;
+}
+#endif
 
 static int smp_poll_cpu1_mailbox_limit(volatile struct i9100_smp_cpu1_mailbox *mbox,
                                        uint32_t mbox_pa,
@@ -1222,6 +1291,57 @@ void i9100_smp_stage2_wake_cpu1(void)
 						            i9100_smp_diag.ipi_rx_count,
 						            i9100_smp_diag.ipi_tx_count,
 						            i9100_smp_diag.inform5_fast_polls);
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E) && !defined(I9100_SMP_HOST_TEST)
+						/* Exynos 4412 Quad: sequentially wake CPU2 and CPU3 into the
+						 * same Stage S3-a virtual+GIC pen (per-CPU NS SYSRAM +0x1C+4*cpu,
+						 * PMU +0x80*cpu, SMC_CMD_CPU1BOOT(cpu), SGI0). */
+						if (i9100_smp_diag.requested_stage >= 4U) {
+							uintptr_t ns_va_q = smp_io_map(I9100_SYSRAM_NS_PA, I9100_SYSRAM_SIZE);
+							for (uint32_t qcpu = 2U; qcpu <= 3U; qcpu++) {
+								uint32_t pmu_cfg_off = qcpu * 0x80U;
+								uint32_t pmu_st_off = pmu_cfg_off + 4U;
+								uint32_t p;
+								mbox->magic = 0U;
+								mbox->heartbeat = 0U;
+								mbox->mpidr = 0U;
+								mbox->actlr = 0U;
+								mbox->svc_stack_top = (qcpu == 2U)
+								    ? (uint32_t)(uintptr_t)i9100_smp_cpu2_svcstack_top
+								    : (uint32_t)(uintptr_t)i9100_smp_cpu3_svcstack_top;
+								mbox->irq_stack_top = (qcpu == 2U)
+								    ? (uint32_t)(uintptr_t)i9100_smp_cpu2_irqstack_top
+								    : (uint32_t)(uintptr_t)i9100_smp_cpu3_irqstack_top;
+								smp_clean_range((uintptr_t)i9100_smp_cpu1_page, tramp_pa,
+								                I9100_SMP_CPU1_MAILBOX_OFF + sizeof(*mbox));
+								smp_dsb();
+								if ((smp_r32(pmu_base, pmu_st_off) & I9100_PMU_CORE_LOCAL_PWR_EN) != I9100_PMU_CORE_LOCAL_PWR_EN) {
+									smp_w32(pmu_base, pmu_cfg_off, I9100_PMU_CORE_LOCAL_PWR_EN);
+									smp_dsb();
+									for (p = 0U; p < I9100_SMP_PMU_POLL_MAX; p++) {
+										if ((smp_r32(pmu_base, pmu_st_off) & I9100_PMU_CORE_LOCAL_PWR_EN) == I9100_PMU_CORE_LOCAL_PWR_EN)
+											break;
+									}
+								}
+								if (ns_va_q) {
+									smp_w32(ns_va_q, 0x1CU + 4U * qcpu, tramp_pa);
+									smp_dsb();
+								}
+								(void)smp_exynos_smc(I9100_SMC_CMD_CPU1BOOT, qcpu, 0U, 0U);
+								smp_dsb();
+								smp_sev();
+								if (gic_base) {
+									smp_w32(gic_base, I9100_SMP_GIC_DIST_SOFTINT, (1U << (16U + qcpu)));
+									smp_dsb();
+								}
+								smp_sev();
+								if (smp_wait_flag_u32(&sc03e_smp_gic_ready[qcpu], 1U, mct_base, 1U)) {
+									smp_kprintf("sc03e SMP S3-a: CPU%u virt+GIC OK!\n", qcpu);
+								} else {
+									smp_kprintf("sc03e SMP S3-a: CPU%u wake timeout; skipping\n", qcpu);
+								}
+							}
+						}
+#endif
 					} else {
 						i9100_smp_diag.s3a_error = I9100_SMP_ERR_S3A_IPI_TIMEOUT;
 						i9100_smp_diag.error = I9100_SMP_ERR_S3A_IPI_TIMEOUT;
