@@ -698,6 +698,21 @@ static void uctl_command(void)
 						? "OK wifi-join-queued" : "ERR wifi-not-ready";
 				}
 			}
+		} else if (!strcmp(verb, "fps-test")) {
+			if (!uctl_enabled) answer = "ERR disabled";
+			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
+			else {
+				extern unsigned sc03e_fps_format_diag(char *out, unsigned cap);
+				unsigned used = sc03e_fps_format_diag((char *)uctl_data, sizeof(uctl_data));
+				static char hdr[26];
+				uctl_doff = 0; uctl_dlen = used;
+				memcpy(hdr, "OK DATA ", 8);
+				uctl_hex8(hdr + 8, 0);
+				hdr[16] = ' ';
+				uctl_hex8(hdr + 17, used);
+				hdr[25] = '\0';
+				answer = hdr;
+			}
 		} else if (!strcmp(verb, "bt-test") || !strcmp(verb, "bt-probe")) {
 			if (!uctl_enabled) answer = "ERR disabled";
 			else if (uctl_doff < uctl_dlen) answer = "ERR busy";

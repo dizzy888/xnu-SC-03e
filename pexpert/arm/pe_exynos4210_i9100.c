@@ -1539,6 +1539,52 @@ vm_offset_t sc03e_active_scanout_va(void)
  * [8..23]=rolling last-16 frame timestamps (us) for exact live FPS calculation */
 volatile uint32_t sc03e_fps_diag[24] = { 0x46505331U };
 
+#if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
+extern volatile uint32_t sc03e_swap_diag[16];
+unsigned sc03e_fps_format_diag(char *out, unsigned cap)
+{
+    if (!out || cap < 64U) return 0U;
+    uint32_t ring = sc03e_fps_diag[1];
+    uint32_t avg_us = 0U, fps_x10 = 0U, min_us = 0xFFFFFFFFU, max_us = 0U;
+    uint32_t n = (ring >= 16U) ? 16U : ring;
+    if (n >= 2U) {
+        uint32_t prev = sc03e_fps_diag[8U + ((ring - n) & 15U)];
+        uint64_t sum = 0ULL;
+        for (uint32_t i = 1U; i < n; i++) {
+            uint32_t cur = sc03e_fps_diag[8U + ((ring - n + i) & 15U)];
+            uint32_t dt = cur - prev;
+            if (dt > 0U && dt < 5000000U) {
+                sum += dt;
+                if (dt < min_us) min_us = dt;
+                if (dt > max_us) max_us = dt;
+            }
+            prev = cur;
+        }
+        avg_us = (uint32_t)(sum / (uint64_t)(n - 1U));
+        if (avg_us) fps_x10 = 10000000U / avg_us;
+        if (min_us == 0xFFFFFFFFU) min_us = 0U;
+    }
+    int m = snprintf(out, cap,
+        "FPS avg=%u.%u dt=%uus (min=%u max=%u) wait=%uus chg=%u unchg=%u shd=%u pend=%u to=%u\n"
+        "SWAP ok=%u rej=%u noop=%u w33=%u(v=%u) mask=%x,%x surf=%u tx=%u mali_w=%uus fimd=%uus\n"
+        "BRIGHT lvl=%u dark=%u sets=%u win4=%u win=%u wc4=%x sc=%x\n",
+        fps_x10 / 10U, fps_x10 % 10U, avg_us, min_us, max_us,
+        sc03e_fps_diag[2], sc03e_fps_diag[3], sc03e_fps_diag[4],
+        sc03e_fps_diag[5], sc03e_fps_diag[6], sc03e_fps_diag[7],
+        sc03e_swap_diag[1], sc03e_swap_diag[2], sc03e_swap_diag[3],
+        sc03e_swap_diag[4], sc03e_swap_diag[6],
+        sc03e_swap_diag[7], sc03e_swap_diag[8],
+        sc03e_swap_diag[9], sc03e_swap_diag[10],
+        sc03e_swap_diag[11], sc03e_swap_diag[12],
+        sc03e_brightness_diag[1], sc03e_brightness_diag[2],
+        sc03e_brightness_diag[3], sc03e_brightness_diag[7],
+        sc03e_fimd_bright_regs[0], sc03e_fimd_bright_regs[1],
+        sc03e_fimd_bright_regs[2]);
+    if (m < 0) return 0U;
+    return ((unsigned)m >= cap) ? (cap - 1U) : (unsigned)m;
+}
+#endif
+
 int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
                                    uint32_t stride, uint32_t fmt, uint64_t *seq)
 {

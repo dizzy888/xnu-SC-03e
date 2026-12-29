@@ -150,6 +150,7 @@ static volatile uint32_t w_rssi_ev_cnt;
 static volatile uint32_t w_if_ioc_hist[4];
 static volatile uint32_t w_if_ioc_idx;
 static volatile uint32_t w_dbg_retry_cnt;
+static volatile uint32_t w_link_lost_pending, w_link_lost_cnt, w_in_assoc;
 struct wifi_tcp_tr {
     uint16_t port;
     uint8_t  ip2, ip3;
@@ -736,15 +737,22 @@ static int sdpcm_poll_rx_once(void)
                     ((etype & 0xFFU) << 24) | ((estatus & 0xFFFU) << 12) | (ereason & 0xFFFU);
                 w_dbg_ev_idx++;
                 if (etype == 16U /* WLC_E_LINK */) {
-                    if ((eflags & 1U) && w_cur_ssid_len > 0U && (!w_wpa_expected || w_wpa_done))
+                    if ((eflags & 1U) && w_cur_ssid_len > 0U && (!w_wpa_expected || w_wpa_done)) {
                         sc03e_wifi_st.link_up = 1U;
-                    else if (!(eflags & 1U))
+                    } else if (!(eflags & 1U)) {
                         sc03e_wifi_st.link_up = 0U;
+                        if (!w_in_assoc)
+                            w_link_lost_pending = 1U;
+                    }
                 } else if (etype == 0U /* WLC_E_SET_SSID */) {
                     if (estatus == 0U && !w_wpa_expected) sc03e_wifi_st.link_up = 1U;
                     else if (estatus != 0U) w_assoc_fail = 1;
-                } else if (etype == 6U || etype == 12U) {
+                } else if (etype == 5U /* WLC_E_DEAUTH */ || etype == 6U /* WLC_E_DEAUTH_IND */ ||
+                           etype == 11U /* WLC_E_DISASSOC */ || etype == 12U /* WLC_E_DISASSOC_IND */ ||
+                           etype == 31U /* WLC_E_BCNLOST_MSG */) {
                     sc03e_wifi_st.link_up = 0U;
+                    if (!w_in_assoc)
+                        w_link_lost_pending = 1U;
                 }
             }
         }
@@ -1444,9 +1452,38 @@ static int wifi_directed_scan_ssid(const uint8_t *ssid, uint32_t slen, uint32_t 
     return 0;
 }
 
+static void wifi_handle_link_lost(void)
+{
+    int need_notify = 0;
+    int need_dl_off = 0;
+    w_state_lock();
+    if (sc03e_wifi_st.link_up || w_cur_ssid_len > 0U || w_kdl_on > w_kdl_off)
+        need_notify = 1;
+    if (w_kdl_on > w_kdl_off)
+        need_dl_off = 1;
+    sc03e_wifi_st.link_up = 0U;
+    w_cur_ssid_len = 0U;
+    bzero(w_cur_ssid, 32U);
+    bzero(w_cur_bssid, 6U);
+    w_wpa_active = w_wpa_expected = w_wpa_done = w_wpa_m1_seen = w_wpa_replay_valid = 0;
+    w_assoc_result = 0U;
+    w_state_unlock();
+    if (need_notify) {
+        w_link_lost_cnt++;
+        wifi_post_80211_event(3U); /* APPLE80211_M_BSSID_CHANGED */
+        wifi_post_80211_event(4U); /* APPLE80211_M_LINK_CHANGED */
+        if (need_dl_off)
+            wifi_post_dl_event(KEV_DL_LINK_OFF);
+        kprintf("SC03E WIFI link lost notified cnt=%u kdl=%u/%u\n",
+            (unsigned)w_link_lost_cnt, (unsigned)w_kdl_on, (unsigned)w_kdl_off);
+    }
+}
+
 static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
 {
     if (!sc03e_wifi_st.f2_ready || ad_len < 56U) return EINVAL;
+    w_in_assoc = 1U;
+    w_link_lost_pending = 0U;
     uint16_t auth_lo = (uint16_t)ad[6] | ((uint16_t)ad[7] << 8);
     uint16_t auth_hi = (uint16_t)ad[8] | ((uint16_t)ad[9] << 8);
     uint32_t slen = (uint32_t)ad[12] | ((uint32_t)ad[13] << 8) |
@@ -1457,12 +1494,15 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
     memcpy(w_cur_ssid, ad + 16U, slen);
     memcpy(w_cur_bssid, ad + 48U, 6U);
     uint32_t was_up = sc03e_wifi_st.link_up;
+    int need_dl_off = (w_kdl_on > w_kdl_off);
     w_auth_lower = auth_lo; w_auth_upper = auth_hi;
     sc03e_wifi_st.link_up = 0U;
     w_assoc_result = 0xFFFFU; /* wifid 0x6b4ea in-progress sentinel */
-    if (was_up) {
+    if (was_up || need_dl_off) {
+        wifi_post_80211_event(3U);
         wifi_post_80211_event(4U);
-        wifi_post_dl_event(KEV_DL_LINK_OFF);
+        if (need_dl_off)
+            wifi_post_dl_event(KEV_DL_LINK_OFF);
         IOSleep(60);
     }
     w_wpa_active = w_wpa_expected = w_wpa_done = w_wpa_m1_seen = w_wpa_replay_valid = w_assoc_fail = 0;
@@ -1644,6 +1684,12 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
     if (linked) {
         if (wpa_mac_nonzero(w_wpa_bssid))
             memcpy(w_cur_bssid, w_wpa_bssid, 6U);
+        /* Guarantee balanced LINK_OFF before LINK_ON so IPConfiguration and
+         * SpringBoard status bar always see a clean link-up transition. */
+        if (w_kdl_on > w_kdl_off) {
+            wifi_post_dl_event(KEV_DL_LINK_OFF);
+            IOSleep(40);
+        }
         sc03e_wifi_st.link_up = 1U;
         w_assoc_result = 1U;
         if (w_en0)
@@ -1654,11 +1700,22 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
         wifi_post_80211_event(4U);
         wifi_post_dl_event(KEV_DL_LINK_ON);
         wifi_post_rssi_event(w_cur_rssi, -90);
+        w_link_lost_pending = 0U;
+        w_in_assoc = 0U;
         return 0;
     }
     w_wpa_active = 0;
+    w_cur_ssid_len = 0U;
+    bzero(w_cur_ssid, 32U);
+    bzero(w_cur_bssid, 6U);
     w_assoc_result = 9U;
     wifi_post_80211_event(9U);
+    wifi_post_80211_event(3U);
+    wifi_post_80211_event(4U);
+    if (w_kdl_on > w_kdl_off)
+        wifi_post_dl_event(KEV_DL_LINK_OFF);
+    w_link_lost_pending = 0U;
+    w_in_assoc = 0U;
     return EIO;
 }
 
@@ -1858,12 +1915,15 @@ static int wifi_handle_a80211(struct sc03e_apple80211req *req, int is_set)
                     (void)bcm_cdc_cmd(20U, 1, infra, 4U, &il, 0);
                     if (w_en0)
                         ifnet_set_flags(w_en0, IFF_UP | IFF_RUNNING, IFF_UP | IFF_RUNNING);
-                } else if (sc03e_wifi_st.link_up) {
+                } else if (sc03e_wifi_st.link_up || w_cur_ssid_len > 0U || w_kdl_on > w_kdl_off) {
                     sc03e_wifi_st.link_up = 0U; w_cur_ssid_len = 0U;
+                    bzero(w_cur_ssid, 32U);
                     bzero(w_cur_bssid, 6U);
                     w_wpa_active = w_wpa_expected = w_wpa_done = w_wpa_m1_seen = w_wpa_replay_valid = 0;
+                    wifi_post_80211_event(3U);
                     wifi_post_80211_event(4U);
-                    wifi_post_dl_event(KEV_DL_LINK_OFF);
+                    if (w_kdl_on > w_kdl_off)
+                        wifi_post_dl_event(KEV_DL_LINK_OFF);
                 }
                 wifi_post_80211_event(1U);
             }
@@ -1902,14 +1962,20 @@ static int wifi_handle_a80211(struct sc03e_apple80211req *req, int is_set)
             break;
         case 22: /* DISASSOCIATE */
             {
-                uint32_t was_up = sc03e_wifi_st.link_up;
+                uint32_t was_up = (sc03e_wifi_st.link_up || w_cur_ssid_len > 0U || w_kdl_on > w_kdl_off);
                 uint8_t d4[4] = { 0 }; uint32_t dl = 4U;
                 (void)bcm_cdc_cmd(52U, 1, d4, 0U, &dl, 0);
                 sc03e_wifi_st.link_up = 0U; w_assoc_result = 0U;
                 w_wpa_active = w_wpa_expected = w_wpa_done = w_wpa_m1_seen = w_wpa_replay_valid = 0;
                 w_cur_ssid_len = 0U;
+                bzero(w_cur_ssid, 32U);
                 bzero(w_cur_bssid, 6U);
-                if (was_up) { wifi_post_80211_event(4U); wifi_post_dl_event(KEV_DL_LINK_OFF); }
+                if (was_up) {
+                    wifi_post_80211_event(3U);
+                    wifi_post_80211_event(4U);
+                    if (w_kdl_on > w_kdl_off)
+                        wifi_post_dl_event(KEV_DL_LINK_OFF);
+                }
             }
             break;
         case 5: case 18: case 47: case 51: rc = 0; break;
@@ -2368,6 +2434,12 @@ static void wifi_worker_thread(void *param, wait_result_t wr)
         }
         w_unlock();
         if (w_wpa_eapol_tail != w_wpa_eapol_head) wifi_process_eapol();
+        if (w_link_lost_pending && !w_in_assoc) {
+            w_link_lost_pending = 0U;
+            wifi_handle_link_lost();
+            rssi_tick = 0U;
+            continue;
+        }
         uint32_t cur_tx = sc03e_wifi_st.tx_pkts;
         if (got || cur_tx != prev_tx) { prev_tx = cur_tx; idle_cnt = 0; }
         else {
@@ -2376,10 +2448,18 @@ static void wifi_worker_thread(void *param, wait_result_t wr)
             IOSleep(slp);
             if (sc03e_wifi_st.link_up) {
                 rssi_tick += slp;
-                if (rssi_tick >= 3000U) {
+                if (rssi_tick >= 2000U) {
                     rssi_tick = 0U;
-                    wifi_refresh_live_rssi();
-                    wifi_post_rssi_event(w_cur_rssi, -90);
+                    uint8_t bss[6] = { 0 };
+                    uint32_t bl = 6U, bss_st = 0xFFFFFFFFU;
+                    if (!w_in_assoc &&
+                        (bcm_cdc_cmd(23U /* WLC_GET_BSSID */, 0, bss, 6U, &bl, &bss_st) != 0 ||
+                         bss_st != 0U || !wpa_mac_nonzero(bss))) {
+                        w_link_lost_pending = 1U;
+                    } else {
+                        wifi_refresh_live_rssi();
+                        wifi_post_rssi_event(w_cur_rssi, -90);
+                    }
                 }
             }
         }
@@ -2504,9 +2584,10 @@ unsigned sc03e_wifi_format_diag(char *out, unsigned cap)
         uint32_t dip = sc03e_connectx_dst_ip;
         uint32_t iff = w_en0 ? (uint32_t)ifnet_flags(w_en0) : 0U;
         int m0 = snprintf(out + used, cap - used,
-            "  ip=%u.%u.%u.%u iff=%x kdl=%u/%u rty=%u rssi=%d/%u cx=%u/%u(%u.%u.%u.%u:%u) aks=%u/%u\n"
+            "  ip=%u.%u.%u.%u iff=%x kdl=%u/%u ll=%u rty=%u rssi=%d/%u cx=%u/%u(%u.%u.%u.%u:%u) aks=%u/%u\n"
             "  txp=a:%u/u:%u/dh:%u/6:%u/o:%u/s:%u/t:%u/b:%u/e:%u(l=%u) rxp=a:%u/u:%u/dh:%u/sa:%u/t:%u/b:%u(l=%u) ioc=%x,%x\n",
             ip4[0], ip4[1], ip4[2], ip4[3], iff, (unsigned)w_kdl_on, (unsigned)w_kdl_off,
+            (unsigned)w_link_lost_cnt,
             (unsigned)w_dbg_retry_cnt, (int)w_cur_rssi, (unsigned)w_rssi_ev_cnt,
             (unsigned)sc03e_connectx_cnt, (unsigned)sc03e_connectx_last_err,
             (unsigned)((dip >> 24) & 0xFFU), (unsigned)((dip >> 16) & 0xFFU),
