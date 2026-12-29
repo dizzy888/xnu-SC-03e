@@ -1657,7 +1657,7 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
         w_dbg_join_st = (uint32_t)attempt;
         w_dbg_ssid_st = ssid_st;
         if (rc != 0) continue;
-        int max_tries = (attempt == 0) ? 350 : 500;
+        int max_tries = (attempt == 0) ? 250 : ((attempt == 1) ? 300 : 350);
         for (int tries = 0; tries < max_tries; tries++) {
             w_lock();
             for (int r = 0; r < 12 && sdpcm_poll_rx_once(); r++) ;
@@ -1675,7 +1675,7 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
             }
             IOSleep(10);
         }
-        if (linked || w_wpa_m1_seen) break; /* Don't wipe an in-progress EAPOL handshake */
+        if (linked) break;
     }
     kprintf("SC03E WIFI assoc linked=%d auth=%u/%u adlen=%u klen=%u act=%d st=%u eapol=%u/%u m1=%d m3=%u done=%d fail=%d key=%u\n",
         linked, (unsigned)auth_lo, (unsigned)auth_hi, (unsigned)ad_len, (unsigned)w_dbg_klen,
@@ -1955,7 +1955,7 @@ static int wifi_handle_a80211(struct sc03e_apple80211req *req, int is_set)
                     /* Wait synchronously for wifi_worker_thread to finish association
                      * so w_assoc_result is already 1 (SUCCESS) or 9 (FAIL) when ioctl
                      * returns — satisfies BOTH wifid 0x6b4ea (==0xFFFF) and 0x6beb2 (==0)! */
-                    for (int tw = 0; tw < 350 && w_assoc_done_seq == seq0; tw++)
+                    for (int tw = 0; tw < 600 && w_assoc_done_seq == seq0; tw++)
                         IOSleep(20);
                 } else rc = EFAULT;
             } else rc = EINVAL;

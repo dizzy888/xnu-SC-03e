@@ -34,11 +34,9 @@ static int i9100_respawn_guard_check(proc_t p, const char *path)
     unsigned kind = 0;
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
     /* iOS 7.1.2 on SC-03E: only throttle daemons that actually crash-loop
-     * without hardware backends (CommCenter has no cellular modem; BTServer
-     * has no BT radio). Do NOT block healthy mediaserverd, locationd, or
-     * passd now that AppleARMPE publishes iPhone3,3 / N92AP. */
+     * without hardware backends (CommCenter has no cellular modem).
+     * BTServer is allowed now that BCM4334 BT UART0 hardware is online. */
     if (!strcmp(base, "CommCenter")) kind = 4U;
-    else if (!strcmp(base, "BTServer")) kind = 6U;
     else if (!strcmp(base, "mDNSResponder")) kind = 7U;
     else return 0;
 #else

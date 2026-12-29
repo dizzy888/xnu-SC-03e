@@ -1621,16 +1621,13 @@ int ios7i9100_display_present_phys(uint32_t phys_addr, uint32_t bytes,
      * With dual-core SMP + 500 Hz (2 ms) Mach tick, return immediately on latch
      * with no artificial post-latch dead sleep. */
     if (changed) {
-        int hit_shd = 0, hit_pend = 0;
-        for (unsigned iter = 0; iter < 16U; iter++) {
+        int hit_shd = 0;
+        for (unsigned iter = 0; iter < 18U; iter++) {
             uint32_t shd = *(volatile unsigned int *)(i9100_fimd_map + 0x40A0U + 8U * w);
-            uint32_t pend = *(volatile unsigned int *)(i9100_fimd_map + 0x134U) & (1U << 1);
             if (shd == phys_addr) { hit_shd = 1; break; }
-            if (pend) { hit_pend = 1; break; }
             IOSleep(1);
         }
         if (hit_shd) sc03e_fps_diag[5]++;
-        else if (hit_pend) sc03e_fps_diag[6]++;
         else sc03e_fps_diag[7]++;
     }
     uint64_t wait_done = I9100_get_timebase();

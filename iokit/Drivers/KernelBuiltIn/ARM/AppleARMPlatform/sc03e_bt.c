@@ -84,6 +84,24 @@ static volatile uint32_t b_ring_lock;
 static kern_ctl_ref b_ctl_ref;
 static volatile uint32_t b_ctl_connected;
 static volatile uint32_t b_ctl_unit;
+static volatile uint32_t b_ctl_tx_bytes, b_ctl_rx_bytes, b_ctl_enq_err;
+static volatile uint32_t b_dev_tx_bytes, b_dev_rx_bytes;
+static volatile uint32_t b_last_ctl_opt, b_last_ctl_baud;
+static volatile uint8_t  b_ctl_first_tx[4];
+static volatile uint32_t b_ctl_first_n;
+static volatile int32_t  b_ctl_reg_err;
+static volatile uint32_t b_scan_req;
+static volatile uint32_t b_scan_state; /* 0=idle 1=running 2=done 3=busy 4=err */
+static volatile uint32_t b_scan_cnt;
+static volatile int32_t  b_scan_err;
+static volatile uint32_t b_scan_evts;
+struct bt_scan_dev {
+    uint8_t bdaddr[6];
+    int8_t  rssi;
+    uint8_t got_name;
+    char    name[32];
+};
+static struct bt_scan_dev b_scan_devs[8];
 
 #define BT_RX_RING_SZ 8192U
 #define BT_RX_RING_MASK (BT_RX_RING_SZ - 1U)
@@ -582,6 +600,7 @@ static int sc03e_bt_read(dev_t dev, struct uio *uio, int ioflag)
         b_unlock();
 
         if (got > 0U) {
+            b_dev_rx_bytes += got;
             int err = uiomove((caddr_t)chunk, (int)got, uio);
             if (err) return err;
             return 0; /* return promptly with available HCI bytes */
@@ -606,6 +625,7 @@ static int sc03e_bt_write(dev_t dev, struct uio *uio, int ioflag)
         if (m == 0) {
             for (int i = 0; i < n; i++) {
                 if (bt_uart_tx_byte(buf[i]) != 0) return EIO;
+                b_dev_tx_bytes++;
             }
         } else if (m == 1 && n > 0) { /* /dev/btwake */
             int on = (buf[0] != 0 && buf[0] != '0');
@@ -720,6 +740,7 @@ static errno_t bt_ctl_connect(kern_ctl_ref kctlref, struct sockaddr_ctl *sac, vo
     (void)kctlref;
     if (unitinfo) *unitinfo = NULL;
     b_gpio_out(b_gpio_r + 0x0C0U, 6, 1); /* BT_EN high */
+    b_gpio_out(b_gpio_r + 0xC60U, 1, 1); /* BT_WAKE high */
     bt_uart_drain_rx();
     b_ctl_unit = sac ? sac->sc_unit : 0U;
     b_ctl_connected = 1U;
@@ -749,10 +770,13 @@ static errno_t bt_ctl_send(kern_ctl_ref kctlref, u_int32_t unit, void *unitinfo,
         if (chunk > sizeof(buf)) chunk = sizeof(buf);
         mbuf_copydata(m, off, chunk, buf);
         for (size_t i = 0; i < chunk; i++) {
+            if (b_ctl_first_n < 4U)
+                b_ctl_first_tx[b_ctl_first_n++] = buf[i];
             if (bt_uart_tx_byte(buf[i]) != 0) {
                 mbuf_freem(m);
                 return EIO;
             }
+            b_ctl_tx_bytes++;
         }
         off += chunk;
     }
@@ -765,15 +789,19 @@ static errno_t bt_ctl_setopt(kern_ctl_ref kctlref, u_int32_t unit, void *unitinf
 {
     (void)kctlref; (void)unit; (void)unitinfo;
     u_long cmd = (u_long)(uint32_t)opt;
+    b_last_ctl_opt = (uint32_t)cmd;
     if ((cmd == TIOCSETA || cmd == TIOCSETAW || cmd == TIOCSETAF) && data && len >= sizeof(struct termios)) {
         b_termios = *(const struct termios *)data;
-        if (b_termios.c_ospeed >= 9600U && b_termios.c_ospeed <= 4000000U)
+        if (b_termios.c_ospeed >= 9600U && b_termios.c_ospeed <= 4000000U) {
+            b_last_ctl_baud = (uint32_t)b_termios.c_ospeed;
             bt_uart_set_baud((uint32_t)b_termios.c_ospeed);
+        }
         if (cmd == TIOCSETAF) bt_uart_drain_rx();
     } else if (cmd == BT_IOSSIOSPEED && data && len >= 4U) {
         uint32_t spd = *(const uint32_t *)data;
         if (spd >= 9600U && spd <= 4000000U) {
             b_termios.c_ispeed = b_termios.c_ospeed = spd;
+            b_last_ctl_baud = spd;
             bt_uart_set_baud(spd);
         }
     } else if (cmd == TIOCFLUSH) {
@@ -814,15 +842,124 @@ static void bt_register_kern_ctl(void)
     bzero(&kreg, sizeof(kreg));
     strlcpy(kreg.ctl_name, "com.apple.uart.bluetooth", sizeof(kreg.ctl_name));
     kreg.ctl_flags      = CTL_FLAG_REG_SOCK_STREAM;
-    kreg.ctl_sendsize   = 8192U;
-    kreg.ctl_recvsize   = 8192U;
+    kreg.ctl_sendsize   = 32768U;
+    kreg.ctl_recvsize   = 32768U;
     kreg.ctl_connect    = bt_ctl_connect;
     kreg.ctl_disconnect = bt_ctl_disconnect;
     kreg.ctl_send       = bt_ctl_send;
     kreg.ctl_setopt     = bt_ctl_setopt;
     kreg.ctl_getopt     = bt_ctl_getopt;
     errno_t err = ctl_register(&kreg, &b_ctl_ref);
+    b_ctl_reg_err = (int32_t)err;
     kprintf("SC03E BT ctl_register com.apple.uart.bluetooth err=%d ref=%p\n", (int)err, b_ctl_ref);
+}
+
+static int bt_scan_find_or_add(const uint8_t bda[6])
+{
+    for (uint32_t i = 0; i < b_scan_cnt; i++) {
+        if (memcmp(b_scan_devs[i].bdaddr, bda, 6) == 0)
+            return (int)i;
+    }
+    if (b_scan_cnt >= 8U) return -1;
+    uint32_t idx = b_scan_cnt++;
+    memset(&b_scan_devs[idx], 0, sizeof(b_scan_devs[idx]));
+    memcpy(b_scan_devs[idx].bdaddr, bda, 6);
+    b_scan_devs[idx].rssi = -127;
+    return (int)idx;
+}
+
+static void bt_run_inquiry_scan(void)
+{
+    if (b_open_users || b_ctl_connected) {
+        b_scan_state = 3U; /* busy: owned by BTServer/user */
+        return;
+    }
+    if (!b_uart0 || !sc03e_bt_st.hci_ok) {
+        b_scan_state = 4U;
+        b_scan_err = -1;
+        return;
+    }
+    b_scan_state = 1U;
+    b_scan_cnt = 0U;
+    b_scan_err = 0;
+    b_scan_evts = 0U;
+    b_gpio_out(b_gpio_r + 0x0C0U, 6, 1);
+    b_gpio_out(b_gpio_r + 0xC60U, 1, 1);
+    IODelay(5000);
+    bt_uart_drain_rx();
+
+    /* Enable Extended Inquiry Result (mode=2); ignore failure on older modes */
+    uint8_t mode = 2U;
+    uint8_t ev[32]; uint32_t el = 0;
+    (void)bt_hci_cmd(0x0C45U /* Write_Inquiry_Mode */, &mode, 1, ev, sizeof(ev), &el);
+
+    /* HCI Inquiry: GIAC LAP 0x9E8B33, len=4 (~5.12s), max_resp=16 */
+    uint8_t inq[5] = { 0x33U, 0x8BU, 0x9EU, 4U, 16U };
+    if (bt_uart_tx_byte(0x01U) != 0 ||
+        bt_uart_tx_byte(0x01U) != 0 ||
+        bt_uart_tx_byte(0x04U) != 0 ||
+        bt_uart_tx_byte(5U) != 0) {
+        b_scan_state = 4U; b_scan_err = -2; return;
+    }
+    for (int i = 0; i < 5; i++) {
+        if (bt_uart_tx_byte(inq[i]) != 0) {
+            b_scan_state = 4U; b_scan_err = -3; return;
+        }
+    }
+
+    uint64_t deadline = mach_absolute_time() + 7500000000ULL;
+    while (mach_absolute_time() < deadline) {
+        uint8_t b = 0;
+        if (bt_uart_rx_byte(&b, 100U) != 0) continue;
+        if (b != 0x04U) continue;
+        uint8_t code = 0, len = 0;
+        if (bt_uart_rx_byte(&code, 50U) != 0) break;
+        if (bt_uart_rx_byte(&len, 50U) != 0) break;
+        uint8_t body[260];
+        uint32_t ok = 1U;
+        for (uint32_t i = 0; i < len; i++) {
+            if (bt_uart_rx_byte(&body[i], 50U) != 0) { ok = 0U; break; }
+        }
+        if (!ok) break;
+        b_scan_evts++;
+        if (code == 0x01U /* Inquiry Complete */) {
+            if (len >= 1U) b_scan_err = -(int32_t)body[0];
+            break;
+        } else if (code == 0x02U && len >= 15U /* Inquiry Result */) {
+            uint8_t nresp = body[0];
+            for (uint8_t r = 0; r < nresp && (1U + (uint32_t)r * 14U + 6U) <= len; r++) {
+                (void)bt_scan_find_or_add(&body[1U + (uint32_t)r * 6U]);
+            }
+        } else if (code == 0x22U && len >= 15U /* Inquiry Result w/ RSSI */) {
+            uint8_t nresp = body[0];
+            for (uint8_t r = 0; r < nresp && (1U + (uint32_t)r * 6U + 6U) <= len; r++) {
+                int idx = bt_scan_find_or_add(&body[1U + (uint32_t)r * 6U]);
+                uint32_t roff = 1U + (uint32_t)nresp * 13U + r;
+                if (idx >= 0 && roff < len)
+                    b_scan_devs[idx].rssi = (int8_t)body[roff];
+            }
+        } else if (code == 0x2FU && len >= 15U /* Extended Inquiry Result */) {
+            int idx = bt_scan_find_or_add(&body[1]);
+            if (idx >= 0) {
+                b_scan_devs[idx].rssi = (int8_t)body[14];
+                uint32_t p = 15U;
+                while (p < len) {
+                    uint8_t alen = body[p++];
+                    if (!alen || p + alen > len) break;
+                    uint8_t atype = body[p];
+                    if ((atype == 0x08U || atype == 0x09U) && alen > 1U) {
+                        uint32_t nlen = (uint32_t)alen - 1U;
+                        if (nlen > 31U) nlen = 31U;
+                        memcpy(b_scan_devs[idx].name, &body[p + 1U], nlen);
+                        b_scan_devs[idx].name[nlen] = '\0';
+                        b_scan_devs[idx].got_name = 1U;
+                    }
+                    p += alen;
+                }
+            }
+        }
+    }
+    b_scan_state = 2U;
 }
 
 static void bt_worker_thread(void *param, wait_result_t wr)
@@ -894,6 +1031,11 @@ static void bt_worker_thread(void *param, wait_result_t wr)
             sc03e_bt_st.stage = 4U;
             continue;
         }
+        if (b_scan_req) {
+            b_scan_req = 0;
+            bt_run_inquiry_scan();
+            continue;
+        }
         if (!b_open_users && !b_ctl_connected) {
             IOSleep(50);
             continue;
@@ -906,7 +1048,9 @@ static void bt_worker_thread(void *param, wait_result_t wr)
         }
         if (drained) {
             if (b_ctl_connected && b_ctl_ref) {
-                (void)ctl_enqueuedata(b_ctl_ref, b_ctl_unit, rxchunk, drained, 0);
+                errno_t cerr = ctl_enqueuedata(b_ctl_ref, b_ctl_unit, rxchunk, drained, 0);
+                if (cerr == 0) b_ctl_rx_bytes += drained;
+                else b_ctl_enq_err = (uint32_t)cerr;
             }
             if (b_open_users) {
                 b_lock();
@@ -939,6 +1083,11 @@ void sc03e_bt_start_async(void)
 void sc03e_bt_trigger_reprobe(void)
 {
     if (b_started) b_reprobe_req = 1U;
+}
+
+void sc03e_bt_trigger_scan(void)
+{
+    if (b_started) b_scan_req = 1U;
 }
 
 unsigned sc03e_bt_format_diag(char *out, unsigned cap)
@@ -998,6 +1147,33 @@ unsigned sc03e_bt_format_diag(char *out, unsigned cap)
             (unsigned)(sc03e_bt_st.gpa0_pud & 0xFFFFU), (unsigned)(sc03e_bt_st.gpl0_pud & 0xFFFFU),
             (unsigned)(sc03e_bt_st.gpx2_pud & 0xFFFFU), (unsigned)(sc03e_bt_st.gpx3_pud & 0xFFFFU));
         if (m > 0) used += ((unsigned)m >= cap - used) ? (cap - used - 1U) : (unsigned)m;
+    }
+    if (used + 128U < cap) {
+        int m = snprintf(out + used, cap - used,
+            "  io creg=%d/%u ctx=%u/%u(e=%u) dtx=%u/%u opt=%x spd=%u ftx=%02x%02x%02x%02x\n",
+            (int)b_ctl_reg_err, (unsigned)(b_ctl_ref != NULL),
+            (unsigned)b_ctl_tx_bytes, (unsigned)b_ctl_rx_bytes, (unsigned)b_ctl_enq_err,
+            (unsigned)b_dev_tx_bytes, (unsigned)b_dev_rx_bytes,
+            (unsigned)b_last_ctl_opt, (unsigned)b_last_ctl_baud,
+            b_ctl_first_tx[0], b_ctl_first_tx[1], b_ctl_first_tx[2], b_ctl_first_tx[3]);
+        if (m > 0) used += ((unsigned)m >= cap - used) ? (cap - used - 1U) : (unsigned)m;
+    }
+    if (used + 64U < cap) {
+        int m = snprintf(out + used, cap - used,
+            "  scan=%u/%u ev=%u err=%d",
+            (unsigned)b_scan_state, (unsigned)b_scan_cnt,
+            (unsigned)b_scan_evts, (int)b_scan_err);
+        if (m > 0) used += ((unsigned)m >= cap - used) ? (cap - used - 1U) : (unsigned)m;
+        for (uint32_t i = 0; i < b_scan_cnt && used + 64U < cap; i++) {
+            const struct bt_scan_dev *d = &b_scan_devs[i];
+            int dm = snprintf(out + used, cap - used,
+                " [%02x:%02x:%02x:%02x:%02x:%02x %ddBm \"%s\"]",
+                d->bdaddr[5], d->bdaddr[4], d->bdaddr[3],
+                d->bdaddr[2], d->bdaddr[1], d->bdaddr[0],
+                (int)d->rssi, d->got_name ? d->name : "");
+            if (dm > 0) used += ((unsigned)dm >= cap - used) ? (cap - used - 1U) : (unsigned)dm;
+        }
+        if (used + 2U < cap) { out[used++] = '\n'; out[used] = '\0'; }
     }
     if (used + 96U < cap) {
         int m = snprintf(out + used, cap - used,

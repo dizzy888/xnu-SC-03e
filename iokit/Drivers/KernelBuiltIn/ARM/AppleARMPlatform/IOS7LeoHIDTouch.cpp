@@ -644,10 +644,10 @@ void IOHIDEventService::tick(OSObject *owner,IOTimerEventSource *source)
  IOHIDEventService *service=OSDynamicCast(IOHIDEventService,owner);
  if(service)service->poll();
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
- /* Adaptive touch polling: 250 Hz (4 ms) while fingers are down or queued,
-  * ~166 Hz (6 ms) while idle for snappy initial touch-down pickup. */
+ /* Adaptive touch polling: 400 Hz (2.5 ms) while fingers are down or queued
+  * for responsive fast swipes; ~166 Hz (6 ms) while idle. */
  uint32_t nextUS=(service && !service->homeDevice &&
-  (service->touchState.active_mask || service->touchState.sc03e_pcount))?4000U:6000U;
+  (service->touchState.active_mask || service->touchState.sc03e_pcount))?2500U:6000U;
  IOReturn result=(service && !service->homeDevice)?source->setTimeoutUS(nextUS):source->setTimeoutMS(20);
 #elif defined(BOARD_CONFIG_EXYNOS4210_I9100)
  IOReturn result=(service && !service->homeDevice)?source->setTimeoutUS(8000):source->setTimeoutMS(20);

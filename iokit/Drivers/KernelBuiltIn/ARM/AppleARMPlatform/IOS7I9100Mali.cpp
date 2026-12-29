@@ -29,6 +29,10 @@ extern void i9100_pl310_sync(void);
 /* [0]=magic 'MLP1', [1]=gp_jobs, [2]=pp_jobs, [3]=gp_us, [4]=pp_us,
  * [5]=zc_hits, [6]=zc_creates, [7]=zc_fails */
 volatile uint32_t sc03e_mali_perf[8] = { 0x4D4C5031U };
+volatile uint32_t sc03e_mali_prof[12] = { 0U }; /* 0..3:num_pp 4:rst_us 5:l2_us 6:gt2ms 7:gt5ms 8:max_us 9:gpp 10:pponly 11:gp_no_pp */
+static struct { uint32_t dt, wb1, wb2, wb4, f1; } sc03e_mali_gt2[6];
+static volatile uint32_t sc03e_mali_gt2_idx;
+static uint32_t sc03e_mali_cur_wb1, sc03e_mali_cur_wb2, sc03e_mali_cur_wb4, sc03e_mali_cur_f1;
 }
 #endif
 extern "C" {
@@ -969,7 +973,29 @@ unsigned IOS7I9100Mali::limaFormatLiveDiag(char *out, unsigned cap)
   (unsigned)sc03e_mali_perf[1],(unsigned)sc03e_mali_perf[3],
   (unsigned)sc03e_mali_perf[2],(unsigned)sc03e_mali_perf[4],
   (unsigned)sc03e_mali_perf[5],(unsigned)sc03e_mali_perf[6],(unsigned)sc03e_mali_perf[7]);
- return (m>0 && (unsigned)m<cap)?(unsigned)m:(m>0?cap-1:0);
+ int n=(m>0 && (unsigned)m<cap)?m:(m>0?(int)cap-1:0);
+ if((unsigned)n+128U<cap){
+  int m2=snprintf(out+n,cap-(unsigned)n,
+   "PROF npp=%u/%u/%u/%u rst=%uus l2=%uus gt2=%u gt5=%u max=%uus gpp=%u ppo=%u\n",
+   (unsigned)sc03e_mali_prof[0],(unsigned)sc03e_mali_prof[1],
+   (unsigned)sc03e_mali_prof[2],(unsigned)sc03e_mali_prof[3],
+   (unsigned)sc03e_mali_prof[4],(unsigned)sc03e_mali_prof[5],
+   (unsigned)sc03e_mali_prof[6],(unsigned)sc03e_mali_prof[7],
+   (unsigned)sc03e_mali_prof[8],(unsigned)sc03e_mali_prof[9],
+   (unsigned)sc03e_mali_prof[10]);
+  if(m2>0)n+=((unsigned)m2<cap-(unsigned)n)?m2:(int)(cap-(unsigned)n-1U);
+ }
+ {
+  uint32_t gcnt=sc03e_mali_gt2_idx<6U?sc03e_mali_gt2_idx:6U;
+  for(uint32_t i=0;i<gcnt && (unsigned)n+64U<cap;i++){
+   uint32_t k=(sc03e_mali_gt2_idx-gcnt+i)%6U;
+   int m3=snprintf(out+n,cap-(unsigned)n,"  GT2 dt=%u pa=%08x f=%08x p=%u rsw=%08x\n",
+    sc03e_mali_gt2[k].dt,sc03e_mali_gt2[k].wb1,sc03e_mali_gt2[k].wb2,
+    sc03e_mali_gt2[k].wb4,sc03e_mali_gt2[k].f1);
+   if(m3>0)n+=((unsigned)m3<cap-(unsigned)n)?m3:(int)(cap-(unsigned)n-1U);
+  }
+ }
+ return (unsigned)n;
 }
 
 extern "C" unsigned sc03e_lima_run_diag(char *out, unsigned cap)
@@ -1334,8 +1360,20 @@ int IOS7I9100Mali::limaWaitPpLocked(void)
   if(++sleeps>2000U){err=MALI_ERR_TIMEOUT;for(unsigned i=0;i<n;i++)if(!(done&(1U<<i))){err_pp=i;break;}break;}
   IOSleep(1);
  }
+ uint32_t pp_dt=(uint32_t)(sc03e_now_us()-t0);
  sc03e_mali_perf[2]++;
- sc03e_mali_perf[4]+=(uint32_t)(sc03e_now_us()-t0);
+ sc03e_mali_perf[4]+=pp_dt;
+ if(pp_dt>2000U){
+  sc03e_mali_prof[6]++;
+  uint32_t k=sc03e_mali_gt2_idx++%6U;
+  sc03e_mali_gt2[k].dt=pp_dt;
+  sc03e_mali_gt2[k].wb1=sc03e_mali_cur_wb1;
+  sc03e_mali_gt2[k].wb2=sc03e_mali_cur_wb2;
+  sc03e_mali_gt2[k].wb4=sc03e_mali_cur_wb4;
+  sc03e_mali_gt2[k].f1=sc03e_mali_cur_f1;
+ }
+ if(pp_dt>5000U)sc03e_mali_prof[7]++;
+ if(pp_dt>sc03e_mali_prof[8])sc03e_mali_prof[8]=pp_dt;
  limaPpInFlight=0;
  if(err!=MALI_OK){
   limaPpNeedsHardReset=1;
@@ -1351,7 +1389,9 @@ int IOS7I9100Mali::limaStartPpLocked(const struct sc03e_mali_pp_submit *req,int 
  uint32_t f[MALI_PP_FRAME_REGS];
  unsigned n=req->num_pp;
  if(!n || n>4U)return MALI_ERR_MAP;
+ sc03e_mali_prof[n-1U]++;
  (void)limaWaitPpLocked();
+ uint64_t tr0=sc03e_now_us();
  if(need_l2_flush){
   __asm__ volatile("dsb sy" ::: "memory");
   sc03e_wr(limaEnv.gpu+M_L2+L2_COMMAND,1U);
@@ -1359,9 +1399,14 @@ int IOS7I9100Mali::limaStartPpLocked(const struct sc03e_mali_pp_submit *req,int 
  for(unsigned i=0;i<MALI_PP_FRAME_REGS;i++)f[i]=req->frame[i];
  int rerr=limaPpNeedsHardReset?limaPpHardResetParallel(4U)
           :(pp_reset_started?limaPpSoftResetFinish(n):limaPpSoftResetParallel(n));
+ uint64_t tr1=sc03e_now_us();
+ sc03e_mali_prof[4]+=(uint32_t)(tr1-tr0);
  if(need_l2_flush && sc03e_poll(limaEnv.gpu+M_L2+L2_STATUS,1U,0U,1000U)){limaPpNeedsHardReset=1;return MALI_ERR_L2;}
+ sc03e_mali_prof[5]+=(uint32_t)(sc03e_now_us()-tr1);
  if(rerr!=MALI_OK){limaPpNeedsHardReset=1;return MALI_ERR_RESET;}
  limaPpNeedsHardReset=0;limaPpInFlightN=n;
+ sc03e_mali_cur_wb1=req->wb[1];sc03e_mali_cur_wb2=req->wb[2];
+ sc03e_mali_cur_wb4=req->wb[4];sc03e_mali_cur_f1=req->frame[1];
  for(unsigned i=0;i<n;i++){
   uintptr_t pp=limaEnv.gpu+M_PP(i);
   f[0]=req->plbu[i];f[12]=req->stack[i];
@@ -1407,12 +1452,14 @@ void IOS7I9100Mali::limaWorkerLoop(void)
     }
     int err=MALI_OK;
     if(is_gpp){
+     sc03e_mali_prof[9]++;
      int has_gp=(req.gp[0]!=req.gp[1] || req.gp[2]!=req.gp[3]);
      int pre=(!limaPpNeedsHardReset && req.pp.num_pp>=1U && req.pp.num_pp<=4U);
      if(pre)limaPpSoftResetBegin(req.pp.num_pp);
      err=has_gp?limaSubmitGpLocked(req.gp):MALI_OK;
      if(err==MALI_OK)err=limaStartPpLocked(&req.pp,has_gp?0:1,pre);
     }else{
+     sc03e_mali_prof[10]++;
      err=limaStartPpLocked(&req.pp,1,0);
     }
     limaLastErr=err;

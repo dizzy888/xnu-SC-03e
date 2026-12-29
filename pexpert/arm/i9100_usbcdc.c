@@ -713,13 +713,15 @@ static void uctl_command(void)
 				hdr[25] = '\0';
 				answer = hdr;
 			}
-		} else if (!strcmp(verb, "bt-test") || !strcmp(verb, "bt-probe")) {
+		} else if (!strcmp(verb, "bt-test") || !strcmp(verb, "bt-probe") || !strcmp(verb, "bt-scan")) {
 			if (!uctl_enabled) answer = "ERR disabled";
 			else if (uctl_doff < uctl_dlen) answer = "ERR busy";
 			else {
 				extern void sc03e_bt_trigger_reprobe(void);
+				extern void sc03e_bt_trigger_scan(void);
 				extern unsigned sc03e_bt_format_diag(char *out, unsigned cap);
 				if (!strcmp(verb, "bt-probe")) sc03e_bt_trigger_reprobe();
+				else if (!strcmp(verb, "bt-scan")) sc03e_bt_trigger_scan();
 				unsigned used = sc03e_bt_format_diag((char *)uctl_data, sizeof(uctl_data));
 				static char hdr[26];
 				uctl_doff = 0; uctl_dlen = used;

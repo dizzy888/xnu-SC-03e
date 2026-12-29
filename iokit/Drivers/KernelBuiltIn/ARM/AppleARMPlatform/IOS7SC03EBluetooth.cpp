@@ -53,6 +53,18 @@ extern "C" void ios7sc03e_bt_publish_iokit(void)
                 dt->setProperty("compatible", "bluetooth,bcm4334");
                 dt->setProperty("device_type", "bluetooth");
                 dt->setProperty("chip-id", (unsigned long long)0x4334U, 32);
+                uint32_t bt_speed = 115200U;
+                uint32_t bt_enc   = 1U; /* H4 UART transport */
+                OSData *spdData = OSData::withBytes(&bt_speed, sizeof(bt_speed));
+                if (spdData) {
+                    dt->setProperty("transport-speed", spdData);
+                    spdData->release();
+                }
+                OSData *encData = OSData::withBytes(&bt_enc, sizeof(bt_enc));
+                if (encData) {
+                    dt->setProperty("transport-encoding", encData);
+                    encData->release();
+                }
                 dt->attachToParent(parent, gIODTPlane);
                 dt->registerService();
                 gBtDtNode = dt;

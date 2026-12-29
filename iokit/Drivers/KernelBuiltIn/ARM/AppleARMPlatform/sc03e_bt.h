@@ -71,6 +71,7 @@ extern volatile struct sc03e_bt_status sc03e_bt_st;
 
 void     sc03e_bt_start_async(void);
 void     sc03e_bt_trigger_reprobe(void);
+void     sc03e_bt_trigger_scan(void);
 unsigned sc03e_bt_format_diag(char *out, unsigned cap);
 
 /* Callback implemented in IOS7SC03EBluetooth.cpp */
