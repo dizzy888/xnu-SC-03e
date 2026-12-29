@@ -306,8 +306,15 @@ static int bt_hci_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen,
     for (uint8_t i = 0; i < plen; i++)
         if (bt_uart_tx_byte(params[i]) != 0) return -1;
     if (opcode == 0x0C03U && sc03e_bt_st.tx_us == 0U) {
+        sc03e_bt_st.tx_umcon = brd(b_uart0 + UMCON);
+        sc03e_bt_st.tx_utr0  = brd(b_uart0 + UTRSTAT);
+        sc03e_bt_st.tx_ufst0 = brd(b_uart0 + UFSTAT);
+        sc03e_bt_st.tx_umst0 = brd(b_uart0 + UMSTAT);
         for (uint32_t tw = 0; tw < 2000U && !(brd(b_uart0 + UTRSTAT) & 4U); tw++)
             IODelay(5);
+        sc03e_bt_st.tx_utr1  = brd(b_uart0 + UTRSTAT);
+        sc03e_bt_st.tx_ufst1 = brd(b_uart0 + UFSTAT);
+        sc03e_bt_st.tx_umst1 = brd(b_uart0 + UMSTAT);
         sc03e_bt_st.tx_us = (uint32_t)((mach_absolute_time() - t0) / 1000ULL);
     }
 
@@ -348,18 +355,24 @@ static void bt_snapshot_hw(void)
     sc03e_bt_st.gpl0_dat = brd(b_gpio_r + 0x0C4U);
     sc03e_bt_st.gpx3_dat = brd(b_gpio_r + 0xC64U);
     sc03e_bt_st.gpx2_dat = brd(b_gpio_r + 0xC44U);
+    sc03e_bt_st.gpa0_pud = brd(b_gpio_l + 0x008U);
+    sc03e_bt_st.gpl0_pud = brd(b_gpio_r + 0x0C8U);
+    sc03e_bt_st.gpx2_pud = brd(b_gpio_r + 0xC48U);
+    sc03e_bt_st.gpx3_pud = brd(b_gpio_r + 0xC68U);
 }
 
 static void bt_power_reset(int wake_hi)
 {
     if (!b_gpio_l || !b_gpio_r) return;
-    /* Match stock SC-03E Android bt_rfkill_set_block:
-     * GPA0[0..3]=func2, PUD=0; GPL0[6] (BT_EN) PUD=0; GPX2[6] (BT_HOST_WAKE) input;
+    /* Match stock SC-03E Android bt_rfkill_set_block + PUDs:
+     * GPA0[0..3]=func2, PUD=0 (pins 4..7 pull-down=0x5500);
+     * GPL0[6] (BT_EN) PUD=0; GPX2[6] (BT_HOST_WAKE) input;
      * GPX3[1] (BT_WAKE) = wake_hi (0 matches stock Android rfkill power-on!). */
     bwr(b_gpio_l + 0x000U, (brd(b_gpio_l + 0x000U) & ~0x0000FFFFU) | 0x00002222U);
-    bwr(b_gpio_l + 0x008U, (brd(b_gpio_l + 0x008U) & ~0x000000FFU));
+    bwr(b_gpio_l + 0x008U, (brd(b_gpio_l + 0x008U) & ~0x0000FFFFU) | 0x00005500U);
     bwr(b_gpio_r + 0x0C8U, (brd(b_gpio_r + 0x0C8U) & ~(3U << 12)));
     bwr(b_gpio_r + 0xC40U, brd(b_gpio_r + 0xC40U) & ~(0xFU << 24));
+    bwr(b_gpio_r + 0xC48U, brd(b_gpio_r + 0xC48U) & ~(3U << 12));
     b_gpio_out(b_gpio_r + 0x0C0U, 6, 0); /* BT_EN = GPL0[6] low */
     b_gpio_out(b_gpio_r + 0xC60U, 1, 0); /* BT_WAKE = GPX3[1] low */
     bt_uart_init_115200(0x03C5U); /* Exact stock Android UCON=0x03C5 @ 220 MHz */
@@ -406,18 +419,22 @@ static int bt_probe_and_init_chip(void)
             bt_uart_drain_rx();
         }
     }
-    /* Second reset attempt: power on with RTS_N HIGH (UMCON=0x00) and BT_WAKE=1 */
+    /* Second reset attempt: match Stock 0x704c4 — hold GPA0[3] (RTS_N) as GPIO LOW
+     * during BT_EN rising edge with BT_WAKE=1, then switch back to func2. */
     if (rc != 0) {
         b_gpio_out(b_gpio_r + 0x0C0U, 6, 0);
-        bwr(b_uart0 + UMCON, 0x00U); /* RTS_N inactive HIGH during BT_EN rising edge */
-        b_gpio_out(b_gpio_r + 0xC60U, 1, 1);
+        b_gpio_out(b_gpio_l + 0x000U, 3, 0); /* GPA0[3] RTS_N LOW as GPIO */
+        b_gpio_out(b_gpio_r + 0xC60U, 1, 1); /* BT_WAKE HIGH */
         IOSleep(100);
-        b_gpio_out(b_gpio_r + 0x0C0U, 6, 1);
+        b_gpio_out(b_gpio_r + 0x0C0U, 6, 1); /* BT_EN HIGH */
         IOSleep(250);
-        bwr(b_uart0 + UMCON, 0x01U); /* assert RTS_N LOW after boot */
+        bwr(b_gpio_l + 0x000U, (brd(b_gpio_l + 0x000U) & ~0x0000FFFFU) | 0x00002222U);
+        bwr(b_uart0 + UCON, 0x0005U); /* pure polled TX/RX */
+        bwr(b_uart0 + UMCON, 0x01U);  /* assert RTS_N LOW, AFC off */
         IOSleep(30);
         bt_uart_drain_rx();
         rc = bt_hci_cmd(0x0C03U, NULL, 0, ev, sizeof(ev), &el);
+        bwr(b_uart0 + UCON, 0x03C5U);
     }
     if (rc != 0) {
         b_gpio_out(b_gpio_r + 0xC60U, 1, 0);
@@ -518,6 +535,7 @@ static int sc03e_bt_open(dev_t dev, int flags, int devtype, struct proc *p)
 {
     (void)flags; (void)devtype; (void)p;
     int m = minor(dev);
+    kprintf("SC03E BT open minor=%d flags=0x%x\n", m, flags);
     if (m == 0) {
         if (b_open_users == 0U) {
             b_gpio_out(b_gpio_r + 0x0C0U, 6, 1); /* BT_EN high */
@@ -591,10 +609,13 @@ static int sc03e_bt_write(dev_t dev, struct uio *uio, int ioflag)
             }
         } else if (m == 1 && n > 0) { /* /dev/btwake */
             int on = (buf[0] != 0 && buf[0] != '0');
+            kprintf("SC03E BT write btwake=%d\n", on);
             b_gpio_out(b_gpio_r + 0xC60U, 1, on);
         } else if (m == 2) { /* /dev/btreset */
+            kprintf("SC03E BT write btreset\n");
             bt_power_reset(0);
         } else if (m == 3) { /* /dev/btpoweroff */
+            kprintf("SC03E BT write btpoweroff\n");
             b_gpio_out(b_gpio_r + 0xC60U, 1, 0);
             b_gpio_out(b_gpio_r + 0x0C0U, 6, 0);
         }
@@ -704,6 +725,7 @@ static errno_t bt_ctl_connect(kern_ctl_ref kctlref, struct sockaddr_ctl *sac, vo
     b_ctl_connected = 1U;
     sc03e_bt_st.ctl_opens++;
     sc03e_bt_st.open_cnt++;
+    kprintf("SC03E BT ctl_connect unit=%u\n", (unsigned)b_ctl_unit);
     return 0;
 }
 
@@ -839,7 +861,7 @@ static void bt_worker_thread(void *param, wait_result_t wr)
     (void)bt_probe_and_init_chip();
     sc03e_bt_first_probe_done = 1U;
 
-    /* Register BSD character device nodes */
+    /* Register BSD character device nodes after rootfs/devfs are ready (exact v61 order). */
     bzero(&b_termios, sizeof(b_termios));
     b_termios.c_cflag = CS8 | CREAD | CLOCAL | CRTSCTS;
     b_termios.c_ispeed = b_termios.c_ospeed = 115200U;
@@ -966,6 +988,17 @@ unsigned sc03e_bt_format_diag(char *out, unsigned cap)
         sc03e_bt_st.bdaddr[3], sc03e_bt_st.bdaddr[4], sc03e_bt_st.bdaddr[5]);
     if (n < 0) return 0U;
     unsigned used = ((unsigned)n >= cap) ? (cap - 1U) : (unsigned)n;
+    if (used + 160U < cap) {
+        int m = snprintf(out + used, cap - used,
+            "  txdbg mc=%02x utr=%02x->%02x uf=%08x->%08x um=%02x->%02x pud=%04x/%04x/%04x/%04x\n",
+            (unsigned)sc03e_bt_st.tx_umcon,
+            (unsigned)(sc03e_bt_st.tx_utr0 & 0xFFU), (unsigned)(sc03e_bt_st.tx_utr1 & 0xFFU),
+            (unsigned)sc03e_bt_st.tx_ufst0, (unsigned)sc03e_bt_st.tx_ufst1,
+            (unsigned)(sc03e_bt_st.tx_umst0 & 0xFFU), (unsigned)(sc03e_bt_st.tx_umst1 & 0xFFU),
+            (unsigned)(sc03e_bt_st.gpa0_pud & 0xFFFFU), (unsigned)(sc03e_bt_st.gpl0_pud & 0xFFFFU),
+            (unsigned)(sc03e_bt_st.gpx2_pud & 0xFFFFU), (unsigned)(sc03e_bt_st.gpx3_pud & 0xFFFFU));
+        if (m > 0) used += ((unsigned)m >= cap - used) ? (cap - used - 1U) : (unsigned)m;
+    }
     if (used + 96U < cap) {
         int m = snprintf(out + used, cap - used,
             "  ldo=%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x\n",

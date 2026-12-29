@@ -32,6 +32,7 @@
 #include <net/if_dl.h>
 #include <net/if_types.h>
 #include <net/if.h>
+#include <netinet/in.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern void IODelay(unsigned microseconds);
@@ -118,14 +119,14 @@ struct wifi_ap_entry {
 };
 static struct wifi_ap_entry w_aps[WIFI_MAX_APS];
 static uint32_t w_ap_cnt, w_ap_idx;
-static volatile uint32_t w_scan_pending, w_assoc_pending;
+static volatile uint32_t w_scan_pending, w_assoc_pending, w_assoc_done_seq;
 static uint8_t  w_scan_ssid[32];
 static uint32_t w_scan_ssid_len;
 static uint8_t  w_assoc_buf[512];
 static uint32_t w_assoc_len;
 
 /* Host-side WPA2-PSK 4-way handshake state */
-static volatile int      w_wpa_active, w_wpa_done, w_assoc_fail;
+static volatile int      w_wpa_active, w_wpa_expected, w_wpa_done, w_assoc_fail;
 static int               w_wpa_m1_seen, w_wpa_replay_valid;
 static volatile uint32_t w_dbg_set_ioc, w_dbg_assoc_cnt, w_dbg_eapol_rx, w_dbg_eapol_tx;
 static volatile uint32_t w_dbg_klen, w_dbg_ssid_st, w_dbg_m3_seen, w_dbg_key_rc, w_dbg_ad_len;
@@ -141,6 +142,63 @@ static uint32_t          w_dbg_ioc_hist[8];
 static uint32_t          w_dbg_ioc_idx;
 static uint32_t          w_dbg_gfail_hist[8];
 static uint32_t          w_dbg_gfail_idx;
+static volatile uint32_t w_tx_arp, w_tx_udp, w_tx_syn, w_tx_tcp, w_tx_big, w_tx_err;
+static volatile uint32_t w_rx_arp, w_rx_udp, w_rx_synack, w_rx_tcp, w_rx_big;
+static volatile uint32_t w_tx_dhcp, w_rx_dhcp, w_tx_ip6, w_tx_oth, w_kdl_on, w_kdl_off;
+static volatile uint32_t w_rx_c53err, w_rx_mbuferr, w_rx_iferr, w_last_tx_len, w_last_rx_len;
+static volatile uint32_t w_rssi_ev_cnt;
+static volatile uint32_t w_if_ioc_hist[4];
+static volatile uint32_t w_if_ioc_idx;
+static volatile uint32_t w_dbg_retry_cnt;
+struct wifi_tcp_tr {
+    uint16_t port;
+    uint8_t  ip2, ip3;
+    uint16_t iplen;
+    uint8_t  flags, ok_mask; /* bit0=ip_csum_ok, bit1=tcp_csum_ok */
+};
+static struct wifi_tcp_tr w_tx_tr[6], w_rx_tr[6];
+static volatile uint32_t w_tx_tr_idx, w_rx_tr_idx;
+
+static uint16_t wifi_inet_csum_acc(uint32_t sum, const uint8_t *buf, uint32_t len)
+{
+    while (len > 1U) {
+        sum += ((uint32_t)buf[0] << 8) | buf[1];
+        buf += 2U;
+        len -= 2U;
+    }
+    if (len) sum += ((uint32_t)buf[0] << 8);
+    while (sum >> 16) sum = (sum & 0xFFFFU) + (sum >> 16);
+    return (uint16_t)(~sum & 0xFFFFU);
+}
+
+static void wifi_record_tcp_tr(struct wifi_tcp_tr *ring, volatile uint32_t *idx,
+                               const uint8_t *eth, uint32_t len, int is_tx)
+{
+    if (len < 54U) return;
+    uint32_t ihl = (uint32_t)(eth[14] & 0x0FU) * 4U;
+    uint32_t iplen = ((uint32_t)eth[16] << 8) | eth[17];
+    if (ihl < 20U || iplen < ihl + 20U || 14U + iplen > len) return;
+    const uint8_t *ip = eth + 14U;
+    const uint8_t *tcp = ip + ihl;
+    uint32_t tlen = iplen - ihl;
+    uint8_t ok = 0U;
+    if (wifi_inet_csum_acc(0U, ip, ihl) == 0U) ok |= 1U;
+    uint32_t psum = ((uint32_t)ip[12] << 8) | ip[13];
+    psum += ((uint32_t)ip[14] << 8) | ip[15];
+    psum += ((uint32_t)ip[16] << 8) | ip[17];
+    psum += ((uint32_t)ip[18] << 8) | ip[19];
+    psum += 6U + tlen;
+    if (wifi_inet_csum_acc(psum, tcp, tlen) == 0U) ok |= 2U;
+    uint32_t s = (*idx)++;
+    struct wifi_tcp_tr *e = &ring[s % 6U];
+    e->ip2 = is_tx ? ip[18] : ip[14];
+    e->ip3 = is_tx ? ip[19] : ip[15];
+    e->port = is_tx ? (uint16_t)(((uint16_t)tcp[2] << 8) | tcp[3])
+                    : (uint16_t)(((uint16_t)tcp[0] << 8) | tcp[1]);
+    e->iplen = (uint16_t)iplen;
+    e->flags = tcp[13];
+    e->ok_mask = ok;
+}
 extern volatile uint32_t sc03e_bt_first_probe_done;
 static volatile uint32_t w_join_pending;
 static char              w_join_ssid[33];
@@ -556,18 +614,44 @@ static int sdpcm_tx_frame(uint8_t chan, const uint8_t *payload, uint32_t plen)
 static void wifi_deliver_rx_eth(const uint8_t *eth, uint32_t len)
 {
     if (!w_en0 || len < 14U || len > 1520U) return;
+    w_last_rx_len = len;
+    if (len >= 500U) w_rx_big++;
+    uint16_t etype = ((uint16_t)eth[12] << 8) | eth[13];
+    if (etype == 0x0806U) {
+        w_rx_arp++;
+    } else if (etype == 0x0800U && len >= 34U) {
+        uint8_t ip_proto = eth[23];
+        uint32_t ihl = (uint32_t)(eth[14] & 0x0FU) * 4U;
+        if (ip_proto == 17U) {
+            w_rx_udp++;
+            if (14U + ihl + 4U <= len) {
+                uint16_t sp = ((uint16_t)eth[14U + ihl] << 8) | eth[14U + ihl + 1U];
+                uint16_t dp = ((uint16_t)eth[14U + ihl + 2U] << 8) | eth[14U + ihl + 3U];
+                if (sp == 67U || dp == 68U || sp == 68U || dp == 67U) w_rx_dhcp++;
+            }
+        }
+        else if (ip_proto == 6U && 14U + ihl + 14U <= len) {
+            uint8_t tf = eth[14U + ihl + 13U];
+            if ((tf & 0x12U) == 0x12U) w_rx_synack++;
+            w_rx_tcp++;
+            wifi_record_tcp_tr(w_rx_tr, &w_rx_tr_idx, eth, len, 0);
+        }
+    }
     mbuf_t m = NULL;
     unsigned int maxseg = 1U;
-    if (mbuf_allocpacket(MBUF_DONTWAIT, len, &maxseg, &m) != 0 || !m) return;
+    if (mbuf_allocpacket(MBUF_DONTWAIT, len, &maxseg, &m) != 0 || !m) {
+        w_rx_mbuferr++;
+        return;
+    }
     uint8_t *dst = (uint8_t *)mbuf_data(m);
-    if (!dst) { mbuf_freem(m); return; }
+    if (!dst) { mbuf_freem(m); w_rx_mbuferr++; return; }
     memcpy(dst, eth, len);
     mbuf_setlen(m, len);
     mbuf_pkthdr_setlen(m, len);
     mbuf_pkthdr_setheader(m, dst);
     mbuf_adj(m, 14);
     mbuf_pkthdr_setrcvif(m, w_en0);
-    if (ifnet_input(w_en0, m, NULL) != 0) mbuf_freem(m);
+    if (ifnet_input(w_en0, m, NULL) != 0) { mbuf_freem(m); w_rx_iferr++; }
     else sc03e_wifi_st.rx_pkts++;
 }
 
@@ -591,8 +675,10 @@ static int sdpcm_poll_rx_once(void)
     }
     memcpy(w_rx_buf, hdr, 4U);
     int blk = (rd_len >= 512U) ? 1 : 0;
-    if (sdio_cmd53_chunk(2U, 0x8000U, w_rx_buf + 4U, rd_len, 0, 0, blk, blk ? 512U : rd_len) != 0)
+    if (sdio_cmd53_chunk(2U, 0x8000U, w_rx_buf + 4U, rd_len, 0, 0, blk, blk ? 512U : rd_len) != 0) {
+        w_rx_c53err++;
         return 0;
+    }
 
     uint8_t chan = w_rx_buf[5] & 0x0FU;
     uint8_t doff = w_rx_buf[7];
@@ -650,12 +736,12 @@ static int sdpcm_poll_rx_once(void)
                     ((etype & 0xFFU) << 24) | ((estatus & 0xFFFU) << 12) | (ereason & 0xFFFU);
                 w_dbg_ev_idx++;
                 if (etype == 16U /* WLC_E_LINK */) {
-                    if ((eflags & 1U) && w_cur_ssid_len > 0U && (!w_wpa_active || w_wpa_done))
+                    if ((eflags & 1U) && w_cur_ssid_len > 0U && (!w_wpa_expected || w_wpa_done))
                         sc03e_wifi_st.link_up = 1U;
                     else if (!(eflags & 1U))
                         sc03e_wifi_st.link_up = 0U;
                 } else if (etype == 0U /* WLC_E_SET_SSID */) {
-                    if (estatus == 0U && !w_wpa_active) sc03e_wifi_st.link_up = 1U;
+                    if (estatus == 0U && !w_wpa_expected) sc03e_wifi_st.link_up = 1U;
                     else if (estatus != 0U) w_assoc_fail = 1;
                 } else if (etype == 6U || etype == 12U) {
                     sc03e_wifi_st.link_up = 0U;
@@ -719,6 +805,64 @@ static void wifi_post_80211_event(uint32_t code)
     (void)kev_post_msg(&msg);
 }
 
+/* Post APPLE80211_M_RSSI_CHANGED (39) with the exact 16-byte LQM payload
+ * expected by iOS 7.1.2 wifid (0x69446..0x69548) so SpringBoard displays real
+ * Wi-Fi signal strength bars instead of stuck 1-bar rssiMin (-95 dBm). */
+static void wifi_post_rssi_event(int32_t rssi, int16_t noise)
+{
+    struct {
+        uint8_t  rssi_valid;
+        uint8_t  pad0[3];
+        int32_t  rssi;
+        uint8_t  snr_valid;
+        uint8_t  pad1;
+        int16_t  snr;
+        uint8_t  noise_valid;
+        uint8_t  pad2;
+        int16_t  noise;
+    } lqm;
+    struct kev_msg msg;
+    static const char ifn[16] = "en0";
+    if (rssi > -10 || rssi < -100) rssi = -55;
+    if (noise > -40 || noise < -110) noise = -90;
+    int32_t snr = rssi - (int32_t)noise;
+    if (snr < 0) snr = 0;
+    bzero(&lqm, sizeof(lqm));
+    lqm.rssi_valid  = 1U;
+    lqm.rssi        = rssi;
+    lqm.snr_valid   = 1U;
+    lqm.snr         = (int16_t)snr;
+    lqm.noise_valid = 1U;
+    lqm.noise       = noise;
+    bzero(&msg, sizeof(msg));
+    msg.vendor_code  = KEV_VENDOR_APPLE;
+    msg.kev_class    = 6U;
+    msg.kev_subclass = 1U;
+    msg.event_code   = 39U; /* APPLE80211_M_RSSI_CHANGED */
+    msg.dv[0].data_length = 16U;
+    msg.dv[0].data_ptr    = (void *)ifn;
+    msg.dv[1].data_length = sizeof(lqm);
+    msg.dv[1].data_ptr    = &lqm;
+    (void)kev_post_msg(&msg);
+    w_rssi_ev_cnt++;
+}
+
+static void wifi_refresh_live_rssi(void)
+{
+    if (!sc03e_wifi_st.f2_ready || !sc03e_wifi_st.link_up) return;
+    uint8_t rb[12];
+    bzero(rb, sizeof(rb));
+    if ((w_cur_bssid[0] | w_cur_bssid[1] | w_cur_bssid[2] |
+         w_cur_bssid[3] | w_cur_bssid[4] | w_cur_bssid[5]) != 0U)
+        memcpy(rb + 4U, w_cur_bssid, 6U);
+    uint32_t rbl = sizeof(rb), st = 0xFFFFFFFFU;
+    if (bcm_cdc_cmd(127U /* WLC_GET_RSSI */, 0, rb, sizeof(rb), &rbl, &st) == 0 && st == 0U && rbl >= 4U) {
+        int32_t v = (int32_t)((uint32_t)rb[0] | ((uint32_t)rb[1] << 8) |
+                              ((uint32_t)rb[2] << 16) | ((uint32_t)rb[3] << 24));
+        if (v < -10 && v > -100) w_cur_rssi = v;
+    }
+}
+
 static void wifi_post_dl_event(uint32_t code)
 {
     struct { uint32_t if_family; uint32_t if_unit; char if_name[16]; } ned;
@@ -734,6 +878,8 @@ static void wifi_post_dl_event(uint32_t code)
     msg.event_code   = code;
     msg.dv[0].data_length = sizeof(ned);
     msg.dv[0].data_ptr = &ned;
+    if (code == KEV_DL_LINK_ON) w_kdl_on++;
+    else if (code == KEV_DL_LINK_OFF) w_kdl_off++;
     (void)kev_post_msg(&msg);
 }
 
@@ -1245,7 +1391,7 @@ static void wifi_process_eapol(void)
             memcpy(w_wpa_replay, ep + 9, 8U);
             uint8_t gm2[99];
             bzero(gm2, sizeof(gm2));
-            gm2[0] = 1U; gm2[1] = 3U; gm2[2] = 0U; gm2[3] = 95U; gm2[4] = desc_type;
+            gm2[0] = ep[0]; gm2[1] = 3U; gm2[2] = 0U; gm2[3] = 95U; gm2[4] = desc_type;
             uint16_t gki = kver | 0x0300U;
             gm2[5] = (uint8_t)(gki >> 8); gm2[6] = (uint8_t)gki;
             memcpy(gm2 + 9, ep + 9, 8U);
@@ -1254,6 +1400,48 @@ static void wifi_process_eapol(void)
             wifi_send_eapol(src, gm2, 99U);
         }
     }
+}
+
+static int wifi_directed_scan_ssid(const uint8_t *ssid, uint32_t slen, uint32_t chan)
+{
+    if (!sc03e_wifi_st.f2_ready || !ssid || !slen || slen > 32U) return 0;
+    uint8_t sp[96];
+    bzero(sp, sizeof(sp));
+    sp[0] = (uint8_t)slen;
+    memcpy(sp + 4U, ssid, slen);
+    for (unsigned i = 36U; i < 42U; i++) sp[i] = 0xFFU;
+    sp[42] = 2U; sp[43] = 0U; sp[44] = (chan >= 1U && chan <= 14U) ? 4U : 2U;
+    sp[48] = (chan >= 1U && chan <= 14U) ? 100U : 60U;
+    sp[52] = 80U;
+    for (unsigned i = 56U; i < 60U; i++) sp[i] = 0xFFU;
+    uint8_t nc = 0U;
+    if (chan >= 1U && chan <= 14U) {
+        sp[64] = (uint8_t)chan; sp[65] = 0x10U;
+        nc = 1U;
+    } else {
+        for (unsigned c = 0; c < 13U; c++) {
+            sp[64U + c * 2U] = (uint8_t)(1U + c);
+            sp[65U + c * 2U] = 0x10U;
+        }
+        nc = 13U;
+    }
+    sp[60] = nc;
+    uint32_t sl = 64U + (uint32_t)nc * 2U;
+    if (bcm_cdc_cmd(50U /* WLC_SCAN */, 1, sp, sl, &sl, 0) != 0)
+        return 0;
+    IOSleep(nc == 1U ? 260U : 950U);
+    static uint8_t dsres[1960];
+    bzero(dsres, sizeof(dsres));
+    dsres[0] = (uint8_t)(sizeof(dsres) & 0xFFU);
+    dsres[1] = (uint8_t)(sizeof(dsres) >> 8);
+    uint32_t srl = sizeof(dsres);
+    if (bcm_cdc_cmd(51U /* WLC_SCAN_RESULTS */, 0, dsres, sizeof(dsres), &srl, 0) == 0 && srl > 12U) {
+        w_state_lock();
+        wifi_scan_merge_results(dsres, srl);
+        w_state_unlock();
+        return 1;
+    }
+    return 0;
 }
 
 static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
@@ -1268,10 +1456,16 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
     bzero(w_cur_ssid, 32U);
     memcpy(w_cur_ssid, ad + 16U, slen);
     memcpy(w_cur_bssid, ad + 48U, 6U);
+    uint32_t was_up = sc03e_wifi_st.link_up;
     w_auth_lower = auth_lo; w_auth_upper = auth_hi;
     sc03e_wifi_st.link_up = 0U;
-    w_assoc_result = 0U;
-    w_wpa_active = w_wpa_done = w_wpa_m1_seen = w_wpa_replay_valid = w_assoc_fail = 0;
+    w_assoc_result = 0xFFFFU; /* wifid 0x6b4ea in-progress sentinel */
+    if (was_up) {
+        wifi_post_80211_event(4U);
+        wifi_post_dl_event(KEV_DL_LINK_OFF);
+        IOSleep(60);
+    }
+    w_wpa_active = w_wpa_expected = w_wpa_done = w_wpa_m1_seen = w_wpa_replay_valid = w_assoc_fail = 0;
     w_state_lock();
     w_wpa_eapol_head = w_wpa_eapol_tail = 0U;
     uint8_t grp_cipher[4] = { 0x00U, 0x0FU, 0xACU, 0x04U };
@@ -1287,7 +1481,9 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
     if (ad_len >= 78U) memcpy(w_dbg_ad_snip, ad + 54U, 24U);
     int has_rsn = 0;
     uint8_t pw_type = 0x04U;
+    uint32_t matched_chan = 0U;
     if (best) {
+        matched_chan = best->channel;
         w_cur_chan = best->channel;
         w_cur_rssi = best->rssi;
         if (!want_bssid) memcpy(w_cur_bssid, best->bssid, 6U);
@@ -1335,6 +1531,7 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
             memcpy(w_wpa_rsnie + 8, rsn_tail, 14U);
             w_wpa_rsnie_len = 22U;
             w_wpa_active = 1;
+            w_wpa_expected = 1;
         }
     }
 
@@ -1379,50 +1576,51 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
         uint8_t mf[8]; bzero(mf, sizeof(mf)); memcpy(mf, "mfp", 4U);
         uint32_t mfl = 8U; (void)bcm_cdc_cmd(263U, 1, mf, mfl, &mfl, 0);
     }
-
-    /* Match Stock Android dhd.ko: use WLC_SET_VAR "join" (wl_extjoin_params_t)
-     * with exact target BSSID + chanspec so firmware scans the exact channel
-     * instead of relying on stale internal scan cache; fall back to WLC_SET_SSID. */
-    int rc = -1;
-    uint32_t ssid_st = 0xFFFFFFFFU;
     {
-        uint8_t jbuf[5 + 70];
-        bzero(jbuf, sizeof(jbuf));
-        memcpy(jbuf, "join", 5U);
-        uint8_t *jp = jbuf + 5U;
-        *(uint32_t *)(jp + 0U)  = slen;
-        memcpy(jp + 4U, w_cur_ssid, slen);
-        jp[36] = 0xFFU;                      /* scan_type = -1 */
-        *(int32_t *)(jp + 40U) = 5;          /* nprobes = 5 */
-        *(int32_t *)(jp + 44U) = 320;        /* active_time = 320 */
-        *(int32_t *)(jp + 48U) = 400;        /* passive_time = 400 */
-        *(int32_t *)(jp + 52U) = -1;         /* home_time = -1 */
-        if (wpa_mac_nonzero(w_cur_bssid)) memcpy(jp + 56U, w_cur_bssid, 6U);
-        else for (unsigned i = 0; i < 6U; i++) jp[56U + i] = 0xFFU;
-        uint32_t jlen = 5U + 68U;
-        if (w_cur_chan >= 1U && w_cur_chan <= 14U) {
-            *(int32_t *)(jp + 64U) = 1;
-            *(uint16_t *)(jp + 68U) = (uint16_t)(0x1000U | (w_cur_chan & 0xFFU));
-            jlen = 5U + 70U;
-        }
-        uint32_t jrl = jlen;
-        rc = bcm_cdc_cmd(263U /* WLC_SET_VAR */, 1, jbuf, jlen, &jrl, &ssid_st);
-        w_dbg_join_st = (rc == 0) ? ssid_st : 0xDEAD0000U;
+        uint8_t ro[16]; bzero(ro, sizeof(ro)); memcpy(ro, "roam_off", 9U);
+        ro[9] = 1U;
+        uint32_t rol = 13U; (void)bcm_cdc_cmd(263U, 1, ro, rol, &rol, 0);
     }
-    if (rc != 0 || ssid_st != 0U) {
+
+    /* BCM4334B2 does not implement WLC_SET_VAR "join" (-20 BCME_UNSUPPORTED),
+     * so go straight to WLC_SET_SSID (26). If the firmware cache missed the AP
+     * (WLC_E_SET_SSID status=3 NO_NETWORKS or timeout before M1), do a fast
+     * directed scan on the AP's channel (attempt 1) and a full 13ch scan
+     * (attempt 2) before giving up. */
+    int rc = -1, linked = 0;
+    uint32_t ssid_st = 0xFFFFFFFFU;
+    for (int attempt = 0; attempt < 3 && !linked; attempt++) {
+        if (attempt >= 1) {
+            w_dbg_retry_cnt++;
+            w_assoc_fail = 0;
+            w_wpa_m1_seen = 0;
+            w_wpa_replay_valid = 0;
+            w_state_lock();
+            w_wpa_eapol_head = w_wpa_eapol_tail = 0U;
+            w_state_unlock();
+            uint32_t sc_ch = (attempt == 1) ? matched_chan : 0U;
+            (void)wifi_directed_scan_ssid(w_cur_ssid, slen, sc_ch);
+            uint8_t d4[4] = { 0 }; uint32_t dl = 4U;
+            (void)bcm_cdc_cmd(52U, 1, d4, 0U, &dl, 0);
+            IOSleep(40);
+            b4[0] = 1U; l4 = 4U; (void)bcm_cdc_cmd(20U, 1, b4, 4U, &l4, 0);
+            b4[0] = (auth_lo == 2U) ? 1U : 0U; l4 = 4U; (void)bcm_cdc_cmd(22U, 1, b4, 4U, &l4, 0);
+            b4[0] = (uint8_t)wsec; l4 = 4U; (void)bcm_cdc_cmd(134U, 1, b4, 4U, &l4, 0);
+            b4[0] = (uint8_t)wpa_auth; l4 = 4U; (void)bcm_cdc_cmd(165U, 1, b4, 4U, &l4, 0);
+        }
         uint8_t ssid_req[36]; bzero(ssid_req, sizeof(ssid_req));
         ssid_req[0] = (uint8_t)slen;
         memcpy(ssid_req + 4U, w_cur_ssid, slen);
         uint32_t srl = sizeof(ssid_req);
+        ssid_st = 0xFFFFFFFFU;
         rc = bcm_cdc_cmd(26U /* WLC_SET_SSID */, 1, ssid_req, sizeof(ssid_req), &srl, &ssid_st);
-    }
-    w_dbg_ssid_st = ssid_st;
-
-    int linked = 0;
-    if (rc == 0) {
-        for (int tries = 0; tries < 600; tries++) {
+        w_dbg_join_st = (uint32_t)attempt;
+        w_dbg_ssid_st = ssid_st;
+        if (rc != 0) continue;
+        int max_tries = (attempt == 0) ? 350 : 500;
+        for (int tries = 0; tries < max_tries; tries++) {
             w_lock();
-            for (int r = 0; r < 8 && sdpcm_poll_rx_once(); r++) ;
+            for (int r = 0; r < 12 && sdpcm_poll_rx_once(); r++) ;
             w_unlock();
             if (w_wpa_eapol_tail != w_wpa_eapol_head) wifi_process_eapol();
             if (w_assoc_fail) break;
@@ -1437,18 +1635,25 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
             }
             IOSleep(10);
         }
+        if (linked || w_wpa_m1_seen) break; /* Don't wipe an in-progress EAPOL handshake */
     }
     kprintf("SC03E WIFI assoc linked=%d auth=%u/%u adlen=%u klen=%u act=%d st=%u eapol=%u/%u m1=%d m3=%u done=%d fail=%d key=%u\n",
         linked, (unsigned)auth_lo, (unsigned)auth_hi, (unsigned)ad_len, (unsigned)w_dbg_klen,
         w_wpa_active, (unsigned)w_dbg_ssid_st, (unsigned)w_dbg_eapol_rx, (unsigned)w_dbg_eapol_tx,
         w_wpa_m1_seen, (unsigned)w_dbg_m3_seen, w_wpa_done, w_assoc_fail, (unsigned)w_dbg_key_rc);
     if (linked) {
+        if (wpa_mac_nonzero(w_wpa_bssid))
+            memcpy(w_cur_bssid, w_wpa_bssid, 6U);
         sc03e_wifi_st.link_up = 1U;
         w_assoc_result = 1U;
+        if (w_en0)
+            ifnet_set_flags(w_en0, IFF_UP | IFF_RUNNING, IFF_UP | IFF_RUNNING);
+        wifi_refresh_live_rssi();
         wifi_post_80211_event(9U);
         wifi_post_80211_event(3U);
         wifi_post_80211_event(4U);
         wifi_post_dl_event(KEV_DL_LINK_ON);
+        wifi_post_rssi_event(w_cur_rssi, -90);
         return 0;
     }
     w_wpa_active = 0;
@@ -1641,8 +1846,22 @@ static int wifi_handle_a80211(struct sc03e_apple80211req *req, int is_set)
                 w_power = np ? 1U : 0U;
                 uint8_t d4[4] = { 0 }; uint32_t dl = 4U;
                 (void)bcm_cdc_cmd(w_power ? 2U : 3U, 1, d4, 0U, &dl, 0);
-                if (!w_power && sc03e_wifi_st.link_up) {
+                if (w_power) {
+                    uint8_t mpc[8] = { 'm','p','c',0, 0,0,0,0 }; uint32_t ml = 8U;
+                    (void)bcm_cdc_cmd(263U, 1, mpc, 8U, &ml, 0);
+                    uint8_t pm[4] = { 0,0,0,0 }; uint32_t pml = 4U;
+                    (void)bcm_cdc_cmd(86U, 1, pm, 4U, &pml, 0);
+                    uint8_t evm[32]; bzero(evm, sizeof(evm)); memcpy(evm, "event_msgs", 11U);
+                    for (unsigned i = 0; i < 8U; i++) evm[11U + i] = 0xFFU;
+                    uint32_t evl = 27U; (void)bcm_cdc_cmd(263U, 1, evm, evl, &evl, 0);
+                    uint8_t infra[4] = { 1,0,0,0 }; uint32_t il = 4U;
+                    (void)bcm_cdc_cmd(20U, 1, infra, 4U, &il, 0);
+                    if (w_en0)
+                        ifnet_set_flags(w_en0, IFF_UP | IFF_RUNNING, IFF_UP | IFF_RUNNING);
+                } else if (sc03e_wifi_st.link_up) {
                     sc03e_wifi_st.link_up = 0U; w_cur_ssid_len = 0U;
+                    bzero(w_cur_bssid, 6U);
+                    w_wpa_active = w_wpa_expected = w_wpa_done = w_wpa_m1_seen = w_wpa_replay_valid = 0;
                     wifi_post_80211_event(4U);
                     wifi_post_dl_event(KEV_DL_LINK_OFF);
                 }
@@ -1667,11 +1886,17 @@ static int wifi_handle_a80211(struct sc03e_apple80211req *req, int is_set)
                 uint32_t cpy = req->req_len < sizeof(w_assoc_buf) ? req->req_len : sizeof(w_assoc_buf);
                 if (copyin((user_addr_t)req->req_data, tmp, cpy) == 0) {
                     w_state_lock();
+                    uint32_t seq0 = w_assoc_done_seq;
                     memcpy(w_assoc_buf, tmp, cpy);
                     w_assoc_len = cpy;
-                    w_assoc_result = 0U; /* 0 = APPLE80211_RESULT_UNAVAILABLE (in progress) */
+                    w_assoc_result = 0xFFFFU;
                     w_assoc_pending = 1U;
                     w_state_unlock();
+                    /* Wait synchronously for wifi_worker_thread to finish association
+                     * so w_assoc_result is already 1 (SUCCESS) or 9 (FAIL) when ioctl
+                     * returns — satisfies BOTH wifid 0x6b4ea (==0xFFFF) and 0x6beb2 (==0)! */
+                    for (int tw = 0; tw < 350 && w_assoc_done_seq == seq0; tw++)
+                        IOSleep(20);
                 } else rc = EFAULT;
             } else rc = EINVAL;
             break;
@@ -1681,8 +1906,9 @@ static int wifi_handle_a80211(struct sc03e_apple80211req *req, int is_set)
                 uint8_t d4[4] = { 0 }; uint32_t dl = 4U;
                 (void)bcm_cdc_cmd(52U, 1, d4, 0U, &dl, 0);
                 sc03e_wifi_st.link_up = 0U; w_assoc_result = 0U;
-                w_wpa_active = w_wpa_done = w_wpa_m1_seen = w_wpa_replay_valid = 0;
+                w_wpa_active = w_wpa_expected = w_wpa_done = w_wpa_m1_seen = w_wpa_replay_valid = 0;
                 w_cur_ssid_len = 0U;
+                bzero(w_cur_bssid, 6U);
                 if (was_up) { wifi_post_80211_event(4U); wifi_post_dl_event(KEV_DL_LINK_OFF); }
             }
             break;
@@ -1707,8 +1933,37 @@ static errno_t wifi_en0_output(ifnet_t ifp, mbuf_t m)
     bdc[0] = 0x20U; bdc[1] = bdc[2] = bdc[3] = 0U;
     mbuf_copydata(m, 0, len, bdc + 4U);
     mbuf_freem(m);
+    const uint8_t *eth = bdc + 4U;
+    w_last_tx_len = len;
+    if (len >= 500U) w_tx_big++;
+    uint16_t etype = ((uint16_t)eth[12] << 8) | eth[13];
+    if (etype == 0x0806U) {
+        w_tx_arp++;
+    } else if (etype == 0x86DDU) {
+        w_tx_ip6++;
+    } else if (etype == 0x0800U && len >= 34U) {
+        uint8_t ip_proto = eth[23];
+        uint32_t ihl = (uint32_t)(eth[14] & 0x0FU) * 4U;
+        if (ip_proto == 17U) {
+            w_tx_udp++;
+            if (14U + ihl + 4U <= len) {
+                uint16_t sp = ((uint16_t)eth[14U + ihl] << 8) | eth[14U + ihl + 1U];
+                uint16_t dp = ((uint16_t)eth[14U + ihl + 2U] << 8) | eth[14U + ihl + 3U];
+                if (sp == 67U || dp == 68U || sp == 68U || dp == 67U) w_tx_dhcp++;
+            }
+        }
+        else if (ip_proto == 6U && 14U + ihl + 14U <= len) {
+            uint8_t tf = eth[14U + ihl + 13U];
+            if ((tf & 0x12U) == 0x02U) w_tx_syn++;
+            w_tx_tcp++;
+            wifi_record_tcp_tr(w_tx_tr, &w_tx_tr_idx, eth, len, 1);
+        }
+    } else {
+        w_tx_oth++;
+    }
     w_lock();
     if (sdpcm_tx_frame(SDPCM_CH_DATA, bdc, 4U + len) == 0) sc03e_wifi_st.tx_pkts++;
+    else w_tx_err++;
     w_unlock();
     return 0;
 }
@@ -1729,7 +1984,35 @@ static errno_t wifi_en0_ioctl(ifnet_t ifp, u_long cmd, void *data)
     }
     if ((cmd == 0xC02069C9UL /* SIOCGA80211 */ || cmd == 0x802069C8UL /* SIOCSA80211 */) && data)
         return wifi_handle_a80211((struct sc03e_apple80211req *)data, (cmd == 0x802069C8UL) ? 1 : 0);
-    return ether_ioctl(ifp, (u_int32_t)cmd, data);
+    /* ether_ioctl() unconditionally returns EOPNOTSUPP in XNU; handle standard
+     * Ethernet ioctls cleanly so configd/IPConfiguration/BPF never error out
+     * when toggling Wi-Fi or switching networks. */
+    switch (cmd) {
+    case 0x80206910UL: /* SIOCSIFFLAGS */
+    case 0x80006910UL: /* SIOCSIFFLAGS (internal/promisc) */
+    case 0x8020690CUL: /* SIOCSIFADDR */
+    case 0x80206919UL: /* SIOCDIFADDR */
+    case 0x80206931UL: /* SIOCADDMULTI */
+    case 0x80206932UL: /* SIOCDELMULTI */
+    case 0x8020693CUL: /* SIOCSIFLLADDR */
+        return 0;
+    case 0xC0206944UL: /* SIOCGIFDEVMTU */
+        if (data) {
+            uint32_t *dm = (uint32_t *)((uint8_t *)data + 16U);
+            dm[0] = 1500U; dm[1] = 68U; dm[2] = 1500U;
+        }
+        return 0;
+    case 0x80206934UL: /* SIOCSIFMTU */
+        if (data) {
+            uint32_t mtu = *(uint32_t *)((uint8_t *)data + 16U);
+            if (mtu >= 68U && mtu <= 1500U) ifnet_set_mtu(ifp, mtu);
+        }
+        return 0;
+    default:
+        w_if_ioc_hist[w_if_ioc_idx & 3U] = (uint32_t)cmd;
+        w_if_ioc_idx++;
+        return ether_ioctl(ifp, (u_int32_t)cmd, data);
+    }
 }
 
 static void wifi_en0_detach(ifnet_t ifp) { (void)ifp; }
@@ -2020,7 +2303,7 @@ static void wifi_worker_thread(void *param, wait_result_t wr)
         (unsigned)sc03e_wifi_st.ap_cnt, (unsigned)sc03e_wifi_st.en0_attached);
 
     /* Main SDPCM RX + async scan/assoc loop */
-    uint32_t idle_cnt = 0, prev_tx = 0;
+    uint32_t idle_cnt = 0, prev_tx = 0, rssi_tick = 0;
     for (;;) {
         if (w_join_pending) {
             char j_ssid[33], j_pass[65];
@@ -2066,8 +2349,8 @@ static void wifi_worker_thread(void *param, wait_result_t wr)
             w_state_unlock();
             if (assoc_len) {
                 idle_cnt = 0;
-                IOSleep(30);
                 (void)wifi_do_associate(assoc_copy, assoc_len);
+                w_assoc_done_seq++;
                 continue;
             }
         }
@@ -2078,14 +2361,27 @@ static void wifi_worker_thread(void *param, wait_result_t wr)
             continue;
         }
         w_lock();
-        int got = sdpcm_poll_rx_once();
+        int got = 0;
+        for (int b = 0; b < 16; b++) {
+            if (!sdpcm_poll_rx_once()) break;
+            got = 1;
+        }
         w_unlock();
         if (w_wpa_eapol_tail != w_wpa_eapol_head) wifi_process_eapol();
         uint32_t cur_tx = sc03e_wifi_st.tx_pkts;
         if (got || cur_tx != prev_tx) { prev_tx = cur_tx; idle_cnt = 0; }
         else {
             if (idle_cnt < 40U) idle_cnt++;
-            IOSleep(sc03e_wifi_st.link_up ? (idle_cnt >= 40U ? 30U : 5U) : (idle_cnt >= 40U ? 50U : 20U));
+            uint32_t slp = sc03e_wifi_st.link_up ? (idle_cnt >= 40U ? 15U : 1U) : (idle_cnt >= 40U ? 50U : 20U);
+            IOSleep(slp);
+            if (sc03e_wifi_st.link_up) {
+                rssi_tick += slp;
+                if (rssi_tick >= 3000U) {
+                    rssi_tick = 0U;
+                    wifi_refresh_live_rssi();
+                    wifi_post_rssi_event(w_cur_rssi, -90);
+                }
+            }
         }
     }
 }
@@ -2121,10 +2417,35 @@ int sc03e_wifi_join_psk(const char *ssid, const char *pass)
 
 extern volatile uint32_t sc03e_connectx_cnt;
 extern volatile uint32_t sc03e_connectx_last_err;
+extern volatile uint32_t sc03e_connectx_dst_ip;
+extern volatile uint32_t sc03e_connectx_dst_port;
 extern volatile uint32_t sc03e_nosys_hist[8];
 extern volatile uint32_t sc03e_aks_wrap_cnt;
 extern volatile uint32_t sc03e_aks_unwrap_cnt;
 extern volatile uint32_t sc03e_aks_hist[8];
+
+static void wifi_get_en0_ipv4(uint8_t ip4[4])
+{
+    ip4[0] = ip4[1] = ip4[2] = ip4[3] = 0U;
+    if (!w_en0) return;
+    ifaddr_t *addrs = NULL;
+    if (ifnet_get_address_list_family(w_en0, &addrs, AF_INET) == 0 && addrs) {
+        for (int i = 0; addrs[i] != NULL; i++) {
+            struct sockaddr_in sin;
+            bzero(&sin, sizeof(sin));
+            if (ifaddr_address(addrs[i], (struct sockaddr *)&sin, sizeof(sin)) == 0 &&
+                sin.sin_family == AF_INET) {
+                uint32_t a = sin.sin_addr.s_addr; /* network byte order */
+                ip4[0] = (uint8_t)(a & 0xFFU);
+                ip4[1] = (uint8_t)((a >> 8) & 0xFFU);
+                ip4[2] = (uint8_t)((a >> 16) & 0xFFU);
+                ip4[3] = (uint8_t)((a >> 24) & 0xFFU);
+                break;
+            }
+        }
+        ifnet_free_address_list(addrs);
+    }
+}
 
 unsigned sc03e_wifi_format_diag(char *out, unsigned cap)
 {
@@ -2177,18 +2498,53 @@ unsigned sc03e_wifi_format_diag(char *out, unsigned cap)
         w_wpa_rsnie[20], w_wpa_rsnie[21]);
     if (n < 0) return 0U;
     unsigned used = ((unsigned)n >= cap) ? (cap - 1U) : (unsigned)n;
-    if (used + 128U < cap) {
+    if (used + 260U < cap) {
+        uint8_t ip4[4];
+        wifi_get_en0_ipv4(ip4);
+        uint32_t dip = sc03e_connectx_dst_ip;
+        uint32_t iff = w_en0 ? (uint32_t)ifnet_flags(w_en0) : 0U;
         int m0 = snprintf(out + used, cap - used,
-            "  cx=%u/%u nosys=%u,%u,%u,%u aks=%u/%u ah=%u,%u,%u,%u,%u,%u,%u,%u\n",
+            "  ip=%u.%u.%u.%u iff=%x kdl=%u/%u rty=%u rssi=%d/%u cx=%u/%u(%u.%u.%u.%u:%u) aks=%u/%u\n"
+            "  txp=a:%u/u:%u/dh:%u/6:%u/o:%u/s:%u/t:%u/b:%u/e:%u(l=%u) rxp=a:%u/u:%u/dh:%u/sa:%u/t:%u/b:%u(l=%u) ioc=%x,%x\n",
+            ip4[0], ip4[1], ip4[2], ip4[3], iff, (unsigned)w_kdl_on, (unsigned)w_kdl_off,
+            (unsigned)w_dbg_retry_cnt, (int)w_cur_rssi, (unsigned)w_rssi_ev_cnt,
             (unsigned)sc03e_connectx_cnt, (unsigned)sc03e_connectx_last_err,
-            (unsigned)sc03e_nosys_hist[0], (unsigned)sc03e_nosys_hist[1],
-            (unsigned)sc03e_nosys_hist[2], (unsigned)sc03e_nosys_hist[3],
+            (unsigned)((dip >> 24) & 0xFFU), (unsigned)((dip >> 16) & 0xFFU),
+            (unsigned)((dip >> 8) & 0xFFU), (unsigned)(dip & 0xFFU),
+            (unsigned)sc03e_connectx_dst_port,
             (unsigned)sc03e_aks_wrap_cnt, (unsigned)sc03e_aks_unwrap_cnt,
-            (unsigned)sc03e_aks_hist[0], (unsigned)sc03e_aks_hist[1],
-            (unsigned)sc03e_aks_hist[2], (unsigned)sc03e_aks_hist[3],
-            (unsigned)sc03e_aks_hist[4], (unsigned)sc03e_aks_hist[5],
-            (unsigned)sc03e_aks_hist[6], (unsigned)sc03e_aks_hist[7]);
+            (unsigned)w_tx_arp, (unsigned)w_tx_udp, (unsigned)w_tx_dhcp,
+            (unsigned)w_tx_ip6, (unsigned)w_tx_oth,
+            (unsigned)w_tx_syn, (unsigned)w_tx_tcp,
+            (unsigned)w_tx_big, (unsigned)w_tx_err, (unsigned)w_last_tx_len,
+            (unsigned)w_rx_arp, (unsigned)w_rx_udp, (unsigned)w_rx_dhcp,
+            (unsigned)w_rx_synack, (unsigned)w_rx_tcp,
+            (unsigned)w_rx_big, (unsigned)w_last_rx_len,
+            (unsigned)w_if_ioc_hist[0], (unsigned)w_if_ioc_hist[1]);
         if (m0 > 0) used += ((unsigned)m0 >= cap - used) ? (cap - used - 1U) : (unsigned)m0;
+    }
+    if (used + 220U < cap) {
+        int mt = snprintf(out + used, cap - used, "  txt=");
+        if (mt > 0) used += (unsigned)mt;
+        uint32_t tn = w_tx_tr_idx < 6U ? w_tx_tr_idx : 6U;
+        for (uint32_t i = 0; i < tn && used + 32U < cap; i++) {
+            uint32_t idx = (w_tx_tr_idx - tn + i) % 6U;
+            mt = snprintf(out + used, cap - used, "%u.%u:%u/%02x/%u/%u ",
+                w_tx_tr[idx].ip2, w_tx_tr[idx].ip3, w_tx_tr[idx].port,
+                w_tx_tr[idx].flags, w_tx_tr[idx].iplen, w_tx_tr[idx].ok_mask);
+            if (mt > 0) used += (unsigned)mt;
+        }
+        mt = snprintf(out + used, cap - used, "\n  rxt=");
+        if (mt > 0 && used + (unsigned)mt < cap) used += (unsigned)mt;
+        uint32_t rn = w_rx_tr_idx < 6U ? w_rx_tr_idx : 6U;
+        for (uint32_t i = 0; i < rn && used + 32U < cap; i++) {
+            uint32_t idx = (w_rx_tr_idx - rn + i) % 6U;
+            mt = snprintf(out + used, cap - used, "%u.%u:%u/%02x/%u/%u ",
+                w_rx_tr[idx].ip2, w_rx_tr[idx].ip3, w_rx_tr[idx].port,
+                w_rx_tr[idx].flags, w_rx_tr[idx].iplen, w_rx_tr[idx].ok_mask);
+            if (mt > 0) used += (unsigned)mt;
+        }
+        if (used + 2U < cap) { out[used++] = '\n'; out[used] = '\0'; }
     }
     w_state_lock();
     for (uint32_t k = 0; k < w_ap_cnt && k < 14U && used + 64U < cap; k++) {

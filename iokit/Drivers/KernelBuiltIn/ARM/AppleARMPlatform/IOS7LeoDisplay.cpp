@@ -3795,7 +3795,9 @@ void ios7leo_register_display(IOService *platform)
 #endif
     i9_publish_macsvc(platform, "wlan", i9_wifimac);
     i9_publish_macsvc(platform, "sdio", i9_wifimac);
+#if !defined(BOARD_CONFIG_EXYNOS4412_SC03E)
     i9_publish_macsvc(platform, "bluetooth", i9_btmac);
+#endif
     {
         IOAcceleratorES *accel = new IOAcceleratorES;
         if (accel && accel->init() && accel->attach(platform) && accel->start(platform)) {

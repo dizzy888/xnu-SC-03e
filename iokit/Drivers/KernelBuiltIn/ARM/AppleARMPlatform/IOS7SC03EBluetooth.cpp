@@ -74,12 +74,12 @@ extern "C" void ios7sc03e_bt_publish_iokit(void)
     s->setName("com.apple.uart.bluetooth");
     s->setProperty("IOTTYBaseName", "uart.bluetooth");
     s->setProperty("IOTTYDevice", "uart.bluetooth");
-    s->setProperty("IOCalloutDevice", "/dev/uart.bluetooth");
-    s->setProperty("IODialinDevice", "/dev/cu.bluetooth");
+    s->setProperty("IOCalloutDevice", "/dev/cu.bluetooth");
+    s->setProperty("IODialinDevice", "/dev/uart.bluetooth");
     s->setProperty("IOSerialBSDClientType", "IOSerialStream");
     s->registerService();
     gBtSerial = s;
-    IOLog("SC03E BT published IOSerialBSDClient (/dev/uart.bluetooth)\n");
+    IOLog("SC03E BT published IOSerialBSDClient (/dev/cu.bluetooth, /dev/uart.bluetooth)\n");
 }
 
 void ios7sc03e_register_bluetooth(IOService *platform)

@@ -123,6 +123,8 @@ extern int i9100_setup_dev_finish_bootstrap(proc_t);
 #if defined(BOARD_CONFIG_EXYNOS4412_SC03E)
 volatile uint32_t sc03e_connectx_cnt = 0;
 volatile uint32_t sc03e_connectx_last_err = 0;
+volatile uint32_t sc03e_connectx_dst_ip = 0;
+volatile uint32_t sc03e_connectx_dst_port = 0;
 volatile uint32_t sc03e_nosys_hist[8] = { 0 };
 volatile uint32_t sc03e_nosys_idx = 0;
 #endif
@@ -998,6 +1000,14 @@ void unix_syscall(arm_saved_state_t * state)
                     error = bind(p, &bargs, &tmp_rval);
                 }
                 if (error == 0) {
+                    if (dst_addr && dst_len >= 8) {
+                        uint8_t sa_buf[8];
+                        if (copyin(dst_addr, sa_buf, sizeof(sa_buf)) == 0 && sa_buf[1] == 2 /* AF_INET */) {
+                            sc03e_connectx_dst_port = ((uint32_t)sa_buf[2] << 8) | sa_buf[3];
+                            sc03e_connectx_dst_ip = ((uint32_t)sa_buf[4] << 24) |
+                                ((uint32_t)sa_buf[5] << 16) | ((uint32_t)sa_buf[6] << 8) | sa_buf[7];
+                        }
+                    }
                     struct connect_args cargs;
                     bzero(&cargs, sizeof(cargs));
                     cargs.s = s_fd;

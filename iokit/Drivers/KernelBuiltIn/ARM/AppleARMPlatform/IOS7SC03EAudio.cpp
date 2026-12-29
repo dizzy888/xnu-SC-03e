@@ -509,28 +509,18 @@ IOReturn IOAudio2Device::setControlValue(uint32_t cid, uint32_t val, uint32_t *o
         if (val > 100U) val = 100U;
         fVolume = (uint8_t)val;
         (void)sc03e_audio_set_volume(fMuted ? 0U : fVolume);
-    } else if (cid == 303U || cid == 304U || cid == 307U || cid == 309U || cid == 312U || cid == 314U) {
+    } else if (cid == 303U) {
+        /* Only master mute (cid 303) mutes WM1811; per-port mutes (307/309/312/314)
+         * are toggled by mediaserverd on unused output routes and must not silence speaker! */
         fMuted = val ? 1U : 0U;
         val = fMuted;
         (void)sc03e_audio_set_volume(fMuted ? 0U : fVolume);
+    } else if (cid == 304U || cid == 307U || cid == 309U || cid == 312U || cid == 314U) {
+        val = val ? 1U : 0U;
     }
     IOLockUnlock(fLock);
-    /* Reflect updated control value in IORegistry "controls" array */
-    OSObject *prop = copyProperty("controls");
-    OSArray *ctrls = OSDynamicCast(OSArray, prop);
-    if (ctrls) {
-        unsigned int n = ctrls->getCount();
-        for (unsigned int i = 0; i < n; i++) {
-            OSDictionary *d = OSDynamicCast(OSDictionary, ctrls->getObject(i));
-            if (!d) continue;
-            OSNumber *idNum = OSDynamicCast(OSNumber, d->getObject("control ID"));
-            if (idNum && idNum->unsigned32BitValue() == cid) {
-                dictSetU32(d, "value", val);
-                break;
-            }
-        }
-    }
-    if (prop) prop->release();
+    IOLog("SC03E AUDIO setCtrl cid=%u val=%u vol=%u mute=%u\n",
+        (unsigned)cid, (unsigned)val, (unsigned)fVolume, (unsigned)fMuted);
     if (outVal) *outVal = val;
     return kIOReturnSuccess;
 }

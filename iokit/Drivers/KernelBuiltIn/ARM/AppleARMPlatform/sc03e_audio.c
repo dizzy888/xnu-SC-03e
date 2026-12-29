@@ -509,7 +509,7 @@ int sc03e_audio_set_volume(uint8_t vol_0_100)
     sc03e_audio_diag_info.volume = vol_0_100;
     int hp = a_gpio_r_va ? !a_gpio_get(a_gpio_r_va + 0xC60U, 0) : 0;
     sc03e_audio_diag_info.hp_jack = (uint32_t)hp;
-    uint16_t gain = (vol_0_100 == 0U) ? 0U : (uint16_t)(20U + ((uint32_t)vol_0_100 * 43U) / 100U);
+    uint16_t gain = (vol_0_100 == 0U) ? 0U : (uint16_t)(((uint32_t)vol_0_100 * 63U + 50U) / 100U);
     if (gain > 63U) gain = 63U;
     uint16_t spk_v = (vol_0_100 && !hp) ? (uint16_t)(0x0100U | 0x0040U | gain) : 0x0100U;
     uint16_t hp_v  = (vol_0_100 && hp)  ? (uint16_t)(0x0100U | 0x0040U | gain) : 0x0100U;
@@ -598,14 +598,18 @@ int sc03e_audio_beep(uint16_t hz, uint16_t ms)
 unsigned sc03e_audio_format_diag(char *out, unsigned cap)
 {
     if (!out || !cap) return 0U;
+    uint16_t spk_rb = 0U;
+    if (sc03e_audio_diag_info.wm1811_ok)
+        (void)wm1811_read(0x0026U, &spk_rb);
     int n = snprintf(out, cap,
-        "SC03E AUDIO init=%u wm1811=%u id=0x%04x i2c=%u i2s0=%u vol=%u hp=%u run=%u cli=%u starts=%u ctrls=%u multi=%u last=%u/%u sel=%u tx=%u fifo=%u h=%u/%u,%u/%u,%u/%u,%u/%u\n",
+        "SC03E AUDIO init=%u wm1811=%u id=0x%04x i2c=%u i2s0=%u vol=%u spk=0x%04x hp=%u run=%u cli=%u starts=%u ctrls=%u multi=%u last=%u/%u sel=%u tx=%u fifo=%u h=%u/%u,%u/%u,%u/%u,%u/%u\n",
         (unsigned)sc03e_audio_diag_info.initialized,
         (unsigned)sc03e_audio_diag_info.wm1811_ok,
         (unsigned)sc03e_audio_diag_info.wm1811_id,
         (unsigned)sc03e_audio_diag_info.i2c_mode,
         (unsigned)sc03e_audio_diag_info.i2s0_ok,
         (unsigned)sc03e_audio_diag_info.volume,
+        (unsigned)spk_rb,
         (unsigned)sc03e_audio_diag_info.hp_jack,
         (unsigned)sc03e_audio_diag_info.running,
         (unsigned)sc03e_audio_diag_info.clients,

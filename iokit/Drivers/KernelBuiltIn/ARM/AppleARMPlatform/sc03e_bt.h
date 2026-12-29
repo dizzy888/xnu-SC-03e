@@ -49,6 +49,17 @@ struct sc03e_bt_status {
     uint32_t gpa0_off;
     uint32_t gpa0_on;
     uint32_t uerstat;
+    uint32_t tx_utr0;
+    uint32_t tx_utr1;
+    uint32_t tx_ufst0;
+    uint32_t tx_ufst1;
+    uint32_t tx_umst0;
+    uint32_t tx_umst1;
+    uint32_t tx_umcon;
+    uint32_t gpa0_pud;
+    uint32_t gpl0_pud;
+    uint32_t gpx2_pud;
+    uint32_t gpx3_pud;
     uint16_t manufacturer;
     uint16_t lmp_subver;
     uint8_t  hci_ver;
